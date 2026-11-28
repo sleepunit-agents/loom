@@ -25,6 +25,7 @@ import '../../pair/screen.css';
 import '../board.css';
 import '../board-kit.css';
 import './gallery.css';
+import './gallery-utilities.css';
 
 const query = new URLSearchParams(location.search);
 const scheme = query.get('scheme');

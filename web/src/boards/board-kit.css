@@ -181,17 +181,21 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); margin-top: var(--bk-3); }
 .board-line:first-child { margin-top: 0; }
 .board-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); }
-.board-action { font-size: var(--bk-sm); line-height: 1.4; border: 1px solid var(--surface-edge); border-radius: var(--radius-control); padding: var(--bk-15) var(--bk-25); color: var(--foreground); background: transparent; text-align: left; }
-.board-action:hover:enabled { border-color: color-mix(in srgb, var(--foreground) 30%, transparent); background: var(--wash); }
+/* A control written by hand (`className="board-action"`): the look of ./ui/button.tsx, which the kit's Action wears, said
+   again for markup that is not the kit's. gallery/kit.tsx measures that the two are one look. */
+.board-action:where(:not([data-slot])) { font-size: var(--bk-sm); line-height: 1.4; border: 1px solid var(--surface-edge); border-radius: var(--radius-control); padding: var(--bk-15) var(--bk-25); color: var(--foreground); background: transparent; text-align: left; }
+.board-action:where(:not([data-slot])):hover:enabled { border-color: color-mix(in srgb, var(--foreground) 30%, transparent); background: var(--wash); }
 .board-action:focus-visible, .board-seg button:focus-visible, .board-menu:focus-visible, .board-menu-list button:focus-visible, .board-input:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
-.board-action:disabled { opacity: .4; }
-.board-action[aria-pressed='true'] { border-color: var(--foreground); font-weight: 500; }
-.board-action[data-kind='primary'] { background: var(--foreground); border-color: var(--foreground); color: var(--canvas-center); font-weight: 500; }
-.board-action[data-kind='primary']:hover:enabled { background: color-mix(in srgb, var(--foreground) 86%, var(--canvas-center)); }
-.board-action[data-kind='quiet'] { border-color: transparent; color: var(--muted-foreground); padding-inline: var(--bk-2); }
-.board-action[data-kind='quiet']:hover:enabled { color: var(--foreground); border-color: transparent; }
-.board-action[data-kind='danger'] { color: var(--tone-bad); border-color: color-mix(in srgb, var(--tone-bad) 45%, transparent); }
-.board-action[data-kind='danger']:hover:enabled { border-color: var(--tone-bad); background: color-mix(in srgb, var(--tone-bad) 9%, transparent); }
+.board-action:where(:not([data-slot])):disabled { opacity: .4; }
+.board-action:where(:not([data-slot]))[aria-pressed='true'] { border-color: var(--foreground); font-weight: 500; }
+.board-action:where(:not([data-slot]))[data-kind='primary'] { background: var(--foreground); border-color: var(--foreground); color: var(--canvas-center); font-weight: 500; }
+.board-action:where(:not([data-slot]))[data-kind='primary']:hover:enabled { background: color-mix(in srgb, var(--foreground) 86%, var(--canvas-center)); }
+.board-action:where(:not([data-slot]))[data-kind='quiet'] { border-color: transparent; color: var(--muted-foreground); padding-inline: var(--bk-2); }
+.board-action:where(:not([data-slot]))[data-kind='quiet']:hover:enabled { color: var(--foreground); border-color: transparent; }
+.board-action:where(:not([data-slot]))[data-kind='danger'] { color: var(--tone-bad); border-color: color-mix(in srgb, var(--tone-bad) 45%, transparent); }
+.board-action:where(:not([data-slot]))[data-kind='danger']:hover:enabled { border-color: var(--tone-bad); background: color-mix(in srgb, var(--tone-bad) 9%, transparent); }
+/* The page's focus cue lays a wash of the control's own ink over it (../pair/screen.css); a filled control keeps its fill. */
+.board-placement [data-slot='button'][data-variant='default']:focus-visible { background-image: none; }
 /* Under a finger every control is at least 40 px tall. What sits in a line of words (a chip, a title that opens)
    keeps its look and grows its touch area instead. */
 @media (pointer: coarse) {

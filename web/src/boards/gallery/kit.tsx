@@ -108,7 +108,7 @@ export function KitSheet({ only }: { only: string[] }) {
           {p.scenes.flatMap((scene) => (scene.forms ?? (['side', 'primary'] as const)).flatMap((width) => [['rest', undefined] as const, ...Object.entries(scene.states ?? {})].map(([state, todo]) => {
             const shot = `${p.piece}.${scene.name}.${width}.${state}`;
             return (
-              <div key={shot} className="kit-row">
+              <div key={shot} className="kit-shot">
                 <h2>{scene.name} · {width} · {state}</h2>
                 <div className="gallery-scene">{(['before', 'now', 'stock'] as const).map((impl) => <Drawing key={impl} shot={shot} impl={impl} scene={scene} width={width} todo={todo} />)}</div>
               </div>

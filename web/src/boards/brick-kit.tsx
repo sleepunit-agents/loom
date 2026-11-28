@@ -6,6 +6,7 @@ import { briefTime, fullTime } from '../kit/time';
 import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { LIVE_RELAXED_MS } from '../../../src/core/data/live-pace';
 import type { Form } from './layout';
+import { Button } from './ui/button';
 
 export type Params = Record<string, string | number | undefined>;
 export type Place = { brick: string; params: Params };
@@ -165,9 +166,11 @@ export const RowTools = ({ children, label }: { children: ReactNode; label: stri
 /** The controls of a brick, in one row that wraps. */
 export const Actions = ({ children, label }: { children: ReactNode; label?: string }) => <div className="board-actions" role={label ? 'group' : undefined} aria-label={label}>{children}</div>;
 type ActionProps = { kind?: 'primary' | 'plain' | 'quiet' | 'danger'; children: ReactNode; disabled?: boolean; onClick?(): void; submit?: boolean; pressed?: boolean; label?: string };
-/** One control. `primary` is the one thing the brick is for; `quiet` steps back; `danger` cannot be undone. */
+/** One control. `primary` is the one thing the brick is for; `quiet` steps back; `danger` cannot be undone. It is
+ * shadcn's Button (./ui/button.tsx): default, outline, ghost and destructive. */
+const variants = { primary: 'default', plain: 'outline', quiet: 'ghost', danger: 'destructive' } as const;
 export const Action = ({ kind = 'plain', children, disabled, onClick, submit, pressed, label }: ActionProps) => (
-  <button type={submit ? 'submit' : 'button'} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-label={label} onClick={onClick}>{children}</button>
+  <Button type={submit ? 'submit' : 'button'} variant={variants[kind]} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-label={label} onClick={onClick}>{children}</Button>
 );
 /** The question a brick asks before it acts: what will happen, the act in full, and the way back. `Confirm` opens
  * one; a brick that keeps its own asking (one question standing in place of several controls, or steps that are not

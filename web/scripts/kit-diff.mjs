@@ -93,7 +93,7 @@ try {
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(500);
       // Every drawing starts on a whole pixel, so the same control drawn twice is rasterized the same way twice.
-      await page.evaluate(() => { for (const row of document.querySelectorAll('.kit-row')) { const top = row.getBoundingClientRect().top + scrollY; row.style.paddingTop = (Math.ceil(top) - top) + 'px'; } });
+      await page.evaluate(() => { for (const row of document.querySelectorAll('.kit-shot')) { const top = row.getBoundingClientRect().top + scrollY; row.style.paddingTop = (Math.ceil(top) - top) + 'px'; } });
       const rows = [];
       for (const shot of await page.locator('figure[data-impl="before"]').evaluateAll((figures) => figures.map((f) => f.getAttribute('data-kit-shot')))) {
         const taken = {};
