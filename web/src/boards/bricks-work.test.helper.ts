@@ -6,12 +6,16 @@ import { createElement as h } from 'react';
 import { act, create } from 'react-test-renderer';
 import { expect, vi, type Mock } from 'vitest';
 import { brickView, type Params } from './bricks';
+import { create as createInDocument } from './dom.test.helper';
 import type { Form } from './layout';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 export type Node = { type: string; props: Record<string, any>; children: (Node | string)[]; findAll(match: (node: Node) => boolean): Node[]; findAllByType(type: string): Node[] };
 export type Data = Record<string, unknown>;
-export function bench(feed: Mock) {
+/** `where` is `'document'` for a suite that draws into a real document (./dom.test.helper.ts: it says
+ * `// @vitest-environment happy-dom` on its first line), because its brick draws a part that needs one. */
+export function bench(feed: Mock, where: 'nowhere' | 'document' = 'nowhere') {
+  const draws: (element: unknown) => NonNullable<typeof tree> = where === 'document' ? (createInDocument as never) : create;
   let tree: { root: Node; toJSON(): unknown; update(element: unknown): void; unmount(): void } | undefined;
   const sent = vi.fn(), reported = vi.fn(), raised = vi.fn();
   const reply = { ok: true, value: { id: 't-7' } as Record<string, unknown>, message: '' };
@@ -44,7 +48,7 @@ export function bench(feed: Mock) {
     },
     /** The variables each read was last asked with, by the name of its query. */
     asked(name: string) { return feed.mock.calls.filter(([query]) => new RegExp(`^query ${name}\\b`).test(query)).at(-1)?.[1]; },
-    async draw(brick: string, params: Params, form: Form) { await act(async () => { tree?.unmount(); tree = create(element(brick, params, form)); }); return tree!; },
+    async draw(brick: string, params: Params, form: Form) { await act(async () => { tree?.unmount(); tree = draws(element(brick, params, form)); }); return tree!; },
     async redraw(brick: string, params: Params, form: Form) { await act(async () => tree!.update(element(brick, params, form))); },
     root: () => tree!.root,
     text: () => JSON.stringify(tree!.toJSON()),
