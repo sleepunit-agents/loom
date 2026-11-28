@@ -375,7 +375,7 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
   background: repeating-conic-gradient(var(--wash) 0% 25%, transparent 0% 50%) 50% / 16px 16px; }
 .board-file-picture[data-size='fit'] .board-file-image { max-height: min(60vh, 34rem); }
 .board-file-picture[data-size='thumb'] .board-file-image { max-height: 9.5rem; margin-inline: 0; }
-.board-file-caption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-file-caption { overflow-wrap: anywhere; }
 .board-file-where { overflow-wrap: anywhere; }
 .board-file-text { margin: 0; font-family: var(--font-mono); font-size: var(--bk-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
   color: var(--foreground); counter-reset: board-file-line; }

@@ -8,16 +8,17 @@
  * board holds is exactly what the server is asked. */
 import { z } from 'zod';
 import { FILE_NAME, NOTE_PATH, NOTE_PATH_MAX } from '../../notes.js';
+import { COMMIT } from '../../apps/merge-target.js';
+import { change } from '../../core/boards/bricks/kit.js';
 import { repositoryPathOk } from '../changes/github-file.js';
 
 const agent = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/);
 const note = z.string().max(NOTE_PATH_MAX).regex(NOTE_PATH);
 const name = z.string().regex(FILE_NAME);
-/** As `change` in the bricks' kit: `github:owner/repo#number`, lower case. */
-const change = z.string().max(120).regex(/^github:[a-z0-9._-]+\/[a-z0-9._-]+#[1-9]\d*$/);
 /** A repository as loom stores it on a change: `owner/repo`, lower case. */
 const repository = z.string().max(120).regex(/^[a-z0-9._-]+\/[a-z0-9._-]+$/).refine(r => !r.split('/').some(part => /^\.+$/.test(part)));
-const commit = z.string().regex(/^[0-9a-f]{40}$/);
+/** A full commit id, as a merge target spells one. */
+const commit = z.string().regex(COMMIT);
 const path = z.string().max(1000).refine(repositoryPathOk, { message: 'A path in the repository: segments of at most 255 characters, none empty or of dots alone' });
 
 export const noteSource = z.object({ agent, note, name }).strict();

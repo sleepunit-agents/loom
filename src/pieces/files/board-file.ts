@@ -20,6 +20,7 @@ import { sqlVisibility } from '../../policy-sql.js';
 import { MAX_FILE_BYTES } from '../../notes.js';
 import { GITHUB_AT_ONCE, GITHUB_PLACE_MS, GITHUB_WAITING_MAX, LISTING_KEEP_BYTES, PATCH_ANSWER_MS, UNAVAILABLE_KEEP_MS, limiter, tooMany } from '../changes/file-patch.js';
 import { REPOSITORY_FILE_MAX, type RepositoryFile, type RepositoryFileReader } from '../changes/github-file.js';
+import { COMMIT } from '../../apps/merge-target.js';
 import { decide, type FileDrawing } from './drawing.js';
 import { fileName, fileSource, type FileSource } from './source.js';
 
@@ -65,7 +66,7 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     const scope = sqlVisibility(viewer, ['changes']).changes(getTableColumns(changes));
     if ('change' in source) {
       const row = options.db.select({ repository: changes.repository, commit: changes.headCommit }).from(changes).where(and(eq(changes.id, source.change), scope)).get();
-      return row && /^[0-9a-f]{40}$/.test(row.commit) ? row : null;
+      return row && COMMIT.test(row.commit) ? row : null;
     }
     const seen = options.db.select({ id: changes.id }).from(changes).where(and(eq(changes.repository, source.repository), scope)).limit(1).get();
     return seen ? { repository: source.repository, commit: source.commit } : null;

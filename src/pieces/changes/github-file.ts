@@ -1,6 +1,7 @@
 /** One file of a repository at one commit, for the `file` brick (docs/specs/boards.md, "The file brick"): the same
  * forge boundary as the pull brick's patches (./github.ts, `githubListingReader`), with its credential, host,
  * redirect rule and bounds. */
+import { COMMIT } from '../../apps/merge-target.js';
 import { repoId } from './model.js';
 import { withGitHub, type Secrets } from './roles.js';
 import { LISTING_BYTES_MAX, LISTING_PAGE_MS } from './github.js';
@@ -34,7 +35,7 @@ function redactBytes(bytes: Buffer, token: string): Buffer {
 export function githubFileReader(secrets:Secrets, request:typeof fetch=fetch): RepositoryFileReader {
  return async(repo,commit,path)=>{
   repo=repoId(repo);const [owner,name]=repo.slice(7).split('/');
-  if(/^\.+$/.test(owner)||/^\.+$/.test(name)||!/^[0-9a-f]{40}$/.test(commit)||!repositoryPathOk(path))throw new Error('GitHub read unavailable');
+  if(/^\.+$/.test(owner)||/^\.+$/.test(name)||!COMMIT.test(commit)||!repositoryPathOk(path))throw new Error('GitHub read unavailable');
   try {return await withGitHub(secrets,owner,async token=>{
    if(!token) throw new Error('Missing credential');
    const signal=AbortSignal.timeout(LISTING_PAGE_MS),search=`?ref=${commit}`,file=`/contents/${encodePath(path)}`;
