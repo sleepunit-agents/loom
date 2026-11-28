@@ -6,7 +6,7 @@ import {deniedTools,hasGuest} from './runtime/harness-traits.js';
 import {mayUseHouseSend} from './runtime/house-send-request.js';
 import {mayAttachNoteFile,mayReadNoteFile} from './runtime/house-note-request.js';
 import { nightlyNoteRetention } from './shared-note-retention.js';
-import { recentReviewEnds, reportReviewEnd } from './core/conversations/review-result.js';
+import { recentReviewEnds, reportReviewEnd, unfiledFrozenReviewEnds, FROZEN_FILE_GRACE_MS } from './core/conversations/review-result.js';
 import { kitCatalogQueries } from './shared-kit-catalog.js';
 import type {EmbeddingProvider} from './backends/types.js';
 import {sharedMcpRequest} from './shared-mcp.js';
@@ -35,7 +35,7 @@ import { modelCatalog } from './runtime/model-catalog.js';
 import {registerSharedBodyEnrollment} from './shared-body-enrollment.js';
 import { SecretPrivateInputs } from './pieces/secrets/private-inputs.js';
 import type { SecretValueSource } from './pieces/secrets/role.js';
-import { sharedSecretInputRoutes } from './shared-secret-inputs.js';
+import { sharedSecretInputRoutes, reviewFetchRefusal } from './shared-secret-inputs.js';
 import { recordActionResult } from './shared-action-results.js';
 import {conversationQuestionPolicy} from './shared-conversation-questions.js';
 import { settledNotices } from './core/tempo/notices.js';
@@ -84,7 +84,8 @@ import { registerConversationSessions } from './shared-conversation-sessions.js'
 import { changeService, type PullRequestReader, type MergeRuleReader } from './apps/changes.js';
 import {pullCheckReader} from './pieces/changes/check-runs.js';
 import { sharedChangesReader,sharedForgeSecrets } from './shared-changes-reader.js';
-import { githubListingReader, type ListingReader } from './pieces/changes/github.js';
+import { githubBindingNames } from './pieces/changes/secrets.js';
+import { githubListingReader, githubReviewBase, type ListingReader } from './pieces/changes/github.js';
 import { githubFileReader, type RepositoryFileReader } from './pieces/changes/github-file.js';
 import { boardFileFields, boardFileRoute, boardFiles } from './pieces/files/board-file.js';
 import { changeFilePatches, changeFilePatchFields } from './pieces/changes/file-patch.js';
@@ -135,6 +136,8 @@ import { registerSharedAccountReports } from './shared-account-reports.js';
 import { registerSharedMachineReadings } from './shared-machine-readings.js';
 
 class BodyTooLarge extends Error {}
+/** How often loom looks for a frozen review whose job ended and whose result it has not filed (sweepFrozenReviews). */
+const FROZEN_SWEEP_MS = 10 * 60_000;
 const envelope = z.object({ input: z.unknown(), id: z.string().min(1).max(200).optional() }).strict();
 export function sharedRoot(options: {
   /** Production starts the silence clock when its HTTP listener opens. */
@@ -154,7 +157,11 @@ export function sharedRoot(options: {
   memoryEmbedding?:()=>EmbeddingProvider;
   fields?: Parameters<typeof nextData>[4];
   approvedOperations?: ApprovedOperations;
-  changes?: {rule?:MergeRuleReader} & ({read:PullRequestReader;patch?:ListingReader;file?:RepositoryFileReader} | {github:Parameters<typeof sharedChangesReader>[0]});
+  changes?: {rule?:MergeRuleReader} & ({read:PullRequestReader;patch?:ListingReader;file?:RepositoryFileReader;
+    /** A frozen review's base commit (conversation.review); left out with `read`, no frozen review runs. */
+    reviewBase?:(repository:string,head:string,branch?:string)=>Promise<string>;
+    /** Owner-to-secret bindings for a frozen review's fetch, as `github.bindings` are for the poll; with `read`, none. */
+    reviewBindings?:Readonly<Record<string,string>>} | {github:Parameters<typeof sharedChangesReader>[0]});
   tempo?: SharedTempoOptions;
   /** Explicit authenticated private holder and stable private retry key. */
   secretWrites?: {holder:RecoverableSecretMutations;fingerprintKey:Uint8Array};
@@ -325,11 +332,13 @@ export function sharedRoot(options: {
   registerMachineRegistry(operations,db,{now,changed:()=>tempo?.capacityChanged()});
   const reviewReports = new Set<Promise<void>>();
   const reviewRetries = new Map<string,()=>void>();
-  const deliverReview = (id:string) => {
+  /** The jobs whose review end is being reported this moment: the frozen sweep leaves them to that report. */
+  const delivering = new Set<string>();
+  const deliverReview = (id:string, late=false) => {
     if(!comms)return;
     const delivery=reportReviewEnd(comms.service,id,
       (member,agent,project)=>mayRunPrivateWork({member,agent,project:project??undefined},sharedSharing(db)),
-      write=>data.writes.run(write)).catch(error=>{
+      write=>data.writes.run(write),late).catch(error=>{
         if(!closing && !reviewRetries.has(id)){
           reviewRetries.set(id,clock.at(clock.now()+30_000,()=>{
             reviewRetries.delete(id);
@@ -338,8 +347,8 @@ export function sharedRoot(options: {
         }
         options.reportError(error);
       });
-    reviewReports.add(delivery);
-    void delivery.finally(()=>reviewReports.delete(delivery));
+    reviewReports.add(delivery);delivering.add(id);
+    void delivery.finally(()=>{reviewReports.delete(delivery);delivering.delete(id);});
   };
   const jobEnded = (id: string) => {
     try {
@@ -403,12 +412,16 @@ export function sharedRoot(options: {
   });
   startupCleanups.push(()=>{unobserveBridges?.();void bridgeDaemon?.close().catch(()=>report(new Error('Bridge startup cleanup failed')));});
   comms?.install(operations);
+  /** The household's forge bindings, owner to secret name (the ones the changes poll reads GitHub with). A frozen
+   * review's copy is fetched with the one for its repository's owner, and a review of an owner with none is refused. */
+  const forgeBindings:ReadonlyMap<string,string>=!options.changes?new Map():'github' in options.changes?githubBindingNames(options.changes.github.bindings)
+    :options.changes.reviewBindings?githubBindingNames(options.changes.reviewBindings):new Map();
   // A conversation's harness session, kept sealed between bodies: needs the words key, as Comms does.
   const sessions=options.commsKey?new ConversationSessions(db,now,options.commsKey):undefined;
   if (options.commsKey) registerTerminalSession(operations, db, options.commsKey, credentials.terminalMachine, now);
   registerJobUsage(operations, db, credentials.body, now);
   if(sessions)registerConversationSessions(operations,db,sessions,bodyScope,words=>options.commsKey!.hash(words));
-  if(comms)registerConversationBodyOperations(operations,comms.service,credentials.body,scope=>mayRunPrivateWork(scope,sharedSharing(db)),comms.authorizeQuestion,{...selfHandoff(db,comms.service.threads.conversations,()=>new Date(clock.now()).toISOString()),ownerWork:work=>jobWord(db,work.job).woke==='owners',codexAvailability:agent=>dispatcher.reviewAvailability(agent),workRoles:(agent,id)=>dispatcher.availableWorkRoles(agent,id)},{privateDecision:(work,q)=>privateDecisionAccount(db,work,q),question:(work,question)=>askedOnWord(db,work,question),summary:work=>writtenOnWord(db,work)?.line,quiet:work=>jobHeld(db,work.job),maySendProgress},reply=>{pushes?.reply(reply);});
+  if(comms)registerConversationBodyOperations(operations,comms.service,credentials.body,scope=>mayRunPrivateWork(scope,sharedSharing(db)),comms.authorizeQuestion,{...selfHandoff(db,comms.service.threads.conversations,()=>new Date(clock.now()).toISOString()),ownerWork:work=>jobWord(db,work.job).woke==='owners',codexAvailability:agent=>dispatcher.reviewAvailability(agent),workRoles:(agent,id,frozen)=>dispatcher.availableWorkRoles(agent,id,frozen),...(options.changes && 'github' in options.changes?{reviewBase:githubReviewBase(sharedForgeSecrets(options.changes.github),options.changes.github.request)}:options.changes && 'read' in options.changes && options.changes.reviewBase?{reviewBase:options.changes.reviewBase}:{}),reviewBinding:owner=>forgeBindings.has(owner.toLowerCase()),reviewFetch:(owner,agent)=>{const name=forgeBindings.get(owner.toLowerCase());return name?reviewFetchRefusal(db,name,agent):undefined;}},{privateDecision:(work,q)=>privateDecisionAccount(db,work,q),question:(work,question)=>askedOnWord(db,work,question),summary:work=>writtenOnWord(db,work)?.line,quiet:work=>jobHeld(db,work.job),maySendProgress},reply=>{pushes?.reply(reply);});
   // How machines and agents are set up. Installed code calls these directly, inside a write;
   // anything outside goes through household.propose and a household owner's Allow.
   const recount = () => queueMicrotask(() => { try { tempo?.capacityChanged(); } catch (error) { report(error); } });
@@ -575,8 +588,8 @@ export function sharedRoot(options: {
   http.onError(() => Response.json(failure('unavailable', 'Request could not complete'), { status: 503, headers: { 'cache-control': 'no-store' } }));
   http.post('/api/conversation/take', async c => comms ? takeBodyInput({request:bodyRequest(c.req.raw,c.get('shutdown'),true),service:comms.service,scope:bodyScope,currentGuest:(agent,key)=>currentDecisionGuest(db,agent,key),authenticate,admitted:()=>!closing,version:data.readVersion,writes:data.writes,now:()=>clock.now(),publicOrigin:options.publicOrigin,reportError:options.reportError}) : c.json(failure('unavailable','Conversation input unavailable'),503));
   http.route('/api/kits/private',kitBroker({db,credentials,source:options.secretInputs?.source,now,write:secretCommit,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
-  http.route('/api/secrets/private',sharedSecretInputRoutes({db,inputs:privateInputs,credentials,available:()=>!closing,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
-  http.get('/api/boards/file', boardFileRoute(fileBricks, request => closing ? undefined : authenticate(request)));
+  http.route('/api/secrets/private',sharedSecretInputRoutes({db,inputs:privateInputs,credentials,reviewCredential:owner=>forgeBindings.get(owner.toLowerCase()),available:()=>!closing,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
+  http.get('/api/boards/file', boardFileRoute(fileBricks, request => closing ? undefined : authenticate(request), request => sameRequestOrigin(request, options.publicOrigin)));
   http.post('/api/:piece/:operation', async c => {
     const request = c.req.raw;
     if (!sameRequestOrigin(request,options.publicOrigin))
@@ -633,6 +646,22 @@ export function sharedRoot(options: {
   if(options.changes && 'github' in options.changes) registerPullChecks(operations,db,pullCheckReader(sharedForgeSecrets(options.changes.github),options.changes.github.request));
   if (changePolling) registerWorkRefresh(operations,db,changePolling.refresh);
   if(comms)for(const row of recentReviewEnds(comms.service))deliverReview(row.id);
+  // A frozen review left unfiled an hour after its job ended, however long ago that was, is filed with no verdict and its
+  // held answer erased (review-result.ts, unfiledFrozenReviewEnds): at start, after the recovery above has begun (whose
+  // reports it leaves alone), and every ten minutes while loom runs, so no round stays pending and no answer held.
+  let cancelFrozenSweep:(()=>void)|undefined;
+  const sweepFrozenReviews=()=>{
+    cancelFrozenSweep=undefined;
+    if(closing||!comms)return;
+    // One being reported this moment is left to that report; one waiting to be tried again is taken from its retry.
+    try{for(const row of unfiledFrozenReviewEnds(db,new Date(clock.now()-FROZEN_FILE_GRACE_MS).toISOString())){
+      if(delivering.has(row.id))continue;
+      reviewRetries.get(row.id)?.();reviewRetries.delete(row.id);deliverReview(row.id,true);
+    }}
+    catch(error){options.reportError(error);}
+    if(!closing)cancelFrozenSweep=clock.at(clock.now()+FROZEN_SWEEP_MS,sweepFrozenReviews);
+  };
+  if(comms){sweepFrozenReviews();stops.push(()=>cancelFrozenSweep?.());}
   if (!options.deferRuntimeStart) runtime.start();
   if(bridgeDaemon)void bridgeDaemon.ready().catch(()=>{try{options.reportError(new Error('Bridge processing unavailable'));}catch{}});
   // A shutdown may have landed between a committed enqueue and its post-commit flush.

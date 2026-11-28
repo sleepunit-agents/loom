@@ -122,6 +122,8 @@ it('answers the address the same way: bytes for the reader, one 404 for missing 
   expect((await f.get({ ...note('shot.png'), as: 'image' })).status).toBe(401);
   // Another site's page asking with the member's cookie is refused before anything is read.
   expect((await f.get({ ...note('shot.png'), as: 'image' }, alice, { 'sec-fetch-site': 'cross-site' })).status).toBe(403);
+  expect((await f.get({ ...note('shot.png'), as: 'image' }, alice, { 'sec-fetch-site': 'same-site' })).status).toBe(403);
+  expect((await f.get({ ...note('shot.png'), as: 'image' }, alice, { origin: 'https://evil.example' })).status).toBe(403);
   expect((await f.get({ ...note('shot.png'), as: 'image' }, alice, { 'sec-fetch-site': 'same-origin' })).status).toBe(200);
 });
 

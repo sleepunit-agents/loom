@@ -174,11 +174,14 @@ export const dispositionName = (name: string) => `attachment; filename="${name.r
 /** `GET /api/boards/file?<source>&as=image|download`. `as=image` answers an image's bytes as its own type, only for a
  * file drawn as an image; `as=download` answers any file loom serves, as `application/octet-stream`, attached. A
  * missing file, a refused one, a source of the wrong shape and an image asked for that is not drawn as one all get
- * the same 404 and body. Nobody signed in gets 401; a request another site made gets 403. */
-export function boardFileRoute(service: BoardFiles, authenticate: (request: Request) => { viewer: Viewer; valid(): boolean } | undefined) {
+ * the same 404 and body. Nobody signed in gets 401; a request another site or origin made gets 403. */
+export function boardFileRoute(service: BoardFiles, authenticate: (request: Request) => { viewer: Viewer; valid(): boolean } | undefined,
+  /** The one origin rule of every door a cookie reaches (core/data/origin.ts, `sameRequestOrigin`). */
+  originAllowed: (request: Request) => boolean) {
   return async (c: HonoContext) => {
     const request = c.req.raw, site = request.headers.get('sec-fetch-site');
-    if (site && site !== 'same-origin' && site !== 'none') return new Response(JSON.stringify({ ok: false, code: 'denied', message: 'Cross-site request refused' }), { status: 403, headers: { ...guard, 'content-type': 'application/json' } });
+    // Stricter than that rule: a request the browser calls same-site but not same-origin is refused too.
+    if (!originAllowed(request) || site && site !== 'same-origin' && site !== 'none') return new Response(JSON.stringify({ ok: false, code: 'denied', message: 'Cross-site request refused' }), { status: 403, headers: { ...guard, 'content-type': 'application/json' } });
     const auth = authenticate(request);
     if (!auth || !auth.valid()) return new Response(JSON.stringify({ ok: false, code: 'denied', message: 'Authentication required' }), { status: 401, headers: { ...guard, 'content-type': 'application/json' } });
     const query = new URL(request.url).searchParams, as = query.get('as'), input: Record<string, string> = {};

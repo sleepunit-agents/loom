@@ -250,9 +250,12 @@ it.each(['handed off','not delegated','on another word','ordinary thread'] as co
   expect(messages.at(-1)).toMatchObject({kind:'reply',clientId:'review-result',words:'Findings'});
  }finally{harness.mockRestore();}
 });
-it.each(['handed off','pairing thread','ordinary thread'] as const)('reports a session\'s own words and readable reasoning as steps of their kinds, in order with its tools, through the same check (%s)',async mode=>{
+it.each(['handed off','pairing thread','ordinary thread','frozen review'] as const)('reports a session\'s own words and readable reasoning as steps of their kinds, in order with its tools, through the same check (%s)',async mode=>{
  const f=fixture(),value=JSON.parse(f.input.toString());
  if(mode==='handed off')Object.assign(value.job,{venue:'handoff',thread:null,review:true});
+ // A frozen review's last words are its answer, which loom keeps unreadable until it has filed the result: its
+ // trace is its tool steps alone.
+ if(mode==='frozen review')Object.assign(value.job,{venue:'handoff',thread:null,review:true,frozenReview:{repository:'acme/app',head:'1'.repeat(40),base:'2'.repeat(40)}});
  if(mode==='pairing thread')Object.assign(value.job,{venue:'loom',thread:'th:pair-'+'a'.repeat(64)});
  const line=(row:object)=>JSON.stringify(row)+'\n';
  const said=(block:object)=>line({type:'assistant',parent_tool_use_id:null,message:{content:[block]}});
@@ -267,7 +270,10 @@ it.each(['handed off','pairing thread','ordinary thread'] as const)('reports a s
   expect(await bodyProgram({...f.options,native:undefined,stdin:async()=>Buffer.from(JSON.stringify(value))})).toBe(0);
   const cards=f.calls.filter(row=>row.path==='message').map(row=>row.body.input as Record<string,string>).filter(input=>input.kind==='card');
   // A pairing thread's cards, and any thread's, are tool steps only: words and reasoning never enter a thread.
-  if(mode==='pairing thread')expect(cards.map(card=>card.tool)).toEqual(['Terminal','Terminal']);
+  if(mode==='pairing thread'||mode==='frozen review')expect(cards.map(card=>card.tool)).toEqual(['Terminal','Terminal']);
+  // A frozen review's harness is offered none of loom's tools, and no secret tool; any other body is offered them.
+  const offered=harness.mock.calls[0][1].mcpTools??[];
+  if(mode==='frozen review')expect(offered).toEqual([]);else expect(offered.length).toBeGreaterThan(0);
   if(mode!=='handed off'){expect(cards.some(card=>card.stepKind&&card.stepKind!=='tool')).toBe(false);expect(JSON.stringify(cards)).not.toContain('read the notes');return;}
   expect(cards.map(card=>[card.stepKind??'tool',card.tool,card.cardState,card.words.slice(0,40)])).toEqual([
    ['reasoning','Reasoning','done','Which file first?'],['words','Words','done','I will read the notes.'],
