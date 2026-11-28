@@ -96,7 +96,7 @@ function Shot({ brick, scene, form }: { brick: string; scene: Scene; form: Drawn
  * under it for the list it opens, which lies over the board. */
 function HeadShot({ scene }: { scene: PageScene }) {
   const head = scene.head!, box = useRef<HTMLElement>(null);
-  const phone = innerWidth < 640, width = phone ? innerWidth : 880;
+  const phone = innerWidth < 640, width = phone ? innerWidth : head.width ?? 880;
   useEffect(() => {
     if (!head.open) return;
     const press = setTimeout(() => box.current?.querySelector<HTMLButtonElement>(head.open === 'more' ? '.boards-head-more' : '.boards-notice-fold')?.click(), 100);
@@ -106,7 +106,7 @@ function HeadShot({ scene }: { scene: PageScene }) {
     <figure data-shot={`page.${scene.name}.${phone ? 'phone' : 'desktop'}`}>
       <figcaption><b>page</b> {scene.name} · {phone ? 'phone' : 'desktop'}</figcaption>
       <section ref={box} className="boards-board gallery-board" aria-label="Board" style={{ width, height: scene.height ?? 200 }}>
-        <BoardHead heading={head.heading ?? 'Garden'} attention={attention.slice(0, head.chips)} onJump={() => {}} notices stale={!!head.stale} reload={() => {}}
+        <BoardHead heading={head.heading ?? 'Garden'} attention={head.items ?? attention.slice(0, head.chips)} onJump={() => {}} notices stale={!!head.stale} reload={() => {}}
           lost={head.lost ?? 0} onTryAll={() => {}} getting={!!head.getting} closed={!!head.closed} onClose={() => {}} onReopen={() => {}} tokenNotices={head.tokens ?? []} />
         <div className="boards-field gallery-field" />
       </section>
