@@ -18,6 +18,7 @@ import { useDataOnce } from '../data/graphql';
 import { Reply } from '../pair/reply';
 import { ActionLink, Excerpt, Fact, Facts, Lead, Loading, Note, words, type BodyProps } from './brick-kit';
 import { FILE_KEYS, fileAddress, type FileSourceParams } from './file-address';
+import { markHidden } from '../../../src/core/boards/hidden-characters';
 
 type BoardFile = {
   state: 'file' | 'unavailable';
@@ -69,15 +70,17 @@ export function sizeWords(bytes: number | null): string {
   const [n, unit] = bytes < 1024 * 1024 ? [bytes / 1024, 'KB'] : [bytes / 1024 / 1024, 'MB'];
   return `${n < 10 ? Math.round(n * 10) / 10 : Math.round(n)} ${unit}`;
 }
-/** Characters that reorder or hide text (bidi controls, zero-width ones, a byte order mark), one class matched a
- * character at a time. */
-const HIDDEN = /[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 /** A name as drawn: every character that would reorder or hide it shown as a visible mark, `[U+202E]`, so a name can
- * never look like another. */
-export const visibleName = (name: string) => name.replace(HIDDEN, (c) => `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
-/** A type as drawn: at most `TYPE_DRAWN_MAX` characters, its hidden characters marked. */
-export const typeWords = (type: string | null) => type === null ? 'Unknown'
-  : visibleName(type.length > TYPE_DRAWN_MAX ? type.slice(0, TYPE_DRAWN_MAX - 1) + '…' : type);
+ * never look like another. The list is the server's too (src/core/boards/hidden-characters.ts): a download is saved
+ * under the same marked name. */
+export const visibleName = markHidden;
+/** A type as drawn: its hidden characters marked first, then at most `TYPE_DRAWN_MAX` characters of that, marks
+ * included, the rest an ellipsis. */
+export function typeWords(type: string | null): string {
+  if (type === null) return 'Unknown';
+  const marked = Array.from(markHidden(type));
+  return marked.length > TYPE_DRAWN_MAX ? marked.slice(0, TYPE_DRAWN_MAX - 1).join('') + '…' : marked.join('');
+}
 /** The file's own name from the brick's parameters: a note's file's name, or the last segment of the path. */
 export const nameOf = (s: FileSourceParams) => s.name ?? s.path?.slice(s.path.lastIndexOf('/') + 1) ?? '';
 /** The brick's source, only the parameters it names. */
@@ -199,7 +202,7 @@ export function FileBrick({ params, form }: BodyProps) {
         <Fact label="Size">{sizeWords(file.bytes)}</Fact>
         {big && <Fact label="Where"><span className="font-mono board-file-where">{whereWords(source)}</span></Fact>}
       </Facts>
-      <Note>{file.download ? whyWords[file.why ?? 'type'] : notServedWords}</Note>
+      <Note>{file.download ? whyWords[file.why !== null && Object.hasOwn(whyWords, file.why) ? file.why : 'type'] : notServedWords}</Note>
       <Download source={source} file={file} main />
       {!file.download && github && <Note><a href={github} target="_blank" rel="noopener noreferrer">Open on GitHub</a></Note>}
     </>

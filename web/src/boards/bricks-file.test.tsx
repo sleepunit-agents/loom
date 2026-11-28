@@ -9,6 +9,7 @@ const feed = vi.hoisted(() => vi.fn());
 const once = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed, useDataOnce: once }));
 import { brickView, loadBricks, type Params } from './bricks';
+import { markHidden } from '../../../src/core/boards/hidden-characters';
 import { firstLines, githubHref, LINES_DRAWN, linesCutWords, markdownAsTextWords, MARKDOWN_DRAWN_MAX, missingWords, notServedWords, sizeWords, typeWords, unavailableWords, visibleName, whyWords } from './bricks-file';
 import type { Form } from './layout';
 
@@ -197,7 +198,16 @@ it('draws a name with its reordering and hidden characters as visible marks, and
   expect(visibleName('invoice\u202Efdp.exe')).toBe('invoice[U+202E]fdp.exe');
   expect(visibleName('a\u200Bb\u2066c\uFEFFd\u061Ce')).toBe('a[U+200B]b[U+2066]c[U+FEFF]d[U+061C]e');
   expect(visibleName('plain name.md')).toBe('plain name.md');
+  // The list the review named too: soft hyphen, grapheme joiner, Mongolian vowel separator, line and paragraph
+  // separators, annotation marks and the tag characters past the first plane.
+  expect(visibleName('a\u00ADb\u034Fc\u180Ed\u2028e\u2029f\uFFF9g\uFFFBh\u{E0041}i\u{E007F}j'))
+    .toBe('a[U+00AD]b[U+034F]c[U+180E]d[U+2028]e[U+2029]f[U+FFF9]g[U+FFFB]h[U+E0041]i[U+E007F]j');
+  // The server saves a download under the same marks: one list for both.
+  expect(visibleName).toBe(markHidden);
   expect(typeWords('text/' + 'x'.repeat(300))).toHaveLength(80);
+  // Marks count toward the bound: a type of hidden characters is drawn to at most 80 characters too.
+  expect(Array.from(typeWords('text/' + '\u202E'.repeat(60)))).toHaveLength(80);
+  expect(typeWords('text/\u202Ex')).toBe('text/[U+202E]x');
   expect(typeWords(null)).toBe('Unknown');
   answer(file({ name: 'photo\u202Egnp.exe', drawing: 'download', type: 'application/' + 'y'.repeat(200), why: 'type' }));
   await draw('primary', { change: 'github:acme/app#7', path: 'docs/photo\u202Egnp.exe' });
