@@ -2,7 +2,7 @@
  * or writes a database: an operation loads a board, calls these, and stores what comes back. */
 import { CLEAN_LINE, isCleanLine } from '../line-name.js';
 import { brickNamed, paramsKey, type Brick } from './bricks.js';
-import { PLACEMENTS_MAX } from './limits.js';
+import { layoutRule, type BoardLayout } from './layouts.js';
 import { SECRET_VALUE_WORDS } from './value-shape.js';
 
 export type ActorKind = 'agent' | 'member';
@@ -22,6 +22,8 @@ export interface Board {
   title: string;
   revision: number;
   closed: boolean;
+  /** Chosen when it was made and never changed (layouts.ts). Absent is focus. */
+  layout?: BoardLayout;
   /** Its live placements, which hold ranks 0 to n−1, and any removed one the caller loaded to name it. */
   placements: Placement[];
 }
@@ -71,6 +73,15 @@ export function filled(brick: string, params: Record<string, unknown> = {}): { b
   return { brick: found, params: Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined)) };
 }
 
+/** Refuses a brick the layout has no place for. A layout with no place for small bricks draws every placement big,
+ * so a small-only brick cannot be placed there. */
+export function placeable(layout: BoardLayout | undefined, brick: Brick, live: number): void {
+  const rule = layoutRule(layout);
+  if (!rule.small && !brick.big)
+    throw new Refused(`${brick.name} has no big form, so it cannot be compared: on a ${layout} board every brick is big. Place it on another board.`);
+  if (live >= rule.holds) throw new Refused(rule.full);
+}
+
 const same = (a: Placement, brick: string, params: Record<string, unknown>) =>
   a.brick === brick && paramsKey(a.params) === paramsKey(params);
 
@@ -101,12 +112,11 @@ export function applyChanges(
   for (const c of changes) {
     if (c.change === 'place') {
       if (actorKind === 'member' && c.rank !== undefined) throw new Refused('A member places last.');
-      const { params } = filled(c.brick, c.params);
+      const { brick, params } = filled(c.brick, c.params);
       const list = order();
       if (list.some((p) => same(p, c.brick, params)))
         throw new Refused(`${c.brick} with these params is already on the board.`);
-      if (list.length >= PLACEMENTS_MAX)
-        throw new Refused(`A board holds at most ${PLACEMENTS_MAX} placements. Remove one that no longer serves, or open another board.`);
+      placeable(board.layout, brick, list.length);
       const rank = c.rank ?? list.length;
       if (!Number.isInteger(rank) || rank < 0 || rank > list.length)
         throw new Refused(`rank must be a whole number from 0 to ${list.length}: the board has ${list.length} placement${list.length === 1 ? '' : 's'} as this change lands. Changes apply in order; leave rank out to place last.`);
@@ -134,6 +144,8 @@ export function applyChanges(
       row({ change: 'rank', placement: p.id, from, to: c.rank });
     } else if (c.change === 'maximize') {
       const p = find(c.placement);
+      // Where nothing is small, nothing is made big: every placement already is.
+      if (!layoutRule(board.layout).small) throw new Refused(`On a ${board.layout} board every brick is big, so there is nothing to maximize.`);
       if (!brickNamed(p.brick)?.big) throw new Refused(`${p.brick} has no big form. It stays small.`);
       const list = order();
       const big = bigOf(list);

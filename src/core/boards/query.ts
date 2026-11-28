@@ -20,6 +20,7 @@ export function boardQueryFields(db: DataDatabase): GraphQLFieldConfigMap<unknow
   const board = new GraphQLObjectType({ name: 'Board', fields: {
     id: { type: text }, thread: { type: text }, title: { type: text }, revision: { type: integer },
     closed: { type: new GraphQLNonNull(GraphQLBoolean) }, trailAt: { type: text },
+    layout: { type: text, description: 'focus or compare (core/boards/layouts.ts): chosen when the board was made, never changed.' },
     placements: { type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(placement))) },
   } });
   const store = new BoardStore(db);
@@ -30,7 +31,7 @@ export function boardQueryFields(db: DataDatabase): GraphQLFieldConfigMap<unknow
   const shaped = (id: string) => {
     const found = store.board(id)!, row = store.row(id)!;
     const list = live(found), big = bigOf(list);
-    return { id, thread: found.thread, title: titleSaid(found.title), revision: found.revision, closed: found.closed, trailAt: row.trailAt,
+    return { id, thread: found.thread, title: titleSaid(found.title), revision: found.revision, closed: found.closed, trailAt: row.trailAt, layout: row.layout,
       placements: list.map((p) => ({ id: p.id, brick: p.brick, params: JSON.stringify(p.params), rank: p.rank, placedByKind: p.placedByKind,
         big: p === big, canBeBig: !!brickNamed(p.brick)?.big, flagged: !!p.flagged })) };
   };

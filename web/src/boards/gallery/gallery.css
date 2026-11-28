@@ -3,6 +3,8 @@
 html, body { margin: 0; }
 .boards-page.gallery { display: block; height: auto; min-height: 100dvh; overflow: visible; padding: 2rem; }
 .gallery .board-placement { position: relative; }
+/* A whole board drawn by the layout (main.tsx, CompareShot) places its own, as the page does. */
+.gallery .gallery-board .board-placement { position: absolute; }
 .gallery-group > h1 { font-size: 1.4rem; font-weight: 600; margin: 2.5rem 0 1rem; }
 .gallery-brick { margin-bottom: 2.5rem; }
 .gallery-scene { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1.5rem; margin-bottom: 1.5rem; }

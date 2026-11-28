@@ -16,7 +16,7 @@ import { emptyTail, threadId, TranscriptPage, type ThreadTail } from '../pair/tr
 import { brickView, type Params, type Place } from './bricks';
 import { Fetching, Here, Loading, Lost } from './brick-kit';
 import { BoardHead, type Attention } from './board-head';
-import { layout, type Slot } from './layout';
+import { hasSmallPlace, isDetour, layout, type Slot } from './layout';
 import { PlacementFrame } from './placement';
 import { Badge } from './ui/badge';
 import { buildChanged } from './build';
@@ -48,8 +48,8 @@ afterOwnWrite((path) => { if (!QUIET_WRITES.has(path)) refreshRelaxed(); });
 /** How long the trail takes to slide to another board (./board.css, `.boards-trail`). */
 const SLIDE_MS = 600;
 type Placement = { id: string; brick: string; params: string; rank: number; placedByKind: string; big: boolean; canBeBig: boolean; flagged: boolean };
-type Board = { id: string; thread: string; title: string; revision: number; closed: boolean; trailAt: string; placements: Placement[] };
-const boardFields = 'id thread title revision closed trailAt placements{id brick params rank placedByKind big canBeBig flagged}';
+type Board = { id: string; thread: string; title: string; revision: number; closed: boolean; trailAt: string; /** focus or compare: fixed for the board's life. */ layout: string; placements: Placement[] };
+const boardFields = 'id thread title revision closed trailAt layout placements{id brick params rank placedByKind big canBeBig flagged}';
 
 /** The one id the address holds: a board's, a thread's, or none. */
 function address(): { board?: string; thread?: string } {
@@ -111,7 +111,10 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
     return () => watch.disconnect();
   }, []);
   const placements = board.placements.map((p) => ({ ...p, view: brickView(p.brick), values: JSON.parse(p.params) as Params }));
-  const slots = area.w ? layout(placements.map((p) => ({ id: p.id, fits: p.view.fits, big: p.big })), area) : new Map<string, Slot>();
+  const slots = area.w ? layout(placements.map((p) => ({ id: p.id, fits: p.view.fits, big: p.big })), area, board.layout) : new Map<string, Slot>();
+  // The one rule the controls follow (./layout.ts, `boardLayouts`): a layout with a place for small bricks lets a
+  // placement be made big and folds what does not fit; one without has no maximize, no folded row, nothing to fold.
+  const small = hasSmallPlace(board.layout);
   // A placement is drawn where it will rest and faded in; one already there moves by its transform.
   const seen = useRef(new Set<string>());
   const [, settle] = useState(0);
@@ -169,14 +172,14 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
       <BoardHead heading={heading} attention={attention} onJump={jump} notices={shown} stale={stale} reload={() => location.reload()}
         lost={lost.size} onTryAll={() => setRetry((n) => n + 1)} getting={live && getting.size > 0} closed={board.closed} onClose={onClose}
         onReopen={() => void memberOperation('boards.reopen', { board: board.id }).catch(() => {})} />
-      <div ref={field} className="boards-field">
+      <div ref={field} className={small ? 'boards-field' : 'boards-field boards-field-all-big'} data-layout={board.layout}>
         {placements.map((p) => {
           const slot = slots.get(p.id);
           if (!slot || slot.form === 'folded') return null;
           const { Body } = p.view;
           return (
             <PlacementFrame key={p.id} title={p.view.title(p.values)} sub={p.view.sub(p.values)} form={slot.form} entering={!seen.current.has(p.id)}
-              flag={p.flagged || own[p.id] ? own[p.id] || 'Look here' : undefined} closed={board.closed} canMaximize={p.canBeBig && !p.big}
+              flag={p.flagged || own[p.id] ? own[p.id] || 'Look here' : undefined} closed={board.closed} canMaximize={small && p.canBeBig && !p.big}
               onMaximize={() => onMaximize(p.id)} onRemove={() => onRemove(p.id)} onLook={() => looked(p)} onGetting={tell(p.id).getting} anchor={anchor(p.id)}
               style={{ transform: `translate(${slot.x}px, ${slot.y}px)`, width: slot.w, height: slot.h }}>
               {live && <BodyBoundary onLost={onLost} again={p.view.again} onGaveUp={tell(p.id).lost} retry={retry}><Suspense fallback={<Loading />}><Body params={p.values} form={slot.form} raise={(name) => raise(p.id, name)} act={(action, detail) => void memberOperation('boards.act', { board: board.id, placement: p.id, action, detail }).catch(() => {})} /></Suspense></BodyBoundary>}
@@ -184,14 +187,14 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
           );
         })}
       </div>
-      <div className="boards-folded" data-flagged={folded.some((p) => p.flagged || own[p.id])}>
+      {small && <div className="boards-folded" data-flagged={folded.some((p) => p.flagged || own[p.id])}>
         {/* How many did not fit, said once, then each by its name and reference. */}
         {folded.length > 0 && <span className="boards-folded-count">{folded.length} more</span>}
         {folded.map((p) => { const sub = p.view.sub(p.values), words = <><i aria-hidden="true" />{p.view.title(p.values)}{sub && <> <small>{sub}</small></>}</>; return p.canBeBig && !board.closed
           ? <Badge key={p.id} asChild variant="outline" className="board-chip"><button ref={anchor(p.id)} type="button" data-flagged={p.flagged || !!own[p.id]} title="Make this the big one"
               onPointerEnter={() => looked(p)} onClick={() => onMaximize(p.id)}>{words}</button></Badge>
           : <Badge key={p.id} asChild variant="outline" className="board-chip"><span ref={anchor(p.id)} tabIndex={-1} data-flagged={p.flagged || !!own[p.id]} onPointerEnter={() => looked(p)}>{words}</span></Badge>; })}
-      </div>
+      </div>}
     </section>
   );
 }
@@ -245,6 +248,13 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
     return () => document.removeEventListener?.('visibilitychange', seen);
   }, []);
 
+  // Closing a board whose layout is a detour (a comparison: "close that and head back", the owner) goes back to the
+  // board before it on the trail, or the one after if it was first, once loom has closed it. That board is only shown:
+  // nothing is written to it. Closing any other board keeps it on screen, closed, as ever.
+  const close = (b: Board) => {
+    const i = trail.findIndex((t) => t.id === b.id), back = isDetour(b.layout) ? (trail[i - 1] ?? trail[i + 1]) : undefined;
+    void memberOperation('boards.close', { board: b.id }).then(() => { if (back) want(back.id); }).catch(() => {});
+  };
   const change = useCallback((board: string, changes: object[]) => memberOperation('boards.change', { board, changes }).catch(() => {}), []);
   const place = useCallback((p: Place) => {
     if (shown && !shown.closed) void change(shown.id, [{ change: 'place', ...p }]);
@@ -323,7 +333,7 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
             {drawn.map((b) => (
               <BoardView key={b.id} board={b} live={b.id === shown?.id || b.id === onScreen.leaving} shown={b.id === shown?.id} onRemove={(id) => void change(b.id, [{ change: 'remove', placement: id }])}
                 onMaximize={(id) => void change(b.id, [{ change: 'maximize', placement: id }])}
-                onClose={() => void memberOperation('boards.close', { board: b.id }).catch(() => {})} onLost={newer} stale={stale} />
+                onClose={() => close(b)} onLost={newer} stale={stale} />
             ))}
             </Here.Provider></Remembered.Provider>
           </div>

@@ -9,17 +9,18 @@
  *   ?kit, ?kit=action,field  the kit sheet (./kit.tsx): the kit's pieces beside what they were and beside shadcn's own
  * With no `sheet`, every scene of every brick is drawn in all its forms. Each drawing is a <figure data-shot>, which
  * is what web/scripts/gallery-shots.mjs photographs. */
-import { Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { bricks, brickView } from '../bricks';
 import { Fetching, Here, Loading, Lost } from '../brick-kit';
-import type { Form } from '../layout';
+import { layout, type Form } from '../layout';
 import { PlacementFrame } from '../placement';
 import { BridgeReceipt, ThreadHead, ThreadStop, ThreadSwitch } from '../threads';
 import { SceneContext } from './fake-graphql';
 import { KitSheet } from './kit';
 import { all, groups } from './fixtures';
 import { attention, headScenes, pageScenes, type PageScene } from './fixtures/page';
+import { compareScenes, type CompareScene } from './fixtures/compare';
 import { BoardHead } from '../board-head';
 import type { Scene } from './scenes';
 import '../../pair/screen.css';
@@ -118,6 +119,41 @@ function HeadShot({ scene }: { scene: PageScene }) {
   );
 }
 
+/** A compare board (../layout.ts, a layout with no small place): its header row and two or three placements drawn big
+ * where the layout puts them, as the page draws them (../main.tsx), with no maximize and no folded row. At the width a
+ * board has beside the conversation on a 1440 px window, or on a phone the window's own width, where they stack. */
+function CompareShot({ scene }: { scene: CompareScene }) {
+  const phone = innerWidth < 640, field = useRef<HTMLDivElement>(null), [area, setArea] = useState({ w: 0, h: 0 });
+  // On a phone the board is as tall as the screen's board area (about 560 px under the header) and scrolls; the shot
+  // draws the whole of what scrolls, so the field is given the stack's height and the layout the phone's.
+  useLayoutEffect(() => { const el = field.current!; setArea({ w: el.clientWidth, h: phone ? 560 : el.clientHeight }); }, [phone]);
+  const placed = scene.placed.map((p, i) => ({ id: 'p' + i, ...p, view: brickView(p.brick), shown: all.find((b) => b.brick === p.brick)!.scenes.find((s) => s.name === p.scene)! }));
+  const slots = area.w ? layout(placed.map((p) => ({ id: p.id, fits: p.view.fits })), area, 'compare') : new Map();
+  const stack = Math.max(560, ...[...slots.values()].map((s) => (s.form === 'folded' ? 0 : s.y + s.h)));
+  return (
+    <figure data-shot={`page.${scene.name}.${phone ? 'phone' : 'desktop'}`}>
+      <figcaption><b>page</b> {scene.name} · {phone ? 'phone' : 'desktop'}</figcaption>
+      <section className="boards-board gallery-board" aria-label="Board" style={phone ? { width: innerWidth, height: 'auto' } : { width: 880, height: 640 }}>
+        <BoardHead heading={scene.heading} attention={[]} onJump={() => {}} notices stale={false} reload={() => {}} lost={0} onTryAll={() => {}} getting={false} closed={false} onClose={() => {}} onReopen={() => {}} tokenNotices={[]} />
+        <div ref={field} className="boards-field boards-field-all-big" data-layout="compare" style={phone ? { flex: 'none', height: stack } : undefined}>
+          {placed.map((p) => {
+            const slot = slots.get(p.id);
+            if (!slot || slot.form === 'folded') return null;
+            return (
+              <SceneContext.Provider key={p.id} value={p.shown}>
+                <PlacementFrame title={p.view.title(p.shown.params)} sub={p.view.sub(p.shown.params)} form={slot.form} canMaximize={false}
+                  style={{ transform: `translate(${slot.x}px, ${slot.y}px)`, width: slot.w, height: slot.h }}>
+                  <Suspense fallback={<Loading />}><p.view.Body params={p.shown.params} form={slot.form} act={() => {}} raise={() => {}} /></Suspense>
+                </PlacementFrame>
+              </SceneContext.Provider>
+            );
+          })}
+        </div>
+      </section>
+    </figure>
+  );
+}
+
 /** A part of the page that is no brick, drawn as the page draws it (../main.tsx): the conversation's header at the
  * width the chat has beside a board, or a side placement whose body did not load. */
 function PageShot({ scene }: { scene: PageScene }) {
@@ -169,6 +205,7 @@ function Gallery() {
           {!only && <h1>The page</h1>}
           <section className="gallery-brick"><div className="gallery-scene">{pageScenes.map((scene) => <PageShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{headScenes.map((scene) => <HeadShot key={scene.name} scene={scene} />)}</div></section>
+          <section className="gallery-brick"><div className="gallery-scene gallery-heads">{compareScenes.map((scene) => <CompareShot key={scene.name} scene={scene} />)}</div></section>
         </section>
       )}
       {groups.map((group) => (

@@ -39,6 +39,9 @@
 .boards-trail { display: flex; height: 100%; }
 .boards-board { flex: 0 0 100%; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 1rem; }
 .boards-field { position: relative; flex: 1; min-height: 0; }
+/* A layout with no small place (compare): everything is big and nothing folds, so on a phone the bricks stand one under
+   the other (./layout.ts) and the board scrolls to reach them. Side by side they fill the height and nothing scrolls. */
+.boards-field-all-big { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .boards-dots { position: absolute; left: 50%; bottom: .5rem; translate: -50% 0; display: flex; gap: 5px; }
 .boards-dots i { width: 14px; height: 2px; border-radius: var(--radius-bar); background: var(--muted-foreground); opacity: .5; }
 .boards-dots i[data-on='true'] { width: 26px; background: var(--foreground); opacity: 1; }
