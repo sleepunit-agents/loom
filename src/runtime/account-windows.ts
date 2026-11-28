@@ -14,7 +14,7 @@ export type UsageProvider = (identity: Readonly<Identity>) => Promise<readonly Q
 type WindowReading = Pick<typeof modelAccountWindows.$inferSelect, 'window' | 'usage' | 'usageReadAt' | 'resetsAt' | 'durationMs' | 'reserve'> & { scope?: string | null };
 function quotaWindow(row: WindowReading): QuotaWindow {
   return { name: row.window, usage: row.usage, readAt: row.usageReadAt,
-    resetsAt: row.resetsAt, durationMs: row.durationMs, reserve: row.reserve, scope: row.scope ?? null };
+    resetsAt: row.resetsAt, durationMs: row.durationMs, reserve: row.reserve, ...(row.scope ? { scope: row.scope } : {}) };
 }
 
 function windowRows(db: DataDatabase, account: string) {

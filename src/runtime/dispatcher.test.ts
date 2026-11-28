@@ -383,8 +383,8 @@ it('records the facts and ordering behind the claim even after machine facts cha
   expect(f.runtime.next('second')?.id).toBe(f.job.id);
   f.db.delete(boxFacts).run();
   expect(f.runtime.jobs.get(f.job.id).placementDecision).toEqual([
-    { box: 'first', outcome: 'passed', reason: expect.stringContaining('large') },
-    { box: 'second', outcome: 'taken', reason: expect.stringContaining('large') },
+    { box: 'first', outcome: 'passed', reason: expect.stringContaining('large'), options: [{ model: 'primary', account: 'account', score: 80, window: 'week' }] },
+    { box: 'second', outcome: 'taken', reason: expect.stringContaining('large'), options: [{ model: 'primary', account: 'account', score: 80, window: 'week' }] },
   ]);
 });
 

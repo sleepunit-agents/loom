@@ -9,12 +9,12 @@ import type { DataDatabase } from '../core/data/database.js';
 import { jobs } from '../core/data/schema.js';
 import { readAccountWindows } from './account-windows.js';
 import { accountCapacity } from './quota.js';
-import type { JobFailure } from './job-failure.js';
+import { limitFailure, usedUp, type JobFailure } from './job-failure.js';
 
 /** A 429 that named no used-up window is most often over in minutes: it does not hold the account for a window's length. */
-export const RATE_LIMIT_HOLD_MS = 15 * 60_000;
+export const RATE_LIMIT_HOLD_MS = 0.25 * 3_600_000;
 /** A used-up limit with no reset time from the harness or the readings. */
-export const USAGE_LIMIT_HOLD_MS = 60 * 60_000;
+export const USAGE_LIMIT_HOLD_MS = 3_600_000;
 /** The longest any hold lasts: a week, the longest window any provider reports. */
 export const LIMIT_HOLD_MAX_MS = 7 * 24 * 3_600_000;
 
@@ -24,10 +24,10 @@ export const LIMIT_HOLD_MAX_MS = 7 * 24 * 3_600_000;
  * was hit; on equal estimates, the later reset); else a fixed hold (RATE_LIMIT_HOLD_MS for a bare 429,
  * USAGE_LIMIT_HOLD_MS for a used-up limit). Never past LIMIT_HOLD_MAX_MS, never at or before `at`. */
 export function limitHold(db: DataDatabase, failure: JobFailure | undefined, account: string | null, at: string): string | undefined {
-  if (!account || !failure || (failure.reason !== 'usage-limit' && failure.reason !== 'rate-limited')) return undefined;
+  if (!account || !failure || !limitFailure(failure)) return undefined;
   const now = Date.parse(at);
   let until = failure.resetsAt ? Date.parse(failure.resetsAt) : NaN;
-  if (!(until > now) && failure.reason === 'usage-limit') {
+  if (!(until > now) && usedUp(failure)) {
     try {
       const windows = readAccountWindows(db, account);
       const estimates = accountCapacity(windows, at).windows;
@@ -39,7 +39,7 @@ export function limitHold(db: DataDatabase, failure: JobFailure | undefined, acc
       });
     } catch { until = NaN; }
   }
-  if (!(until > now)) until = now + (failure.reason === 'rate-limited' ? RATE_LIMIT_HOLD_MS : USAGE_LIMIT_HOLD_MS);
+  if (!(until > now)) until = now + (usedUp(failure) ? USAGE_LIMIT_HOLD_MS : RATE_LIMIT_HOLD_MS);
   return new Date(Math.min(until, now + LIMIT_HOLD_MAX_MS)).toISOString();
 }
 

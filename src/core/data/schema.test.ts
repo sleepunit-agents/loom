@@ -39,13 +39,16 @@ describe('the approved data model', () => {
     const described = [plumbing.modelAccountLogins, plumbing.jobUsage, plumbing.programFirings];
     for (const table of described) actual[getTableName(table)] = columnsOf(table);
     // Why a failed job failed, as loom's programs say it (runtime/job-failure.ts): bookkeeping of a job's ending.
-    expect(actual.jobs.splice(-2)).toEqual(['failed_reason', 'failed_detail']);
+    // And until when such an ending holds its account to have no room (runtime/limit-hold.ts).
+    expect(actual.jobs.splice(-3)).toEqual(['failed_reason', 'failed_detail', 'limited_until']);
     // The dispatcher retains one anonymous diagnostic across polls and queue expiry.
     expect(actual.jobs.pop()).toBe('sign_in_blocked');
     // Delivery bookkeeping is recorded by the mail service.
     actual.inbox = actual.inbox.filter(n => !['taken_volume','first_accepted_at'].includes(n));
     // The provider read outcome is internal bookkeeping for handoff diagnostics.
     actual.model_accounts = actual.model_accounts.filter(n => n !== 'usage_read_succeeded');
+    // Which model a window binds is placement's bookkeeping (runtime/quota.ts, windowsFor; schema 58).
+    actual.model_account_windows = actual.model_account_windows.filter(n => n !== 'scope');
     expect(actual.threads.pop()).toBe('source_channel');
     // Retained v1 card and delivery details are importer bookkeeping on native messages.
     expect(actual.messages.filter(n=>n.startsWith('archived_'))).toEqual(['archived_step_meta','archived_step_words','archived_notice']);
