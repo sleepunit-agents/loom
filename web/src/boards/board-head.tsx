@@ -21,26 +21,78 @@ import { dismissTokenNotice, noticeBrief, noticeWords, useTokenNotices, type Tok
 /** A flagged placement, as its chip says it. */
 export type Attention = { id: string; title: string; sub: string; flag: string };
 
-/** The room one chip takes in the row, its gap included (`.boards-attention` is at most 12.5rem wide), and the room
- * the `+N` takes. How many chips are shown is the row's width over these: chosen, not measured chip by chip, so a
- * chip that comes or goes never moves the others. */
-export const CHIP_ROOM = 208;
-export const MORE_ROOM = 48;
+/** The least room a chip's subject (its brick's name and reference) is cut to, an ellipsis included, before the chip
+ * goes into the `+N` instead. Its flag word is never cut. */
+export const SUBJECT_LEAST = 48;
+/** The gap between chips when the strip's own cannot be read (`var(--bk-2)`). */
+const GAP = 8;
+/** Where the chips always fold to one count: the CSS's phone width (`board-kit.css`, 639 px). */
+const PHONE = '(max-width: 639px)';
 
-/** How many of `count` chips the row shows in `width`: all, some and a `+N`, or none and a count. */
-export function chipsShown(width: number, count: number): { shown: number; counted: boolean } {
-  if (count * CHIP_ROOM <= width) return { shown: count, counted: false };
-  const shown = Math.floor((width - MORE_ROOM) / CHIP_ROOM);
-  return shown < 1 ? { shown: 0, counted: true } : { shown, counted: false };
+/** One chip as the row measured it, drawn whole: its width, and its subject's. */
+export type ChipSize = { whole: number; subject: number };
+/** What the header row measured: the strip's room, each chip, the `+N` at its widest, the gap, and whether this is a phone. */
+export type Room = { width: number; chips: readonly ChipSize[]; more: number; gap: number; phone: boolean };
+
+/** The least a chip can be: whole, less what its subject gives up down to `SUBJECT_LEAST`. */
+export const leastOf = (c: ChipSize) => c.whole - Math.max(0, c.subject - SUBJECT_LEAST);
+
+/** How many of the chips the row shows: as many as really fit in its width, each whole where there is room and else
+ * with its subject shortened, and the `+N` taking only what is left; where not even one fits beside the `+N`, or on a
+ * phone, none and a count. Chips are measured, so the answer is the row's real room, not a guess at a chip's width. */
+export function chipsShown(room: Room, count: number): { shown: number; counted: boolean } {
+  if (count === 0) return { shown: 0, counted: false };
+  if (room.phone || room.chips.length < count) return { shown: 0, counted: true };
+  const fits = (k: number, more: boolean) => {
+    let used = (k - 1) * room.gap + (more ? room.gap + room.more : 0);
+    for (let i = 0; i < k; i++) used += leastOf(room.chips[i]);
+    return used <= room.width;
+  };
+  if (fits(count, false)) return { shown: count, counted: false };
+  for (let k = count - 1; k >= 1; k--) if (fits(k, true)) return { shown: k, counted: false };
+  return { shown: 0, counted: true };
 }
 
+/** How wide each shown chip's subject may be, so the shown chips and any `+N` fill no more than the row: none cut
+ * where all fit whole, else the longest subjects give way first, each to no less than `SUBJECT_LEAST` (or its own
+ * width, if less). `undefined` is a subject drawn whole. */
+export function subjectCuts(room: Room, shown: number, more: boolean): (number | undefined)[] {
+  const chips = room.chips.slice(0, shown);
+  const fixed = chips.reduce((sum, c) => sum + c.whole - c.subject, 0) + Math.max(0, shown - 1) * room.gap + (more ? room.gap + room.more : 0);
+  const left = room.width - fixed, subjects = chips.map((c) => c.subject);
+  if (subjects.reduce((a, b) => a + b, 0) <= left) return chips.map(() => undefined);
+  const floor = (s: number) => Math.min(s, SUBJECT_LEAST);
+  const total = (cap: number) => subjects.reduce((sum, s) => sum + Math.max(floor(s), Math.min(s, cap)), 0);
+  // The widest whole-pixel cap that fits.
+  let cap = 0, high = Math.floor(Math.max(...subjects));
+  while (cap < high) { const mid = Math.ceil((cap + high) / 2); if (total(mid) <= left) cap = mid; else high = mid - 1; }
+  return subjects.map((s) => { const w = Math.max(floor(s), cap); return w >= s ? undefined : w; });
+}
+
+/** A chip's subject: the brick's name and its reference. */
+const subjectOf = (a: Attention) => `${a.title}${a.sub ? ' ' + a.sub : ''}`;
+/** A chip's flag part, said after its subject: never shortened. */
+const flagOf = (a: Attention) => ` · ${a.flag.charAt(0).toLowerCase()}${a.flag.slice(1)}`;
 /** A chip's words: the brick's name, its reference, and its flag word. */
-export const attentionWords = (a: Attention) => `${a.title}${a.sub ? ' ' + a.sub : ''} · ${a.flag.charAt(0).toLowerCase()}${a.flag.slice(1)}`;
+export const attentionWords = (a: Attention) => subjectOf(a) + flagOf(a);
 
-function Chip({ a, onJump }: { a: Attention; onJump(id: string): void }) {
-  const words = attentionWords(a);
-  return <button type="button" className="board-chip boards-attention" data-flagged="true" title={words} onClick={() => onJump(a.id)}><i aria-hidden="true" /><span>{words}</span></button>;
+/** A chip's insides: the mark, the subject (which is what shortens, with an ellipsis), and the flag word, whole. */
+const ChipWords = ({ a, cut, subject }: { a: Attention; cut?: number; subject?: (el: HTMLSpanElement | null) => void }) => <>
+  <i aria-hidden="true" />
+  <span className="boards-chip-words"><span ref={subject} className="boards-chip-subject" data-cut={cut === undefined ? undefined : 'true'} style={cut === undefined ? undefined : { maxWidth: cut }}>{subjectOf(a)}</span><span className="boards-chip-flag">{flagOf(a)}</span></span>
+</>;
+
+function Chip({ a, cut, onJump }: { a: Attention; cut?: number; onJump(id: string): void }) {
+  return <button type="button" className="board-chip boards-head-chip" data-flagged="true" title={attentionWords(a)} onClick={() => onJump(a.id)}><ChipWords a={a} cut={cut} /></button>;
 }
+
+/** Reads a measured width: the layout's own, to the fraction of a pixel. */
+const wide = (el: Element | null | undefined) => (el ? el.getBoundingClientRect?.().width ?? (el as HTMLElement).clientWidth ?? 0 : 0);
+function gapOf(el: Element) {
+  try { const gap = parseFloat(getComputedStyle(el).columnGap); return Number.isFinite(gap) ? gap : GAP; } catch { return GAP; }
+}
+const same = (a: Room, b: Room) => a.width === b.width && a.more === b.more && a.gap === b.gap && a.phone === b.phone
+  && a.chips.length === b.chips.length && a.chips.every((c, i) => c.whole === b.chips[i].whole && c.subject === b.chips[i].subject);
 
 /** Every token notice in full, each with its Dismiss: part of what the header's notices open. */
 export function TokenNoticeList({ notices }: { notices: readonly TokenNotice[] }) {
@@ -80,21 +132,42 @@ export function BoardHead({ heading, attention, onJump, notices, stale, reload, 
   tokenNotices?: readonly TokenNotice[];
 }) {
   const kept = useTokenNotices(), tokens = given ?? kept;
-  const strip = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const strip = useRef<HTMLDivElement>(null), ruler = useRef<HTMLDivElement>(null), rulerMore = useRef<HTMLSpanElement>(null);
+  const ruled = useRef(new Map<string, { chip?: Element | null; subject?: Element | null }>());
+  const rule = (id: string, part: 'chip' | 'subject') => (el: Element | null) => { ruled.current.set(id, { ...ruled.current.get(id), [part]: el }); };
+  const [room, setRoom] = useState<Room>({ width: 0, chips: [], more: 0, gap: GAP, phone: false });
+  // The chips are drawn whole, unseen, in a ruler under the strip; the strip's own width is the room the heading,
+  // the notices, the mark and Close leave it. Both are read again whenever either changes size (a resize, the fonts
+  // arriving) and whenever the chips change.
+  const words = attention.map((a) => a.id + '\t' + attentionWords(a)).join('\n');
+  const latest = useRef(attention);
+  latest.current = attention;
   useLayoutEffect(() => {
     const el = strip.current;
     if (!el) return;
-    const measure = () => setWidth(el.clientWidth);
+    const phone = typeof matchMedia === 'function' ? matchMedia(PHONE) : null;
+    const measure = () => {
+      const chips: ChipSize[] = [];
+      for (const a of latest.current) {
+        const at = ruled.current.get(a.id);
+        if (!at?.chip) break;
+        chips.push({ whole: wide(at.chip), subject: wide(at.subject) });
+      }
+      const next: Room = { width: Math.floor(wide(el)), chips, more: wide(rulerMore.current), gap: gapOf(el), phone: !!phone?.matches };
+      setRoom((now) => (same(now, next) ? now : next));
+    };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el);
-    return () => watch.disconnect();
-  }, []);
+    if (ruler.current) watch.observe(ruler.current);
+    phone?.addEventListener?.('change', measure);
+    return () => { watch.disconnect(); phone?.removeEventListener?.('change', measure); };
+  }, [words]);
   const [open, setOpen] = useState<Open>(null);
   const toggle = (which: Exclude<Open, null>) => setOpen((now) => (now === which ? null : which));
-  const fit = chipsShown(width, attention.length);
+  const fit = chipsShown(room, attention.length);
   const shown = attention.slice(0, fit.shown), rest = attention.slice(fit.shown);
+  const cuts = subjectCuts(room, fit.shown, rest.length > 0);
   const tokenNotices = notices ? tokens : [], updated = notices && stale, failed = notices ? lost : 0;
   const count = tokenNotices.length + (updated ? 1 : 0) + (failed > 0 ? 1 : 0), folded = count > 1;
   // A list whose things have all gone closes.
@@ -105,12 +178,20 @@ export function BoardHead({ heading, attention, onJump, notices, stale, reload, 
     <header className="boards-head" onKeyDown={escape}>
       <h1>{heading}</h1>
       <div ref={strip} className="boards-head-chips" data-some={attention.length > 0} role="group" aria-label="Flagged on this board">
-        {shown.map((a) => <Chip key={a.id} a={a} onJump={jump} />)}
+        {shown.map((a, i) => <Chip key={a.id} a={a} cut={cuts[i]} onJump={jump} />)}
         {rest.length > 0 && (
           <button type="button" className="board-chip boards-head-more" data-flagged="true" aria-expanded={opened === 'more'}
             aria-label={fit.counted ? `${rest.length} flagged: show them` : `${rest.length} more flagged: show them`} onClick={() => toggle('more')}>
             {fit.counted ? <><i aria-hidden="true" />{rest.length} flagged</> : `+${rest.length}`}
           </button>
+        )}
+        {attention.length > 0 && (
+          <div className="boards-head-ruler" aria-hidden="true">
+            <div ref={ruler}>
+              {attention.map((a) => <span key={a.id} ref={rule(a.id, 'chip')} data-ruler="chip" className="board-chip boards-head-chip" data-flagged="true"><ChipWords a={a} subject={rule(a.id, 'subject')} /></span>)}
+              <span ref={rulerMore} data-ruler="more" className="board-chip boards-head-more">+{attention.length}</span>
+            </div>
+          </div>
         )}
       </div>
       {count > 0 && (
