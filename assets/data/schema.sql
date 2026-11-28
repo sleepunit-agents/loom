@@ -1002,6 +1002,7 @@ CREATE TABLE `jobs` (
 	`sign_in_blocked` integer DEFAULT false NOT NULL,
 	`failed_reason` text,
 	`failed_detail` text,
+	`limited_until` text,
 	FOREIGN KEY (`agent`) REFERENCES `agents`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`project`) REFERENCES `projects`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`member`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
@@ -1015,6 +1016,7 @@ CREATE TABLE `jobs` (
 	CONSTRAINT "jobs_claimed_at_utc" CHECK("jobs"."claimed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."claimed_at") = "jobs"."claimed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."claimed_at") = "jobs"."claimed_at", 0)),
 	CONSTRAINT "jobs_heard_at_utc" CHECK("jobs"."heard_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."heard_at") = "jobs"."heard_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."heard_at") = "jobs"."heard_at", 0)),
 	CONSTRAINT "jobs_ended_at_utc" CHECK("jobs"."ended_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."ended_at") = "jobs"."ended_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."ended_at") = "jobs"."ended_at", 0)),
+	CONSTRAINT "jobs_limited_until_utc" CHECK("jobs"."limited_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."limited_until") = "jobs"."limited_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."limited_until") = "jobs"."limited_until", 0)),
 	CONSTRAINT "jobs_state_choice" CHECK("jobs"."state" in ('queued', 'starting', 'running', 'done', 'failed', 'stopped', 'lost')),
 	CONSTRAINT "jobs_ended_reason_choice" CHECK("jobs"."ended_reason" in ('reset', 'write-off', 'stop')),
 	CONSTRAINT "jobs_exit_by_choice" CHECK("jobs"."exit_by" in ('body', 'worker', 'loom', 'runner'))
@@ -1023,6 +1025,7 @@ CREATE TABLE `jobs` (
 CREATE UNIQUE INDEX `jobs_one_active_unique` ON `jobs` (`conversation`) WHERE "jobs"."state" in ('queued', 'starting', 'running');
 CREATE INDEX `jobs_agent_state_idx` ON `jobs` (`agent`,`state`);
 CREATE INDEX `jobs_box_state_idx` ON `jobs` (`box`,`state`);
+CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;
 CREATE TABLE `job_needs` (
 	`job` text NOT NULL,
 	`need` text NOT NULL,
@@ -1115,8 +1118,10 @@ CREATE TABLE `model_account_windows` (
 	`resets_at` text,
 	`duration_ms` real NOT NULL,
 	`reserve` real DEFAULT 0.05 NOT NULL,
+	`scope` text,
 	PRIMARY KEY(`account`, `window`),
 	FOREIGN KEY (`account`) REFERENCES `model_accounts`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "model_account_windows_scope" CHECK("model_account_windows"."scope" is null or length("model_account_windows"."scope") between 1 and 128),
 	CONSTRAINT "model_account_windows_name" CHECK(length(trim("model_account_windows"."window")) > 0),
 	CONSTRAINT "model_account_windows_usage_range" CHECK("model_account_windows"."usage" is null or "model_account_windows"."usage" between 0 and 1),
 	CONSTRAINT "model_account_windows_usage_read_at_utc" CHECK("model_account_windows"."usage_read_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "model_account_windows"."usage_read_at") = "model_account_windows"."usage_read_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "model_account_windows"."usage_read_at") = "model_account_windows"."usage_read_at", 0)),

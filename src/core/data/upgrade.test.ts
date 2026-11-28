@@ -101,6 +101,24 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('keeps every usage window before schema 58 as the whole account\'s, and indexes the attempts that ended on a limit', () => {
+    const old = household(57);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO members(id,role,joined_at) VALUES ('m-1','owner','${at}');
+      INSERT INTO model_accounts(id,owner,label,provider,has_room) VALUES ('acct-1','m-1','Claude','anthropic',1);
+      INSERT INTO model_account_windows(account,window,usage,usage_read_at,resets_at,duration_ms) VALUES ('acct-1','week',0.4,'${at}','2026-12-01T00:00:00.000Z',604800000)`);
+    applyUpgrades(old, 57, () => at, 58);
+    expect(old.prepare('SELECT account,window,scope FROM model_account_windows').all()).toEqual([{ account: 'acct-1', window: 'week', scope: null }]);
+    old.exec(`INSERT INTO model_account_windows(account,window,usage,usage_read_at,resets_at,duration_ms,scope) VALUES ('acct-1','week-opus',0.9,'${at}','2026-12-01T00:00:00.000Z',604800000,'opus')`);
+    expect(() => old.exec(`UPDATE model_account_windows SET scope='' WHERE window='week'`)).toThrow(/CHECK/);
+    expect(old.prepare('SELECT count(*) AS n FROM jobs WHERE limited_until IS NOT NULL').get()).toEqual({ n: 0 });
+    const plan = old.prepare(`EXPLAIN QUERY PLAN SELECT account FROM jobs WHERE limited_until IS NOT NULL AND limited_until > ?`).all('x') as { detail: string }[];
+    expect(plan.map(row => row.detail).join(' ')).toMatch(/jobs_limited_idx/);
+    const pinned = open(); pinned.exec(shipped(58));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('gives every board and blueprint kept before schema 57 the focus layout, and holds the layout to the fixed list', () => {
     const old = household(56);
     old.function('loom_now', () => at);

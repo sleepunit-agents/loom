@@ -504,6 +504,13 @@ const upgrades: readonly (readonly string[])[] = [
   // (docs/specs/boards.md, "Layouts"). Every board and blueprint kept before is the one layout there was, focus.
   [`ALTER TABLE boards ADD COLUMN layout text DEFAULT 'focus' NOT NULL CONSTRAINT "boards_layout_choice" CHECK("boards"."layout" in ('focus', 'compare'))`,
    `ALTER TABLE blueprints ADD COLUMN layout text DEFAULT 'focus' NOT NULL CONSTRAINT "blueprints_layout_choice" CHECK("blueprints"."layout" in ('focus', 'compare'))`],
+  // 58: the model a usage window belongs to, where the provider scopes a limit to one model or series (runtime/quota.ts,
+  // windowsFor), and until when an attempt that ended on a usage limit holds its account to have no room, which
+  // placement reads (runtime/placement.ts). Every window kept before is the whole account's, which is what the readers
+  // reported; no attempt ended before holds its account.
+  [`ALTER TABLE model_account_windows ADD COLUMN scope text CONSTRAINT "model_account_windows_scope" CHECK("model_account_windows"."scope" is null or length("model_account_windows"."scope") between 1 and 128)`,
+   `ALTER TABLE jobs ADD COLUMN limited_until text CONSTRAINT "jobs_limited_until_utc" CHECK("jobs"."limited_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."limited_until") = "jobs"."limited_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."limited_until") = "jobs"."limited_until", 0))`,
+   'CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;'],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;
