@@ -434,7 +434,7 @@ describe('the header row', () => {
     // The folded chip is shadcn's Badge now: its classes, the page's own name among them.
     expect(f.focused.map(([type, cls]) => [type, String(cls).split(' ').includes('board-chip')])).toEqual([['span', true]]);
     await act(async () => attention()[0].props.onClick());
-    expect(f.focused.at(-1)).toEqual(['button', 'board-chip']);
+    expect([f.focused.at(-1)![0], String(f.focused.at(-1)![1]).split(' ').includes('board-chip')]).toEqual(['button', true]);
     expect(forms()).toEqual(['primary']);
     expect(called('boards.change')).toEqual([]);
   });
