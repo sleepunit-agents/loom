@@ -312,8 +312,8 @@ read.
 
 Each is denied unless the caller is the thread's member.
 
-- `boards.open({thread, place})` → a board with an empty title holding that one placement, at revision 1, with an
-  `open` row and a `place` row.
+- `boards.open({thread, place, layout?})` → a board with an empty title holding that one placement, at revision 1, with an
+  `open` row and a `place` row, in the layout given (focus by default; the page itself does not offer one yet).
 - `boards.change` with `place` (no `rank`: it goes last), `remove` and `maximize` only. A member `title`, `rank`,
   `flag`, or `place` with a `rank` is refused.
 - `boards.seen({board, placement})` → clears `flagged_at`. It writes no `board_changes` row and does not raise the
