@@ -6,6 +6,7 @@ import { scenes as agents } from './agents';
 import { scenes as knowledge } from './knowledge';
 import { scenes as settings } from './settings';
 import { scenes as tickets } from './tickets';
+import { scenes as files } from './files';
 
 export const groups: { name: string; bricks: BrickScenes[] }[] = [
   { name: 'Work', bricks: work },
@@ -14,5 +15,6 @@ export const groups: { name: string; bricks: BrickScenes[] }[] = [
   { name: 'Knowledge, people and you', bricks: knowledge },
   { name: 'Household', bricks: settings },
   { name: 'Tickets', bricks: tickets },
+  { name: 'Files', bricks: files },
 ];
 export const all: BrickScenes[] = groups.flatMap((g) => g.bricks);

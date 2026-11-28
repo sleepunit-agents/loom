@@ -43,7 +43,15 @@ export const whyWords: Record<NonNullable<BoardFile['why']>, string> = {
   binary: 'It is not text, so it is not drawn.',
   type: 'Loom does not draw this type of file.',
 };
-export const notServedWords = 'Too large for loom to bring from GitHub (over 8 MB). It is on GitHub.';
+export const notServedWords = 'Too large for loom to bring from GitHub (over 8 MB).';
+/** Where a repository's file is on GitHub: the file at its commit, or the pull request's files. Only for a GitHub
+ * source, made from the brick's checked parameters; never for a note. */
+export function githubHref(s: FileSourceParams): string | null {
+  const segments = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+  if (s.repository && s.commit && s.path) return `https://github.com/${s.repository}/blob/${s.commit}/${segments(s.path)}`;
+  const pull = s.change?.match(/^github:([a-z0-9._-]+\/[a-z0-9._-]+)#([1-9]\d*)$/);
+  return pull ? `https://github.com/${pull[1]}/pull/${pull[2]}/files` : null;
+}
 
 /** A size as the page says it: bytes, KB or MB, one decimal under ten. */
 export function sizeWords(bytes: number | null): string {
@@ -62,9 +70,9 @@ export function whereWords(s: FileSourceParams): string {
   return `${s.repository}@${(s.commit ?? '').slice(0, 7)} · ${s.path}`;
 }
 
-function Download({ source, file }: { source: FileSourceParams; file: BoardFile }) {
+function Download({ source, file, main }: { source: FileSourceParams; file: BoardFile; /** The one thing to do with it. */ main?: boolean }) {
   return file.download
-    ? <a className="board-action board-file-download" data-kind="quiet" href={fileAddress(source, 'download')} download={file.name}>Download</a>
+    ? <a className="board-action board-file-download" data-kind={main ? 'primary' : 'quiet'} href={fileAddress(source, 'download')} download={file.name}>Download</a>
     : null;
 }
 
@@ -102,8 +110,8 @@ export function FileBrick({ params, form }: BodyProps) {
   if (!file) return <Note>{missingWords}</Note>;
   if (form === 'compact') return <p className="board-brief">{file.name}</p>;
   if (file.state === 'unavailable') return <><Lead>{file.name}</Lead><Note>{unavailableWords}</Note></>;
-  const big = form === 'primary', small = !big;
-  const meta = <div className="board-meta"><span className="font-mono board-file-where">{whereWords(source)}</span><span>{sizeWords(file.bytes)}</span></div>;
+  const big = form === 'primary', small = !big, github = githubHref(source);
+  const meta = <div className="board-meta"><span>{file.type}</span><span>{sizeWords(file.bytes)}</span></div>;
   if (file.drawing === 'image') return (
     <>
       {big && <Lead>{file.name}</Lead>}
@@ -132,7 +140,8 @@ export function FileBrick({ params, form }: BodyProps) {
         {big && <Fact label="Where"><span className="font-mono board-file-where">{whereWords(source)}</span></Fact>}
       </Facts>
       <Note>{file.download ? whyWords[file.why ?? 'type'] : notServedWords}</Note>
-      <Download source={source} file={file} />
+      <Download source={source} file={file} main />
+      {!file.download && github && <a className="board-action board-file-download" data-kind="quiet" href={github} target="_blank" rel="noopener noreferrer">Open on GitHub</a>}
     </>
   );
 }
