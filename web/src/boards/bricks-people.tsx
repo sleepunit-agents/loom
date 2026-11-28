@@ -8,7 +8,7 @@ import { memberOperation } from '../data/operation';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { contacts, type Person } from '../pieces/people/model';
-import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Segmented, State, Unavailable, count, words, type Act, type Params, type Place } from './brick-kit';
+import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Segmented, State, Unavailable, count, words, type Act, type Params, type Place, Input, Textarea } from './brick-kit';
 import type { Form } from './layout';
 
 const slug = /^[a-z0-9][a-z0-9._-]{0,99}$/, agentId = /^[A-Za-z0-9][A-Za-z0-9:._/@-]{0,119}$/;
@@ -51,10 +51,10 @@ function AddPerson({ act }: { act: Act }) {
   return (
     <form className="board-form" aria-label="Add a person" onSubmit={(e) => void save(e)}>
       <Note>Contact details are shared. Their summary belongs to the default agent’s relationship.</Note>
-      <label className="board-field"><span>Name</span><input className="board-input" required maxLength={80} value={draft.name} disabled={busy} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-      <label className="board-field"><span>Who they are</span><textarea className="board-input" rows={2} maxLength={1200} value={draft.summary} disabled={busy} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} /></label>
+      <label className="board-field"><span>Name</span><Input required maxLength={80} value={draft.name} disabled={busy} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
+      <label className="board-field"><span>Who they are</span><Textarea rows={2} maxLength={1200} value={draft.summary} disabled={busy} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} /></label>
       <Segmented<string> label="Reach them on" value={draft.channel} options={channels} onChange={(channel) => setDraft({ ...draft, channel })} disabled={busy} />
-      <label className="board-field"><span>Their handle or address</span><input className="board-input" maxLength={200} value={draft.handle} disabled={busy} onChange={(e) => setDraft({ ...draft, handle: e.target.value })} /></label>
+      <label className="board-field"><span>Their handle or address</span><Input maxLength={200} value={draft.handle} disabled={busy} onChange={(e) => setDraft({ ...draft, handle: e.target.value })} /></label>
       <Actions>
         <Action submit kind="primary" disabled={busy || !draft.name.trim()}>Add</Action>
         <Action kind="quiet" disabled={busy} onClick={() => setOpen(false)}>Cancel</Action>
@@ -83,7 +83,7 @@ export function People({ params, form, act }: { params: Params; form: Form; act:
       <div className="board-meta"><span>{folderWord[folder] ?? folder}</span></div>
       {big && (
         <div className="board-search" role="search">
-          <input className="board-input" type="search" aria-label="Search people" placeholder="Search people…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input type="search" aria-label="Search people" placeholder="Search people…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       )}
       {shown.length > 0 && (

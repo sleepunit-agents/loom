@@ -1,10 +1,11 @@
+// @vitest-environment happy-dom
 /** What the `question` brick shows around its answer, as the desktop's opened Inbox item does: the linked page,
  * everything the item is about, a household change's approval by its plain title, and how loudly the item is
  * shown (docs/specs/boards.md, "The first bricks"). Its answer is checked in bricks-drawn.test.tsx. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';
 // @ts-expect-error Renderer does not ship declarations.
-import { act, create } from 'react-test-renderer';
+import { act, create } from './dom.test.helper';
 
 const feed = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed }));
@@ -43,7 +44,7 @@ async function draw(form: Form = 'primary') { await act(async () => { tree?.unmo
 const said = (node: Node): string => node.children.map((child) => (typeof child === 'string' ? child : said(child))).join('');
 const text = () => said(tree!.root as Node);
 const group = () => tree!.root.findAll((node) => node.props.role === 'group' && node.props['aria-label'] === 'Notify');
-const notify = () => group().flatMap((node) => node.findAllByType('button')).map((b) => [said(b), b.props['aria-pressed'], b.props.disabled]);
+const notify = () => group().flatMap((node) => node.findAllByType('button')).map((b) => [said(b), b.props['aria-checked'], b.element.disabled]);
 const press = (label: string) => act(async () => { await tree!.root.findAllByType('button').find((b) => said(b) === label)!.props.onClick(); });
 
 it('offers the linked page only for a web address or a path of this site, and in no compact form', async () => {

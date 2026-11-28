@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The ticket picker inside a brick (./ticket-picker.tsx), and the `ticket` brick's Ask a person and Promote to
  * epic (docs/specs/boards.md, "The first bricks"). What is typed to find a ticket stays on the page. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

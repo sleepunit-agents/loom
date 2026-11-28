@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** What each brick draws (docs/specs/boards.md, "The first bricks"), with the data hook and the operations faked. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';
@@ -188,7 +189,8 @@ describe('ticket', () => {
     expect(section(compact.root)).toEqual([]);
     expect(f.queries.some((q) => q.query.includes('BrickTicketSessions'))).toBe(false);
   });
-  const names = () => tree!.root.findAll((n) => n.type === 'button' && n.props.className === 'board-action').map(text);
+  // A kit Action is shadcn's Button (./ui/button.tsx): it wears that component's classes and the kit's own name among them.
+  const names = () => tree!.root.findAll((n) => n.type === 'button' && n.props['data-slot'] === 'button' && String(n.props.className).split(' ').includes('board-action')).map(text);
   it('offers Claim and Close on an open ticket nobody holds', async () => {
     data();
     await draw('ticket', { ticket: 't-7' }, 'side');

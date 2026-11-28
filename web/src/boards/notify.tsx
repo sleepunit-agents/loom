@@ -5,6 +5,7 @@
  * The browser is asked for permission only when the member presses "Turn on"; opening the page asks nothing.
  * It also holds whether this device is also told when the agent replies: loom's record of the device, off until the
  * member ticks it. A notification always opens the boards page (src/next-pwa.ts). */
+import { Action } from './brick-kit';
 import { useEffect, useState } from 'react';
 import { BellIcon } from 'lucide-react';
 import { useDataQuery } from '../data/graphql';
@@ -38,10 +39,10 @@ function NotifyPanel({ close }: { close(): void }) {
   return (
     <div className="boards-notify" role="group" aria-label="Notifications" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation?.(); close(); } }}>
       <p role="status">{NOTIFICATION_WORDS[state]}</p>
-      {state === 'off' && <button type="button" className="board-action" data-kind="plain" disabled={busy} onClick={() => void on()}>Turn on notifications on this device</button>}
+      {state === 'off' && <Action disabled={busy} onClick={() => void on()}>Turn on notifications on this device</Action>}
       {state === 'on' && (
         <>
-          <button type="button" className="board-action" disabled={busy} onClick={() => void off()}>Turn off notifications on this device</button>
+          <Action disabled={busy} onClick={() => void off()}>Turn off notifications on this device</Action>
           <label className="board-check">
             <input type="checkbox" checked={replies} disabled={busy} onChange={(e) => void reply(e.target.checked)} />
             <span>Also notify this device when the agent replies</span>

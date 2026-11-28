@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `tempo` brick (docs/specs/boards.md, "The first bricks"): one agent's triggers from the desktop's Tempo read,
  * in its order and its words, and the day's recorded firings in the big form. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -10,7 +11,7 @@ import { tempoQuery } from '../pieces/tempo/query';
 import { at, trigger } from './tempo.test.helper';
 
 await loadBricks();
-const b = bench(feed);
+const b = bench(feed, 'document');
 beforeEach(b.before);
 afterEach(b.after);
 
@@ -138,7 +139,7 @@ it('says there are none for an agent with no trigger the member may see, is unav
 
 const open = async () => { b.answer(data()); await b.draw('tempo', { agent: 'art' }, 'primary'); await b.press('New trigger…'); };
 const pressed = (group: string) => b.root().findAll((node) => node.props.role === 'group' && node.props['aria-label'] === group)[0]
-  .findAllByType('button').filter((button) => button.props['aria-pressed']).map(b.said);
+  .findAllByType('button').filter((button) => button.props['aria-checked']).map(b.said);
 
 it('opens the desktop\'s Create trigger form in place of the list, set by and waking this agent, and goes back without sending', async () => {
   await open();

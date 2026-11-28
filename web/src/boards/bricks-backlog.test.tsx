@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `backlog` brick (docs/specs/boards.md, "The first bricks"): a project's open tickets in no lane, in the
  * desktop backlog's order, and its Set priority action. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -10,7 +11,7 @@ import { bench } from './bricks-work.test.helper';
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
 await loadBricks();
 
-const b = bench(feed);
+const b = bench(feed, 'document');
 beforeEach(b.before);
 afterEach(b.after);
 
@@ -79,7 +80,7 @@ it('sets a ticket\'s priority with the desktop\'s action and tells the board whi
   await b.draw('backlog', { project: 'garden' }, 'primary');
   expect(b.labels()).toEqual(['Priority…', 'Priority…', 'Priority…']);
   await b.press('Set priority of t-2');
-  expect(b.root().findAll((n) => n.props['aria-pressed'] === true).map(b.said)).toEqual(['P1']);
+  expect(b.root().findAll((n) => n.props['aria-checked'] === true).map(b.said)).toEqual(['P1']);
   await b.press('P3');
   expect(b.sent.mock.calls).toEqual([['/api/tasks/command', { action: 'edit', id: 't-2', input: { priority: 3 } }]]);
   expect(b.reported.mock.calls).toEqual([['priority', { priority: '3' }]]);

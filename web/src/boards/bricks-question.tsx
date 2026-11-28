@@ -16,7 +16,7 @@ import { useTaskCommandSubmitter } from '../data/task-command';
 import { useDeadline } from '../pieces/comms/use-deadline';
 import { answerWord, from, managed, safeLink, stateWord, volumeNote, volumeWords, type InboxAnswer, type InboxItem } from '../pieces/inbox-view/model';
 import { threadPath, useAgentNames } from './agents-data';
-import { Action, Actions, Chip, Confirm, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Segmented, State, Time, Unavailable, ticketChip, words, type Act, type Params, type Tone } from './brick-kit';
+import { Action, Actions, Chip, Confirm, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Segmented, State, Time, Unavailable, ticketChip, words, type Act, type Params, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
 
 /** Something the question is about, as a chip where a brick shows it. */
@@ -143,7 +143,7 @@ export function Question({ params, form, act }: { params: Params; form: Form; ac
             </>}
           </Actions>
           {(big || !yesNo) && <form className="board-pick" onSubmit={record}>
-            <input className="board-input" aria-label="Answer in your own words" placeholder={yesNo ? 'Or answer in your own words' : 'Answer in your own words'}
+            <Input aria-label="Answer in your own words" placeholder={yesNo ? 'Or answer in your own words' : 'Answer in your own words'}
               value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} />
             <Action submit kind={yesNo ? 'plain' : 'primary'} disabled={busy || !draft.trim()}>Record answer</Action>
           </form>}

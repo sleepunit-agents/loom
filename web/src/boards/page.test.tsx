@@ -47,6 +47,15 @@ vi.mock('react-dom/client', () => ({ createRoot: () => ({ render() {} }) }));
 vi.mock('../access', () => ({ wearMotion() {}, motionQuery: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), reducedMotion: () => f.reduced }));
 vi.mock('../signin/use-session', () => ({ useSession: () => ({ session: null, login() {}, message: '' }) }));
 vi.mock('../contexts/portrait', () => ({ Portrait: () => null }));
+// The kit's Menu is a Select, whose floating list needs a document; this suite fakes the window and has none. Here it
+// is its control alone, closed: what the page does round a brick is what is checked, and the Menu's own suites
+// (the household token's, the work bricks', the trend's) draw the real one into a document.
+vi.mock('./ui/select', async () => {
+  const { createElement, Fragment } = await import('react');
+  const through = ({ children }: { children?: unknown }) => createElement(Fragment, null, children as never);
+  return { Select: through, SelectValue: () => null, SelectContent: () => null, SelectItem: () => null,
+    SelectTrigger: ({ className, 'aria-label': label }: { className?: string; 'aria-label'?: string }) => createElement('button', { type: 'button', role: 'combobox', className, 'aria-label': label }) };
+});
 vi.mock('../pair/ui/button', async () => { const { createElement } = await import('react'); return { Button: (p: object) => createElement('button', p) }; });
 vi.mock('../pair/ui/input-group', async () => {
   const { createElement } = await import('react');
@@ -124,13 +133,16 @@ async function draw(boards: unknown[], at: { path?: string; area?: { w: number; 
     const which = (): [string, string] => [el.type, el.props.style?.transform ?? el.props.className];
     const width = ruled(el);
     if (width !== undefined) return { clientWidth: width, getBoundingClientRect: () => ({ width }) };
-    return { get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; }, focus: () => f.focused.push(which()), scrollIntoView: () => f.scrolled.push(which()) };
+    return { get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; }, focus: () => f.focused.push(which()), scrollIntoView: () => f.scrolled.push(which()),
+      /* What the kit's parts ask of the element they are drawn on (the household brick's Segmented and Menu). */ addEventListener() {}, removeEventListener() {}, closest: () => null };
   } }); });
   return tree!.root;
 }
 const articles = () => tree!.root.findAllByType('article');
 const forms = () => articles().map((a) => a.props['data-form']);
-const chips = () => tree!.root.findAll((n) => n.props.className === 'boards-folded')[0].findAll((n) => n.props.className === 'board-chip');
+const chips = () => tree!.root.findAll((n) => n.props.className === 'boards-folded')[0]
+  // A folded chip is shadcn's Badge (./ui/badge.tsx): the element it draws wears that component's classes and the page's own name among them.
+  .findAll((n) => typeof n.type === 'string' && String(n.props.className).split(' ').includes('board-chip'));
 /** The header row's notices of one kind (./board-head.tsx). */
 const notices = (kind: string) => tree!.root.findAll((n) => n.props.className === 'boards-notice' && n.props['data-notice'] === kind);
 /** The header row's one button for its notices: folded, two or more; on a phone, any (the CSS shows it then). */
@@ -346,7 +358,8 @@ describe('flags', () => {
 describe('chips', () => {
   it('a chip a brick draws, clicked, places its brick on the open board on screen', async () => {
     await one([lanes({ big: true }), ticket()]);
-    const chip = articles()[1].findAll((n) => n.props.className === 'board-chip' && text(n) === 'Comments')[0];
+    // A kit Chip is shadcn's Badge as a button (./ui/badge.tsx): the button wears that component's classes and the kit's own name among them.
+    const chip = articles()[1].findAll((n) => n.type === 'button' && String(n.props.className).split(' ').includes('board-chip') && text(n) === 'Comments')[0];
     await click({ '[data-place]': { dataset: { place: chip.props['data-place'] } } });
     expect(called('boards.change')).toEqual([{ board: 'b-1', changes: [{ change: 'place', brick: 'comments', params: { ticket: 't-7' } }] }]);
     expect(called('boards.open')).toEqual([]);
@@ -429,9 +442,10 @@ describe('the header row', () => {
     await one([lanes({ big: true }), ticket({ flagged: true }), question({ flagged: true })], {}, { area: { w: 500, h: 700 } });
     expect(forms()).toEqual(['primary']);
     await act(async () => attention()[1].props.onClick());
-    expect(f.focused).toEqual([['span', 'board-chip']]);
+    // The folded chip is shadcn's Badge now: its classes, the page's own name among them.
+    expect(f.focused.map(([type, cls]) => [type, String(cls).split(' ').includes('board-chip')])).toEqual([['span', true]]);
     await act(async () => attention()[0].props.onClick());
-    expect(f.focused.at(-1)).toEqual(['button', 'board-chip']);
+    expect([f.focused.at(-1)![0], String(f.focused.at(-1)![1]).split(' ').includes('board-chip')]).toEqual(['button', true]);
     expect(forms()).toEqual(['primary']);
     expect(called('boards.change')).toEqual([]);
   });

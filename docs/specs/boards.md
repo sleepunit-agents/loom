@@ -1593,6 +1593,81 @@ medium weight. The page's tokens stay at the top of `board.css`; the kit adds a 
 (`--bk-xs` to `--bk-xl`), one spacing scale (`--bk-0` to `--bk-5`: every padding, margin and gap in the kit is on it) and
 the tones.
 
+**What the kit stands on (2026-11-28).** The kit's controls are shadcn's components, kept in `web/src/boards/ui/`
+the way the chat keeps its own in `web/src/pair/ui/`: shadcn's source (class-variance-authority, Radix's `Slot`,
+`data-slot`), with the bricks' look written as the component's own variants in Tailwind classes on the page's
+tokens. A brick still writes kit words and nothing else; a shadcn example applies to the component under the word.
+
+| Kit word | shadcn component | How the kit's look is named there |
+|---|---|---|
+| `Action` | `ui/button.tsx` Button | `default` is primary, `outline` plain, `ghost` quiet, `destructive` danger; sizes `default` and `sm` |
+| `Field` | `ui/input.tsx` Input, `ui/textarea.tsx` Textarea | one look for both |
+| `State` | `ui/badge.tsx` Badge | variant `dot`, with a `tone` (the six tones) |
+| `Chip` | `ui/badge.tsx` Badge, as a button (`asChild`) | variant `outline` |
+| `Input`, `Textarea` | the same two, bare | a field alone in a brick's line: a search, a number among others, a field read by its ref |
+| `ActionLink` | Button, as a link (`asChild`) | a way to another page of loom, worn as an `Action` |
+| `Segmented` | `ui/toggle-group.tsx` ToggleGroup, one choice held | a radio group: `aria-checked`, the arrow keys between choices, one stop for Tab |
+| `Fold` | `pair/ui/collapsible.tsx` Collapsible (the chat's copy) | the heading is the trigger (`aria-expanded`, `aria-controls`) |
+| `Menu` | `ui/select.tsx` Select | a combobox and a listbox that floats over the page; `inPlace` is the list as it was |
+| `Asking`, `Confirm`, `Asks`, `AskRow`, `Lost` | made of `Action` | |
+
+Inside a placement shadcn's colour roles are the page's own: `--primary` is the ink, `--primary-foreground` the
+ground, `--accent` the wash a pointed-at control takes, `--destructive` the bad tone (`board.css`); `--border`,
+`--input`, `--ring`, `--popover`, `--muted-foreground` were already the page's. Each kit control keeps its kit name
+as a class (`board-action`, `board-input`, `board-state`, `board-chip`, `board-seg`, `board-fold`, `board-menu`) and its `data-kind` or `data-tone`: the
+rules in `board-kit.css` that place a control (in a row's end, under a finger, in a search line) are written
+against those names, and being plain rules they win over a component's utility classes. Two things follow from the
+page's shared sheet (`pair/screen.css`), whose plain rules also win over utilities: the keyboard's ring on a kit
+control is one rule in `board-kit.css`, and that sheet's focus rule leaves a brick's button its edge.
+
+`Menu` (decided with the owner, 2026-11-28: "what kind of menu?"). Its three uses are each one choice from a short
+list: who a household token is for, a ticket's project, the trend brick's group of tickets. That is shadcn's Select,
+not its DropdownMenu (a menu of commands): the chosen one in a control, the rest in a listbox that floats over the
+page beside it, so opening it moves nothing under it. The list is drawn inside the page (not the document's body),
+so it wears the page's tokens. The Select and what it stands on are fetched with the first `Menu` drawn
+(`menu-floating.tsx`), not with the page. `Menu`'s `inPlace` draws the list as it was, opened under its control and
+pushing down what follows, until the owner has accepted or refused the floating one; `?kit=menu-uses` draws the
+three uses closed and open, both ways.
+
+Still plain elements, with the reason. `Asking` stays a question in place and is not an
+AlertDialog: that is a modal over the whole page that takes the keyboard, where a brick's question stands where
+its control stood, leaves the rest of the board usable, stays open while the act is under way, and several may be
+open at once. `Problem`, `Note` and `Loading` are quiet lines of words (the owner, 2026-11-28: no boxed Alert);
+shadcn's Skeleton needs the shape of what is coming, which a brick's one `Loading` does not know. `Lead`, `Section`,
+`Facts`, `Rows`, `Few`, `More`, `Excerpt`, `Opens`, `Meter` and `Time` have no shadcn component: they are the
+bricks' typography and layout.
+
+Markup written by hand under a kit name is gone but for one kind: the fields, buttons, states and chips that
+bricks, the conversations list, the notifications panel and the folded row wrote themselves are kit words now
+(`Input`, `Textarea`, `Action`, `ActionLink`, `State`, the Badge), and `board-kit.css` no longer says their look a
+second time. Three rows of choices still write `board-seg` by hand, because none is a `Segmented` (one of a few,
+always held): Activity's filters (several pressed at once), the machines brick's agent (one that can be let go
+again) and Appearance's choices (each option named for its row, a hint under it). Their look stays in
+`board-kit.css`, in rules that apply only to an element with no `data-slot`, until the kit has a word for them.
+
+**The suites and a document.** Radix's parts need a document: `requestAnimationFrame`, computed styles, listeners
+on real nodes, a portal, an event in every handler. The page's suites draw with react-test-renderer in Node, which
+has none. A suite that draws a Radix part says `// @vitest-environment happy-dom` on its first line (happy-dom is a
+devDependency of the repository); that alone is enough for a `Fold`. A suite that presses a `Segmented` or opens a
+`Menu` also draws into the document, through `web/src/boards/dom.test.helper.ts`: its `create` answers what
+react-test-renderer's does as far as the suites use it (a node is an element, its `props` are the props React gave
+it, a handler called with nothing is given a plain event, `root` searches the whole document so a portal's list is
+found), so the suite's assertions keep their meaning; the shared bench takes `'document'`. The page suite fakes the
+whole window and stays as it is: it draws the Select as its control alone, as it does the chat's button.
+
+**The kit sheet.** `gallery.html?kit` (or `?kit=action,field`) draws each piece three ways with the same props, at
+the side and primary widths: `before` (plain elements under the kit's names, `gallery/kit-before.tsx`), the kit
+now, and shadcn's own component as shadcn ships it (`gallery/kit-stock.tsx`). `node web/scripts/kit-diff.mjs <dir>`
+puts each drawing in the states a still can hold (hover, keyboard focus, pressed, open), photographs the three in
+dark and light, and writes one sheet a piece with the pixels that differ, counted two ways: any difference at all,
+and those a person would see (a channel off by more than 24 of 255). Measured 2026-11-28, after the merge of that day: `Action` (42 drawings),
+`Field` (24), `State` (8), `Segmented` (30), `Fold` (16) and `Asking` (20) have no pixel a person would see differ
+from before; a pointed-at `Chip` differs in 20 to 33 corner pixels of its edge; a closed `Menu` is the same and an
+open one differs by design; and every brick's contact sheet, in every form and both schemes, is the same pixel for
+pixel as the build before the kit's Radix parts and the hand-written markup's conversion. Stock shadcn, at each piece's worst drawing, differs from the kit
+visibly in a tenth (`Loading`) to two thirds (`Asking`) of the pixels: taller controls, a larger type size, filled
+destructive buttons, boxes round alerts and questions.
+
 **A side form is a glance (design pass 2, 2026-11-27).** It holds the few facts that say where the record stands and
 at most its main action, and it fits its height without scrolling for ordinary content; everything else is in the
 primary form. A list in a side form draws as many rows as the placement has room for (`Few` measures and never draws
@@ -1623,10 +1698,10 @@ face made from the agent's colours.
 | `Group` | A few fields of a long form under one small heading (a `fieldset`); where the placement is wide its short fields stand two to a row, and a choice stands like a field, its label over it. |
 | `Lost`, `Fetching` | A placement whose brick did not load: "Getting this brick again…", then sorry with "Try again". (`Lost` can still offer "Reload now"; since 2026-11-28 the page does not ask it to, because the header row says loom was updated.) |
 | `board-prose`, `board-foot` | Prose that is the thing itself (a session's report), in ink; and a brick's last quiet line (when it was last read, and the control that reads it again). |
-| `Actions`, `Action` | A brick's controls, last in the form. One `primary` at most; `quiet` steps back; `danger` cannot be undone. |
+| `Actions`, `Action` | A brick's controls, last in the form. One `primary` at most; `quiet` steps back; `danger` cannot be undone. An `Action` is shadcn's Button. |
 | `Confirm` | Asking before acting, the same everywhere: the control ("Stop…") opens the act in full ("Stop this session") beside the way back. |
 | `Field` | A field of words under its label; `board-form` stacks them. |
-| `Segmented`, `Menu` | One of a few fixed choices, all in view; or one of many, the chosen one in view and the rest in a list that opens in place. The page has no native picker. |
+| `Segmented`, `Menu` | One of a few fixed choices, all in view (a radio group); or one of many, the chosen one in view and the rest in a list that floats over the page. The page has no native picker. |
 | `Meter` | How full something is: a thin bar whose tone turns as it fills. |
 | `Time`, `when` | The one way a brick writes a time: how long ago while it is recent (or how soon), the date after that, in the member's device zone; the whole date and time is its title. |
 | Steps | A session's log (`session-trace.tsx`): one line a step, a mark for where it stands, what ran, and what it said when opened. In the big form a run of them is folded under one "N steps" line between the agent's messages (the chat's own `Message`, `Bubble` and `Trace` parts), its reasoning a quiet folded "Reasoning" line. |

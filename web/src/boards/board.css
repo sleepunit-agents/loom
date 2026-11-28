@@ -46,6 +46,9 @@
 .board-placement { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; overflow: hidden;
   background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--surface-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-card); }
+/* shadcn's own names for the roles a control's colours play, as the bricks' kit (./ui) reads them: inside a placement
+   (and in a list a placement's control floats over the page) the primary is ink, an accent is the wash a pointed-at control takes, and destructive is the bad tone. */
+.board-placement, .boards-page [data-slot='select-content'] { --primary: var(--foreground); --primary-foreground: var(--canvas-center); --accent: var(--wash); --accent-foreground: var(--foreground); --destructive: var(--tone-bad); }
 .board-placement[data-entering='true'] { opacity: 0; scale: .97; translate: 0 10px; }
 /* A placement takes the keyboard only from an attention chip of the header row (./board-head.tsx): where that was by keyboard, a ring says where it went. */
 .board-placement:focus { outline: 0; }
