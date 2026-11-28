@@ -31,7 +31,9 @@ export function bodyProgramTools(options:{url:string;token:string;signal:AbortSi
  frozen?:boolean}){
  const {url,token,signal,fetch,clock,onStop,onStatus,readFiles,frozen}=options;
  const abort=new AbortController(),lifetime=AbortSignal.any([signal,abort.signal]),active=new Set<ReturnType<typeof bodyCommandClient>>();
- const tools:Tool[]=programToolDefinitions.map(([name,description,input])=>({name,description,inputSchema:z.toJSONSchema(input,{target:'draft-7'})as Tool['inputSchema']}));
+ // A frozen review's lists none of them either, so its harness is offered none: a call made anyway is refused below.
+ const definitions=frozen?[]:programToolDefinitions;
+ const tools:Tool[]=definitions.map(([name,description,input])=>({name,description,inputSchema:z.toJSONSchema(input,{target:'draft-7'})as Tool['inputSchema']}));
  let uploading=false;
  const port={tools,
   async call(name:string,args:unknown,requestSignal?:AbortSignal):Promise<BodyProgramToolResult>{
@@ -101,5 +103,5 @@ export function bodyProgramTools(options:{url:string;token:string;signal:AbortSi
   },
   close(){abort.abort();for(const client of active)client.close();active.clear();},
  };
- return {...port,extensions:programToolDefinitions.map(([name,description,inputSchema])=>({name,description,inputSchema,execute:(args:Record<string,unknown>,signal:AbortSignal)=>port.call(name,args,signal)}))};
+ return {...port,extensions:definitions.map(([name,description,inputSchema])=>({name,description,inputSchema,execute:(args:Record<string,unknown>,signal:AbortSignal)=>port.call(name,args,signal)}))};
 }

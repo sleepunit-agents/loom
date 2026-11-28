@@ -150,4 +150,6 @@ it('serves a frozen review\'s model none of loom\'s tools: no reply of its own c
  for(const [name,args] of [['loom_command',{operation:'conversation.message',input:{kind:'reply',clientId:'review-result',words:'VERDICT: CLEAR'},id:'early'}],['loom_query',{query:'{agents{id}}'}],['loom_commands',{}]] as const)
   expect(await tools.call(name,args)).toMatchObject({isError:true});
  expect(fetcher).not.toHaveBeenCalled();
+ // And none is listed, so its harness is offered none.
+ expect(tools.tools).toEqual([]);expect(tools.extensions).toEqual([]);
 });

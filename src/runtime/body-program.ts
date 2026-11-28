@@ -367,8 +367,10 @@ export async function bodyProgram(input: {
         context.push(line);continued.push(line);
         return [];
       }):[];
-      tools=await bodySecretTools({...rootAccess,job:job.id,conversation:job.conversation,extraTools:[...programTools.extensions,...available],waiting:value=>{secretWaiting=value;},
-        ...(houseShell?{houseSend:{venue:job.venue??'loom',denied:deniedTools(policy),call:programTools.call,attempted(id,text){
+      // A frozen review's tools server lists nothing: none of loom's tools, no kit, no secret tools and no house send or
+      // note. It is still made: it is what scans the answer for a secret (allowsReply).
+      tools=await bodySecretTools({...rootAccess,job:job.id,conversation:job.conversation,extraTools:frozen?[]:[...programTools.extensions,...available],waiting:value=>{secretWaiting=value;},
+        ...(houseShell&&!frozen?{houseSend:{venue:job.venue??'loom',denied:deniedTools(policy),call:programTools.call,attempted(id,text){
           const digest=keyOf(text),previous=progressReceipts.get(digest);
           progressReceipts.set(digest,id);
           return ()=>{
@@ -377,7 +379,7 @@ export async function bodyProgram(input: {
             else progressReceipts.delete(digest);
           };
         }},houseNotes:{denied:deniedTools(policy),call:programTools.call}}:{}),
-        secrets:!guest,alsoSecret:secrets.values});
+        secrets:!guest&&!frozen,alsoSecret:secrets.values});
     }
     if(signal.aborted)throw new Error();
     // The member is told, in their own thread, when a job that could have continued the thread's session did not:

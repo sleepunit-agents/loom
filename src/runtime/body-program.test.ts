@@ -271,6 +271,9 @@ it.each(['handed off','pairing thread','ordinary thread','frozen review'] as con
   const cards=f.calls.filter(row=>row.path==='message').map(row=>row.body.input as Record<string,string>).filter(input=>input.kind==='card');
   // A pairing thread's cards, and any thread's, are tool steps only: words and reasoning never enter a thread.
   if(mode==='pairing thread'||mode==='frozen review')expect(cards.map(card=>card.tool)).toEqual(['Terminal','Terminal']);
+  // A frozen review's harness is offered none of loom's tools, and no secret tool; any other body is offered them.
+  const offered=harness.mock.calls[0][1].mcpTools??[];
+  if(mode==='frozen review')expect(offered).toEqual([]);else expect(offered.length).toBeGreaterThan(0);
   if(mode!=='handed off'){expect(cards.some(card=>card.stepKind&&card.stepKind!=='tool')).toBe(false);expect(JSON.stringify(cards)).not.toContain('read the notes');return;}
   expect(cards.map(card=>[card.stepKind??'tool',card.tool,card.cardState,card.words.slice(0,40)])).toEqual([
    ['reasoning','Reasoning','done','Which file first?'],['words','Words','done','I will read the notes.'],
