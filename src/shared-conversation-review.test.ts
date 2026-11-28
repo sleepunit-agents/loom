@@ -11,7 +11,7 @@ import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js
 import {commsKeepDays} from './core/data/comms-days.js';
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 import {changeReviewStore,NO_VERDICT,TREE_CHANGED} from './apps/change-reviews.js';
-import {reportReviewEnd,FROZEN_FINDINGS_SEALED,FROZEN_NO_ANSWER,FROZEN_NO_TREE} from './core/conversations/review-result.js';
+import {reportReviewEnd,FROZEN_FINDINGS_SEALED,FROZEN_NO_ANSWER,FROZEN_NO_TREE,FROZEN_FILED_LATE,FROZEN_FILE_GRACE_MS,FROZEN_JOB_MISMATCH,FROZEN_ANSWER_UNREADABLE} from './core/conversations/review-result.js';
 import {currentKitJob} from './shared-kit-access.js';
 import {sharedCredentials} from './shared-credentials.js';
 import {FROZEN_REVIEW_CALLS,FROZEN_REVIEW_REPLY} from './core/conversations/review-confinement.js';
@@ -397,4 +397,92 @@ it.each(['no value','no rule','a rule for another agent','a rule only on request
  expect(f.db.select().from(s.changeReviewRounds).all()).toEqual([]);
  // Ask each time is a rule that lets it: an owner is asked when the worker fetches.
  if(mode==='Never allow'){f.root.writes.run(()=>requests.setRule({secret:'github-acme',answer:'ask',minutes:5,agents:[{agent:'art',when:'at_start'}]}));await launch(f,request,'asked');}
+});
+
+/** A frozen review whose body answered CLEAR, its job then ended in the database alone: no jobEnded, as when loom died
+ * between the job's end and its filing. */
+async function answeredAndEndedUnfiled(f:Awaited<ReturnType<typeof fixture>>,endedAt?:string){
+ const created=await launch(f);
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ await runBody(f,assignment,'No findings.\nVERDICT: CLEAR');
+ f.db.update(s.frozenReviewResults).set({tree:'same'}).where(eq(s.frozenReviewResults.job,assignment.id)).run();
+ f.db.update(s.jobs).set({state:'done',exitCode:0,exitBy:'body',endedAt:endedAt??f.now()}).where(eq(s.jobs.id,assignment.id)).run();
+ return {created,job:assignment.id};
+}
+const round=(f:Awaited<ReturnType<typeof fixture>>)=>changeReviewStore(f.db,f.now).history(change)[0];
+
+it.each(['an hour ago','two hundred days ago'] as const)('files a frozen review left unfiled after its job ended %s with no verdict, saying why, and erases its held answer',async when=>{
+ const f=await fixture();
+ const long=when==='two hundred days ago';
+ const {created,job}=await answeredAndEndedUnfiled(f,long?new Date(f.clock.now()-200*86_400_000).toISOString():undefined);
+ // Pending, its answer held: nothing has told loom the job ended.
+ expect(round(f)).toMatchObject({verdict:null,completedAt:null});expect(record(f,job)!.answer).not.toBeNull();
+ // Within the hour the sweep leaves it to the job's own report: a filing still on its way is not overtaken.
+ if(!long){
+  f.clock.advance(FROZEN_FILE_GRACE_MS-60_000);await Promise.resolve();
+  expect(record(f,job)).toMatchObject({filedAt:null});
+ }
+ // Then the sweep, every ten minutes, files it: no verdict, whatever the answer said, and the answer erased.
+ f.clock.advance(11*60_000);
+ await vi.waitFor(()=>expect(record(f,job)).toMatchObject({verdict:'NONE',answer:null}));
+ expect(record(f,job)!.filedAt).not.toBeNull();
+ expect(round(f)).toMatchObject({verdict:'NONE',findings:FROZEN_FILED_LATE});expect(round(f).completedAt).not.toBeNull();
+ // A thread that can still be told is, once; one past its keep time is not, and the round is filed all the same.
+ if(long)expect(relays(f,created.conversation)).toEqual([]);
+ else expect((await relayed(f,created.conversation)).startsWith(`Frozen review of acme/app@${head.slice(0,12)}: NO VERDICT. ${FROZEN_FILED_LATE}`)).toBe(true);
+ // Swept again: nothing more.
+ const filed=round(f);f.clock.advance(11*60_000);await Promise.resolve();
+ expect(round(f)).toEqual(filed);expect(relays(f,created.conversation)).toHaveLength(long?0:1);
+});
+
+it('files a frozen review whatever its filing finds: a job not the conversation\'s, an answer it cannot open, a record that moved under it; and nothing for a job still running',async()=>{
+ // Still running: nothing is filed, and nothing is lost: its end, or the sweep, asks again.
+ const a=await fixture();
+ const created=await launch(a);settleOrigin(a);
+ const assignment=await a.next('copy',true);
+ await runBody(a,assignment,'No findings.\nVERDICT: CLEAR');
+ await reportAgain(a,assignment.id);
+ expect(record(a,assignment.id)).toMatchObject({filedAt:null});expect(round(a)).toMatchObject({verdict:null});
+ a.clock.advance(FROZEN_FILE_GRACE_MS*3);await Promise.resolve();
+ expect(record(a,assignment.id)).toMatchObject({filedAt:null});expect(relays(a,created.conversation)).toEqual([]);
+
+ // A job whose member is not its conversation's (never seen): filed with no verdict, not left pending.
+ const b=await fixture();
+ const one=await answeredAndEndedUnfiled(b);
+ b.db.update(s.conversations).set({member:null}).where(eq(s.conversations.id,one.created.conversation)).run();
+ await reportAgain(b,one.job);
+ expect(record(b,one.job)).toMatchObject({verdict:'NONE',answer:null});expect(round(b)).toMatchObject({verdict:'NONE',findings:FROZEN_JOB_MISMATCH});
+ // With no member there is no thread to tell.
+ expect(relays(b,one.created.conversation)).toEqual([]);
+
+ // A held answer the household's key cannot open: no verdict, with the reason, and erased.
+ const c=await fixture();
+ const two=await answeredAndEndedUnfiled(c);
+ c.db.update(s.frozenReviewResults).set({answer:Buffer.from('not a sealed answer')}).where(eq(s.frozenReviewResults.job,two.job)).run();
+ await reportAgain(c,two.job);
+ expect(record(c,two.job)).toMatchObject({verdict:'NONE',answer:null});expect(round(c)).toMatchObject({verdict:'NONE',findings:FROZEN_ANSWER_UNREADABLE});
+
+ // The record moved between the reading and the write (here, the worker's tree report): decided again from what is
+ // there now, and filed, not dropped.
+ const d=await fixture();
+ const three=await answeredAndEndedUnfiled(d);
+ let moved=false;
+ await reportReviewEnd(d.root.services.comms!,three.job,()=>true,write=>{
+  if(!moved){moved=true;d.db.update(s.frozenReviewResults).set({tree:'changed'}).where(eq(s.frozenReviewResults.job,three.job)).run();}
+  d.root.writes.run(write);
+ });
+ expect(record(d,three.job)).toMatchObject({verdict:'NONE',answer:null,tree:'changed'});expect(round(d)).toMatchObject({verdict:'NONE',findings:TREE_CHANGED});
+ expect(relays(d,three.created.conversation)).toHaveLength(1);
+ // One that keeps moving is not filed on a stale reading: loom says so, and asks again later.
+ const e=await fixture();
+ const four=await answeredAndEndedUnfiled(e);
+ let n=0;
+ await expect(reportReviewEnd(e.root.services.comms!,four.job,()=>true,write=>{
+  e.db.update(s.frozenReviewResults).set({tree:n++%2?'same':'changed'}).where(eq(s.frozenReviewResults.job,four.job)).run();e.root.writes.run(write);
+ })).rejects.toThrow('kept changing');
+ expect(record(e,four.job)).toMatchObject({filedAt:null});
+ // Asked again with nothing moving, it files by the rule: here a CLEAR, since the job ended well.
+ await reportAgain(e,four.job);
+ expect(record(e,four.job)).toMatchObject({answer:null});expect(record(e,four.job)!.filedAt).not.toBeNull();
 });

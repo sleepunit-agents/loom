@@ -1,5 +1,5 @@
 import { DAY_MS } from '../day.js';
-import { and, eq, gte, inArray, like } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
 import { conversations, frozenReviewResults, jobs, messages } from '../data/schema.js';
 import type { CommsMessages } from './messages.js';
@@ -96,6 +96,30 @@ export function recentReviewEnds(service: CommsMessages) {
       inArray(jobs.state, ['done','failed','lost','stopped']), gte(jobs.endedAt, cutoff))).all();
 }
 
+const ENDED = ['done', 'failed', 'lost', 'stopped'] as const;
+/** How long after its job ended a frozen review may stay unfiled before the sweep files it with no verdict. Filing
+ * takes moments; this is long past any delivery or retry that is still going to succeed. */
+export const FROZEN_FILE_GRACE_MS = 60 * 60_000;
+/** Why a frozen review the sweep filed has no verdict. */
+export const FROZEN_FILED_LATE = 'Loom did not file this review when its job ended, so it was filed later with no verdict.';
+/** Every frozen review whose job ended before `before` (or has no end time) and whose result loom has not filed, however
+ * long ago: a loom that died between a job's end and its filing and stayed down past the comms keep time, or a filing
+ * that kept failing. The sweep files each as no verdict, with the reason, and erases its held answer
+ * (shared-root.ts, sweepFrozenReviews; reportReviewEnd with `late`). */
+export function unfiledFrozenReviewEnds(db: CommsMessages['db'], before: string): { id: string }[] {
+  return db.select({ id: jobs.id, venue: conversations.venue, place: conversations.place, endedAt: jobs.endedAt }).from(jobs)
+    .innerJoin(conversations, eq(jobs.conversation, conversations.id))
+    .leftJoin(frozenReviewResults, eq(frozenReviewResults.job, jobs.id))
+    .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'),
+      inArray(jobs.state, ENDED), isNull(frozenReviewResults.filedAt))).all()
+    .filter(row => frozenReview(row) && (row.endedAt === null || row.endedAt < before)).map(({ id }) => ({ id }));
+}
+/** Why a frozen review has no verdict when its job is not the asking conversation's (its agent, member or project
+ * differ): never seen, as loom makes the job from the conversation, but filed all the same rather than left pending. */
+export const FROZEN_JOB_MISMATCH = 'The review job did not belong to the conversation that asked for it.';
+/** Why it has none when the held answer cannot be opened with the household's key. */
+export const FROZEN_ANSWER_UNREADABLE = 'Loom could not read the reviewer\'s answer.';
+
 /** Why a handed-off job returned nothing, for the line its parent thread is told: how it ended, the stage its exit
  * code names, and, where the job's row says why it failed (runtime/job-failure.ts), that in plain words. Those words
  * are built from a fixed reason and its numbers, never from anything the harness printed. Times are said in `zone`. */
@@ -104,15 +128,18 @@ export function reviewEndReason(job:Pick<typeof jobs.$inferSelect,'state'|'exitC
   return job.state==='lost'?'worker contact was lost':job.state==='stopped'?'the job was stopped':stage?(why?stage+': '+why:stage):why??'the job ended without returning findings';
 }
 
+/** `late`: the sweep's filing of a frozen review left unfiled (unfiledFrozenReviewEnds): no verdict, whatever it says. */
 export async function reportReviewEnd(service:CommsMessages, id:string, allowed:(member:string,agent:string,project:string|null)=>boolean,
-  commit:(write:()=>void)=>void) {
+  commit:(write:()=>void)=>void, late=false) {
   const db=service.db;
   const ended=db.select({job:jobs,cv:conversations}).from(jobs).innerJoin(conversations,eq(jobs.conversation,conversations.id)).where(eq(jobs.id,id)).get();
-  if(!ended || !ended.cv.member || !jobMatchesConversation(ended.job,ended.cv))return;
-  if(!frozenReview(ended.cv) && !reviewThread(db,ended.cv))return;
+  // No job or no conversation: nothing to file (a frozen review's record goes with its job, by its foreign key).
+  if(!ended)return;
   const {job,cv}=ended;
+  // A frozen review is filed whatever else holds: its round must not stay pending, nor its answer held.
   const frozen=frozenReview(cv);
-  if(frozen)return reportFrozenReviewEnd(service,job,cv,frozen,allowed,commit);
+  if(frozen)return reportFrozenReviewEnd(service,job,cv,frozen,allowed,commit,late);
+  if(!cv.member || !jobMatchesConversation(job,cv) || !reviewThread(db,cv))return;
   if(!job.endedAt || Date.parse(service.now())-Date.parse(job.endedAt)>=commsKeepDays(db)*DAY_MS)return;
   const pending=()=>db.select({id:jobs.id}).from(jobs).where(eq(jobs.retryOf,id)).get();
   const thread=reviewThread(db,cv)!;
@@ -131,26 +158,48 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
  * else (frozenReviewEnding), filed on its round when it has one and on its own record always, and relayed to the asking
  * thread in the same write. Once: a record already filed is left as it is, and the relay is keyed by its conversation.
  * The round is filed even when the thread can no longer be told (it is gone, or past its keep time). */
-async function reportFrozenReviewEnd(service:CommsMessages,job:typeof jobs.$inferSelect,cv:typeof conversations.$inferSelect,target:ReviewTarget,
-  allowed:(member:string,agent:string,project:string|null)=>boolean,commit:(write:()=>void)=>void){
+async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$inferSelect,cv:typeof conversations.$inferSelect,target:ReviewTarget,
+  allowed:(member:string,agent:string,project:string|null)=>boolean,commit:(write:()=>void)=>void,late:boolean){
   const db=service.db;
-  if(!job.endedAt)return;
-  const record=()=>db.select().from(frozenReviewResults).where(eq(frozenReviewResults.job,job.id)).get();
-  const before=record();
-  if(before?.filedAt)return;
-  const answer=before?.answer?await service.key.open(before.answer):undefined;
-  const ending=frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db));
-  const thread=reviewThread(db,cv);
-  const fresh=Date.parse(service.now())-Date.parse(job.endedAt)<commsKeepDays(db)*DAY_MS;
-  const tell=()=>!!thread&&!!cv.member&&fresh&&allowed(cv.member,cv.agent,cv.project)&&reviewThread(db,cv)?.id===thread.id;
-  const relay=tell()?await prepareReviewResult(service,cv,job.id,frozenReviewWords(target,ending,answer),before?.model??undefined):undefined;
-  commit(()=>{
-    const now=record();
-    if(now?.filedAt || (now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
-    const at=service.now();
-    db.insert(frozenReviewResults).values({job:job.id,verdict:ending.verdict,filedAt:at,answer:null})
-      .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict:ending.verdict,filedAt:at,answer:null}}).run();
-    changeReviewStore(db,service.now).fileFrozen(job.id,ending.verdict,ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}. ${FROZEN_FINDINGS_SEALED}`);
-    if(relay&&tell())relay();
-  });
+  // Every return below either files the result or leaves nothing that could be filed yet:
+  //  - the job has not ended: its end (jobEnded) or the sweep (unfiledFrozenReviewEnds) asks again;
+  //  - it is already filed: a filed record holds no answer (its CHECK), and its round was filed in the same write.
+  // A write that finds the record moved under it (a late answer or tree, never seen: both need a claimed job) is
+  // decided again from what is there now; one that keeps moving throws, and is asked again (shared-root.ts).
+  for(let attempt=0;attempt<3;attempt++){
+    const job=db.select().from(jobs).where(eq(jobs.id,ended.id)).get();
+    if(!job||!(ENDED as readonly string[]).includes(job.state))return;
+    const record=()=>db.select().from(frozenReviewResults).where(eq(frozenReviewResults.job,job.id)).get();
+    const before=record();
+    if(before?.filedAt)return;
+    let answer:string|undefined,unreadable=false;
+    if(before?.answer){try{answer=await service.key.open(before.answer);}catch{unreadable=true;}}
+    const ending:ReturnType<typeof frozenReviewEnding>=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
+      :unreadable?{verdict:'NONE',reason:FROZEN_ANSWER_UNREADABLE}:frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db));
+    const thread=reviewThread(db,cv);
+    // An ended job with no end time is told nobody (it cannot be said to be fresh) and filed all the same.
+    const fresh=!!job.endedAt&&Date.parse(service.now())-Date.parse(job.endedAt)<commsKeepDays(db)*DAY_MS;
+    const tell=()=>!!thread&&!!cv.member&&fresh&&jobMatchesConversation(job,cv)&&allowed(cv.member,cv.agent,cv.project)&&reviewThread(db,cv)?.id===thread.id;
+    const words=frozenReviewWords(target,ending,answer),model=before?.model??undefined;
+    // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
+    const relay=!tell()?undefined:late?await prepareReviewResult(service,cv,job.id,words,model).catch(()=>undefined):await prepareReviewResult(service,cv,job.id,words,model);
+    let filed=false;
+    commit(()=>{
+      const now=record();
+      if(now?.filedAt){filed=true;return;}
+      if((now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
+      const at=service.now();
+      db.insert(frozenReviewResults).values({job:job.id,verdict:ending.verdict,filedAt:at,answer:null})
+        .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict:ending.verdict,filedAt:at,answer:null}}).run();
+      changeReviewStore(db,service.now).fileFrozen(job.id,ending.verdict,ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}. ${FROZEN_FINDINGS_SEALED}`);
+      if(relay&&tell()){
+        if(!late)relay();
+        // Filed by the sweep even when the thread's destination moved under it: the round is what must not wait.
+        else{try{db.transaction(()=>relay());}catch{}}
+      }
+      filed=true;
+    });
+    if(filed)return;
+  }
+  throw new Error('A frozen review\'s record kept changing while loom filed it');
 }

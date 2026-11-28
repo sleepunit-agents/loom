@@ -2135,7 +2135,14 @@ tickets, as for a handoff. The receipt is `{conversation, item, commit, base}`.
   verdict (`NONE`), with the reason. Loom then files the round and the record and
   relays to the asking thread in one write, once: the relay starts "Frozen review
   of owner/repo@commit: VERDICT …." or "…: NO VERDICT." and the reason, then the
-  reviewer's answer.
+  reviewer's answer. No round stays pending: a review still unfiled an hour after
+  its job ended, however long ago that was (loom was down past the comms keep
+  time, or the filing kept failing), is filed by a sweep, at start and every ten
+  minutes, with no verdict ("Loom did not file this review when its job ended, so
+  it was filed later with no verdict.") and its held answer erased
+  (`unfiledFrozenReviewEnds`, `src/core/conversations/review-result.ts`). A job
+  that is not its conversation's, or an answer loom cannot open, is filed with no
+  verdict and the reason, never left pending.
 - **Where the reviewer's words are, and when they can be read.** While the job
   runs, its final answer is in one place: sealed in `frozen_review_results.answer`
   (schema 56), which no operation, query or door reads (a copy of the database

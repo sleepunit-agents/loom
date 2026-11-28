@@ -6,7 +6,7 @@ import {deniedTools,hasGuest} from './runtime/harness-traits.js';
 import {mayUseHouseSend} from './runtime/house-send-request.js';
 import {mayAttachNoteFile,mayReadNoteFile} from './runtime/house-note-request.js';
 import { nightlyNoteRetention } from './shared-note-retention.js';
-import { recentReviewEnds, reportReviewEnd } from './core/conversations/review-result.js';
+import { recentReviewEnds, reportReviewEnd, unfiledFrozenReviewEnds, FROZEN_FILE_GRACE_MS } from './core/conversations/review-result.js';
 import { kitCatalogQueries } from './shared-kit-catalog.js';
 import type {EmbeddingProvider} from './backends/types.js';
 import {sharedMcpRequest} from './shared-mcp.js';
@@ -134,6 +134,8 @@ import { registerSharedAccountReports } from './shared-account-reports.js';
 import { registerSharedMachineReadings } from './shared-machine-readings.js';
 
 class BodyTooLarge extends Error {}
+/** How often loom looks for a frozen review whose job ended and whose result it has not filed (sweepFrozenReviews). */
+const FROZEN_SWEEP_MS = 10 * 60_000;
 const envelope = z.object({ input: z.unknown(), id: z.string().min(1).max(200).optional() }).strict();
 export function sharedRoot(options: {
   /** Production starts the silence clock when its HTTP listener opens. */
@@ -325,11 +327,13 @@ export function sharedRoot(options: {
   registerMachineRegistry(operations,db,{now,changed:()=>tempo?.capacityChanged()});
   const reviewReports = new Set<Promise<void>>();
   const reviewRetries = new Map<string,()=>void>();
-  const deliverReview = (id:string) => {
+  /** The jobs whose review end is being reported this moment: the frozen sweep leaves them to that report. */
+  const delivering = new Set<string>();
+  const deliverReview = (id:string, late=false) => {
     if(!comms)return;
     const delivery=reportReviewEnd(comms.service,id,
       (member,agent,project)=>mayRunPrivateWork({member,agent,project:project??undefined},sharedSharing(db)),
-      write=>data.writes.run(write)).catch(error=>{
+      write=>data.writes.run(write),late).catch(error=>{
         if(!closing && !reviewRetries.has(id)){
           reviewRetries.set(id,clock.at(clock.now()+30_000,()=>{
             reviewRetries.delete(id);
@@ -338,8 +342,8 @@ export function sharedRoot(options: {
         }
         options.reportError(error);
       });
-    reviewReports.add(delivery);
-    void delivery.finally(()=>reviewReports.delete(delivery));
+    reviewReports.add(delivery);delivering.add(id);
+    void delivery.finally(()=>{reviewReports.delete(delivery);delivering.delete(id);});
   };
   const jobEnded = (id: string) => {
     try {
@@ -636,6 +640,22 @@ export function sharedRoot(options: {
   if(options.changes && 'github' in options.changes) registerPullChecks(operations,db,pullCheckReader(sharedForgeSecrets(options.changes.github),options.changes.github.request));
   if (changePolling) registerWorkRefresh(operations,db,changePolling.refresh);
   if(comms)for(const row of recentReviewEnds(comms.service))deliverReview(row.id);
+  // A frozen review left unfiled an hour after its job ended, however long ago that was, is filed with no verdict and its
+  // held answer erased (review-result.ts, unfiledFrozenReviewEnds): at start, after the recovery above has begun (whose
+  // reports it leaves alone), and every ten minutes while loom runs, so no round stays pending and no answer held.
+  let cancelFrozenSweep:(()=>void)|undefined;
+  const sweepFrozenReviews=()=>{
+    cancelFrozenSweep=undefined;
+    if(closing||!comms)return;
+    // One being reported this moment is left to that report; one waiting to be tried again is taken from its retry.
+    try{for(const row of unfiledFrozenReviewEnds(db,new Date(clock.now()-FROZEN_FILE_GRACE_MS).toISOString())){
+      if(delivering.has(row.id))continue;
+      reviewRetries.get(row.id)?.();reviewRetries.delete(row.id);deliverReview(row.id,true);
+    }}
+    catch(error){options.reportError(error);}
+    if(!closing)cancelFrozenSweep=clock.at(clock.now()+FROZEN_SWEEP_MS,sweepFrozenReviews);
+  };
+  if(comms){sweepFrozenReviews();stops.push(()=>cancelFrozenSweep?.());}
   if (!options.deferRuntimeStart) runtime.start();
   if(bridgeDaemon)void bridgeDaemon.ready().catch(()=>{try{options.reportError(new Error('Bridge processing unavailable'));}catch{}});
   // A shutdown may have landed between a committed enqueue and its post-commit flush.
