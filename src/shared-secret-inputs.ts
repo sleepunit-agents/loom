@@ -1,5 +1,5 @@
 import { frozenReviewOf, hasChangeReview } from './apps/change-reviews.js';
-import {SECRET_USE_ID} from './pieces/secrets/use-id.js';
+import {SECRET_USE_ID,secretUseId} from './pieces/secrets/use-id.js';
 import {startupRequestId,repositoryRequestId,reviewRequestId} from './pieces/secrets/requests.js';
 /** Private effect door, separate from common operation/result serialization.
  * Owners can write values in Settings; only the actual granted job receives
@@ -57,7 +57,7 @@ export function sharedSecretInputRoutes(options:{db:DataDatabase;inputs:SecretPr
  // (shared-place-mail.ts, jobHeld), each time, so a body program that asked anyway gets nothing.
  const standing=(caller:ReturnType<typeof actor>)=>!caller.body||standingSecretAnswerServes(caller.auth.viewer,sharedSharing(db));
  const target=(caller:ReturnType<typeof actor>,id?:string,fetch?:'repository'|'reviewFetch')=>{
-  if(caller.body&&id!==undefined||!caller.body&&!id)throw new PrivateInputError('denied');
+  if(caller.body&&(id!==undefined||fetch)||!caller.body&&!id)throw new PrivateInputError('denied');
   const job=db.select().from(jobs).where(eq(jobs.id,caller.body?.job??id!)).get();
   const valid=()=>!!job&&!caller.signal.aborted&&caller.auth.valid()&&options.available()&&itself(caller)&&!(caller.body&&jobHeld(db,job))&&(caller.body?job.agent===caller.body.agent&&job.state==='running':job.box===caller.runner?.box&&job.state==='starting');
   // A review is handed no secret. A cold review, none at all. A frozen review (conversation.review), none at start
@@ -141,7 +141,13 @@ export function sharedSecretInputRoutes(options:{db:DataDatabase;inputs:SecretPr
  app.post('/confirm',async c=>{
   const caller=actor(c.req.raw),parsed=confirmInput.safeParse(await json(c.req.raw,c.get('shutdown')));
   if(!parsed.success)return c.json({ok:false,message:'Private secret input unavailable'},400);
-  const selected=target(caller,parsed.data.job);inputs.confirm(selected.job.id,parsed.data.use,selected.current);return c.json({confirmed:true});
+  // A frozen review's worker confirms what it was handed by the same rule it was handed it by: a use is one of its
+  // two fetches when its id is the one loom made for that fetch of this job (secretUseId: agent, job, attempt), and
+  // any other use of a frozen job is refused as before. The attempt names are the read route's ('repository',
+  // 'reviewFetch'), so no other use of the job can pass as one of them.
+  const named=!caller.body&&parsed.data.job?db.select({agent:jobs.agent}).from(jobs).where(eq(jobs.id,parsed.data.job)).get():undefined;
+  const fetch=named?(['repository','reviewFetch'] as const).find(kind=>secretUseId(named.agent,parsed.data.job!,kind)===parsed.data.use):undefined;
+  const selected=target(caller,parsed.data.job,fetch);inputs.confirm(selected.job.id,parsed.data.use,selected.current);return c.json({confirmed:true});
  });
  return app;
 }

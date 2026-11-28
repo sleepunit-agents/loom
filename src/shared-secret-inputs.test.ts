@@ -12,6 +12,13 @@ import {createDataSchema} from './core/data/database.js';
 import {FakeClock} from './core/clock.js';
 import {members,memberAgents,agents,boxes,jobs,programFirings,triggers,secrets,secretChanges,secretUses,secretGrants,tokens,sessions,agentRunSettings,agentHouseSecrets,secretWriteJournal,secretRequests,inbox} from './core/data/schema.js';
 import {sharedRoot} from './shared-root.js';
+import {secretUseId} from './pieces/secrets/use-id.js';
+import {houseSource} from './runtime/house-source.js';
+import {writeReviewSnapshot} from './runtime/review-snapshot.js';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const clean:(()=>unknown|Promise<unknown>)[]=[];afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
 const raw={body:'a'.repeat(64),other:'b'.repeat(64),owner:'c'.repeat(64),runner:'d'.repeat(64),foreign:'e'.repeat(64),agent:'f'.repeat(64),cookie:'g'.repeat(64)};
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
@@ -347,4 +354,37 @@ it('hands a frozen review\'s worker the forge credential bound to the reviewed r
  h.db.update(jobs).set({conversation:h.root.services.conversations.open({agent:'art',venue:'handoff',place:reviewPlace('parent','three',{id:'review',revision:'r'.repeat(64)},{repository:'acme/app',head:'1'.repeat(40),base:'2'.repeat(40),change:null,tier:'medium'}),label:'Frozen review'}).id}).where(eq(jobs.id,'build')).run();
  expect((await h.post('read',{kind:'reviewFetch',job:'build'},raw.runner)).status).toBe(403);
  expect(h.source.read).not.toHaveBeenCalled();
+});
+it('a frozen review\'s worker, through its real secret client and this door, is handed and confirms both its fetch credentials, and builds its copy with them',async()=>{
+ // A real git repository standing for acme/app on GitHub, with the two commits the review is pinned to.
+ const dir=mkdtempSync(join(realpathSync(tmpdir()),'loom-frozen-fetch-'));clean.push(()=>rmSync(dir,{recursive:true,force:true}));
+ const quiet={GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_AUTHOR_NAME:'a',GIT_AUTHOR_EMAIL:'a@example.invalid',GIT_COMMITTER_NAME:'a',GIT_COMMITTER_EMAIL:'a@example.invalid',PATH:process.env.PATH!};
+ const origin=join(dir,'origin');mkdirSync(origin);const git=(...args:string[])=>execFileSync('git',args,{cwd:origin,env:quiet,encoding:'utf8'}).trim();
+ git('init','--quiet','--initial-branch=main');
+ const commit=(text:string)=>{mkdirSync(join(origin,'src'),{recursive:true});writeFileSync(join(origin,'src/pump.ts'),text);git('add','--all');git('commit','--quiet','--message','change');return git('rev-parse','HEAD');};
+ const base=commit('export const rate = 1;\n'),head=commit('export const rate = 2;\n');
+ const f=fixture({acme:'FORGE'});f.rule('REPO');f.rule('FORGE');
+ f.source.read.mockImplementation(async(name:string)=>{expect(f.db.select().from(secretUses).all().some(row=>row.state==='started')).toBe(true);const bytes=Buffer.from(name==='FORGE'?'FORGE_FETCH_VALUE':'HOUSE_FETCH_VALUE');f.buffers.push(bytes);return bytes;});
+ f.db.update(jobs).set({conversation:f.root.services.conversations.open({agent:'art',venue:'handoff',place:reviewPlace('parent','fetch',{id:'review',revision:'r'.repeat(64)},{repository:'acme/app',head,base,change:null,tier:'medium'}),label:'Frozen review'}).id}).where(eq(jobs.id,'build')).run();
+ // The worker's own control, as worker.ts uses it, over this door: each fetch is a read and then a confirm.
+ const fetch=vi.fn<typeof globalThis.fetch>(async(url,options)=>f.root.http.request(String(url),options)),signal=new AbortController().signal;
+ const control=httpWorkerControl({url:'https://loom.test',token:raw.runner,signal,timeoutMs:30000,fetch});
+ const house=await control.repositoryInput!('build',signal),forge=await control.reviewInput!('build',signal);
+ expect(Buffer.from(house!).toString()).toBe('HOUSE_FETCH_VALUE');expect(Buffer.from(forge!).toString()).toBe('FORGE_FETCH_VALUE');
+ expect(fetch.mock.calls.map(([url])=>String(url).replace('https://loom.test/api/secrets/private/',''))).toEqual(['read','confirm','read','confirm']);
+ // Both uses confirmed: released, so no credential is left handed out and unconfirmed.
+ expect(f.db.select({secret:secretUses.secret,state:secretUses.state}).from(secretUses).where(eq(secretUses.job,'build')).all().sort((a,b)=>a.secret.localeCompare(b.secret))).toEqual([{secret:'FORGE',state:'released'},{secret:'REPO',state:'released'}]);
+ // The forge credential goes to the fetch of the reviewed commits, and the copy is written from them.
+ const real=houseSource({directory:join(dir,'mirrors'),protocols:['file']}),given:string[]=[];
+ const source={...real,fetch:(...args:Parameters<typeof real.fetch>)=>{given.push(Buffer.from(args[1]??[]).toString());return real.fetch(...args);}};
+ const copy=join(dir,'copy');
+ const fingerprint=await writeReviewSnapshot({source,directory:copy,review:{repository:'acme/app',head,base},credential:forge,signal,house:{repository:`file://${origin}`,file:'',branch:'main'}});
+ expect(given).toEqual(['FORGE_FETCH_VALUE','FORGE_FETCH_VALUE']);
+ expect(readFileSync(join(copy,'tree/src/pump.ts'),'utf8')).toBe('export const rate = 2;\n');
+ expect(readFileSync(join(copy,'change.diff'),'utf8')).toContain('+export const rate = 2;');
+ expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+ house!.fill(0);forge!.fill(0);
+ // A frozen job's worker confirms only its two fetches: a use id of any other attempt of the same job is refused.
+ expect((await f.post('confirm',{use:secretUseId('art','build','startup:API_TOKEN'),job:'build'},raw.runner)).status).toBe(403);
+ expect(f.client.serialize().includes(Buffer.from('FORGE_FETCH_VALUE'))).toBe(false);
 });
