@@ -85,6 +85,8 @@ import { changeService, type PullRequestReader, type MergeRuleReader } from './a
 import {pullCheckReader} from './pieces/changes/check-runs.js';
 import { sharedChangesReader,sharedForgeSecrets } from './shared-changes-reader.js';
 import { githubListingReader, type ListingReader } from './pieces/changes/github.js';
+import { githubFileReader, type RepositoryFileReader } from './pieces/changes/github-file.js';
+import { boardFileFields, boardFileRoute, boardFiles } from './pieces/files/board-file.js';
 import { changeFilePatches, changeFilePatchFields } from './pieces/changes/file-patch.js';
 import { pollChanges } from './apps/changes-polling.js';
 import { registerWorkRefresh,registerPullChecks } from './shared-work-refresh.js';
@@ -152,7 +154,7 @@ export function sharedRoot(options: {
   memoryEmbedding?:()=>EmbeddingProvider;
   fields?: Parameters<typeof nextData>[4];
   approvedOperations?: ApprovedOperations;
-  changes?: {rule?:MergeRuleReader} & ({read:PullRequestReader;patch?:ListingReader} | {github:Parameters<typeof sharedChangesReader>[0]});
+  changes?: {rule?:MergeRuleReader} & ({read:PullRequestReader;patch?:ListingReader;file?:RepositoryFileReader} | {github:Parameters<typeof sharedChangesReader>[0]});
   tempo?: SharedTempoOptions;
   /** Explicit authenticated private holder and stable private retry key. */
   secretWrites?: {holder:RecoverableSecretMutations;fingerprintKey:Uint8Array};
@@ -260,7 +262,10 @@ export function sharedRoot(options: {
   // A changed file's patch is read from GitHub when a member opens it, with the changes poll's own credential.
   const filePatches = changeFilePatchFields(changeFilePatches(db, !options.changes ? undefined : 'read' in options.changes ? options.changes.patch
     : githubListingReader(sharedForgeSecrets(options.changes.github), options.changes.github.request), () => clock.now()));
-  const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches}, () => !closing, authenticateOutside, work => meter?.enabled()
+  // A file brick's file: a note's, under its note's rule, or a repository's, read from GitHub with the same credential.
+  const fileBricks = boardFiles({ db, note: memory.noteFile, now: () => clock.now(), repository: !options.changes ? undefined : 'read' in options.changes ? options.changes.file
+    : githubFileReader(sharedForgeSecrets(options.changes.github), options.changes.github.request) });
+  const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches, ...boardFileFields(fileBricks)}, () => !closing, authenticateOutside, work => meter?.enabled()
     ? meter.runAsync('request', 'graphql.socket', async () => await work()) : work(),viewer=>credentials.program(viewer)?.records,viewer=>{const work=bodyJob(viewer);return !work || !jobHeld(db,work.job);}, viewer => mayReadProgramWork(db, viewer, bodyJob(viewer)?.job));
   credentialWrite=action=>{if(db.$client.inTransaction)throw Error('Credential usage must own its transaction');if(db.transaction(action))data.credentialUsageChanged();};
   startupCleanups.push(()=>{void data.close().catch(()=>report(new Error('Data startup cleanup failed')));});
@@ -571,6 +576,7 @@ export function sharedRoot(options: {
   http.post('/api/conversation/take', async c => comms ? takeBodyInput({request:bodyRequest(c.req.raw,c.get('shutdown'),true),service:comms.service,scope:bodyScope,currentGuest:(agent,key)=>currentDecisionGuest(db,agent,key),authenticate,admitted:()=>!closing,version:data.readVersion,writes:data.writes,now:()=>clock.now(),publicOrigin:options.publicOrigin,reportError:options.reportError}) : c.json(failure('unavailable','Conversation input unavailable'),503));
   http.route('/api/kits/private',kitBroker({db,credentials,source:options.secretInputs?.source,now,write:secretCommit,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
   http.route('/api/secrets/private',sharedSecretInputRoutes({db,inputs:privateInputs,credentials,available:()=>!closing,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
+  http.get('/api/boards/file', boardFileRoute(fileBricks, request => closing ? undefined : authenticate(request)));
   http.post('/api/:piece/:operation', async c => {
     const request = c.req.raw;
     if (!sameRequestOrigin(request,options.publicOrigin))

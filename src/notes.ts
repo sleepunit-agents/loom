@@ -208,10 +208,10 @@ export class Notes {
   }
 
   /** Return only bytes verified against this name's stored attachment manifest. */
-  fileContents(path: string, name: string): {sha256:string;bytes:Buffer}|null {
+  fileContents(path: string, name: string): {sha256:string;bytes:Buffer;type:string|null}|null {
     this.check(path);
     if(!FILE_NAME.test(name))throw new NoteError('Invalid attachment name');
-    const file=this.db.prepare('SELECT sha256, bytes FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number}|undefined;
+    const file=this.db.prepare('SELECT sha256, bytes, type FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number;type:string|null}|undefined;
     if(!file)return null;
     if(!SHA256_HEX.test(file.sha256)||!Number.isInteger(file.bytes)||file.bytes<0||file.bytes>MAX_FILE_BYTES)throw new NoteError('Invalid attachment manifest');
     const bytes=readAttachment(blobPath(this.dir,file.sha256),constants.O_NOFOLLOW);
@@ -219,7 +219,7 @@ export class Notes {
       bytes.fill(0);
       throw new NoteError('Attachment differs from its manifest');
     }
-    return {sha256:file.sha256,bytes};
+    return {sha256:file.sha256,bytes,type:file.type};
   }
 
   pin(path: string, pinned: boolean): NoteRow {

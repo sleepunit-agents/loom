@@ -35,7 +35,18 @@ export function sharedNotes(options:{sources?:MindSources;sharing():Sharing;now(
   if(!prior)return;
   return new RecoveredWrite(JSON.parse(prior.result),prior.expires);
  });
- return {close,fields:{memoryNote:{type:noteType,args:{agent:{type:new GraphQLNonNull(GraphQLString)},path:{type:new GraphQLNonNull(GraphQLString)}},resolve(_s:unknown,args:{agent:string;path:string},context:{viewer:Viewer}){
+ /** A note's file for the `file` brick (docs/specs/boards.md, "The file brick"): read under the note's own rule, the
+  * one `memoryNote` reads by, and nothing wider. Null for a viewer that rule refuses, an agent with no notes, a path or
+  * name of the wrong shape, and a file that is not there: the same null in each case. A store that cannot be read
+  * throws. The bytes are the caller's to clear. */
+ const file=(viewer:Viewer|undefined,agent:string,notePath:string,name:string):{bytes:Buffer;type:string|null}|null=>{
+  if(!viewer||!maySee(viewer,{type:'memory',agent},options.sharing())||!path.safeParse(notePath).success||!FILE_NAME.test(name))return null;
+  const notes=sources.get(agent);if(!notes)return null;
+  let got;
+  try{got=notes.fileContents(notePath,name);}catch{throw new Error('Note attachment unavailable');}
+  return got&&{bytes:got.bytes,type:got.type};
+ };
+ return {close,file,fields:{memoryNote:{type:noteType,args:{agent:{type:new GraphQLNonNull(GraphQLString)},path:{type:new GraphQLNonNull(GraphQLString)}},resolve(_s:unknown,args:{agent:string;path:string},context:{viewer:Viewer}){
   if(!context?.viewer||!maySee(context.viewer,{type:'memory',agent:args.agent},options.sharing())||!path.safeParse(args.path).success)return null;
   try{return sources.get(args.agent)?.read(args.path)??null;}catch{throw new Error('Note unavailable');}
  }},memoryNotes:{type:new GraphQLList(new GraphQLNonNull(noteSummary)),args:{agent:{type:new GraphQLNonNull(GraphQLString)},prefix:{type:GraphQLString},first:{type:GraphQLInt}},resolve(_s:unknown,args:{agent:string;prefix?:string|null;first?:number|null},context:{viewer:Viewer}){

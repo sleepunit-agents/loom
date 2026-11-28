@@ -71,9 +71,9 @@ export function capPatch(patch: string): { patch: string; cut: boolean } {
 type Listing = { files: Map<string, { patch: string; cut: boolean } | null>; more: boolean; bytes: number };
 type Kept = { until: number; listing: Listing | 'unavailable'; bytes: number };
 
-const tooMany = new Error('Too many GitHub reads waiting');
+export const tooMany = new Error('Too many GitHub reads waiting');
 /** At most `GITHUB_AT_ONCE` running and `GITHUB_WAITING_MAX` waiting; a sync throw becomes a rejection. */
-function limiter(atOnce: number, waitingMax: number) {
+export function limiter(atOnce: number, waitingMax: number) {
   let running = 0;
   const waiting: (() => void)[] = [];
   return <T>(work: () => Promise<T>): Promise<T> => {

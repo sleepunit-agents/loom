@@ -50,6 +50,7 @@ import household from './bricks/household.js';
 import sharing from './bricks/sharing.js';
 import projects from './bricks/projects.js';
 import catchup from './bricks/catchup.js';
+import file from './bricks/file.js';
 
 export { recordKinds, type Brick, type RecordKind } from './bricks/kit.js';
 export { questionAnswers } from './bricks/question.js';
@@ -68,6 +69,7 @@ export const bricks: readonly Brick[] = [
   tickets,
   projects,
   catchup,
+  file,
 ];
 
 const byName = new Map(bricks.map((b) => [b.name, b]));
