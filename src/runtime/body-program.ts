@@ -410,7 +410,9 @@ export async function bodyProgram(input: {
     const sensitive=(value:string)=>!(tools??secrets).allowsReply(value)||privateValues.some(v=>value.includes(v))||
       /(?:Bearer\s+[A-Za-z0-9_.+/=-]{12,}|-----BEGIN [^\n]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{16,})/i.test(value);
     // Words and reasoning are a handed-off session's alone: a pairing thread's cards are tool steps, as they were.
-    const session = traced && job.venue==='handoff';
+    // A frozen review's are not: its last words are its answer, which loom files once the job has ended and keeps
+    // unreadable until then (core/conversations/body-output.ts refuses them too), so its trace is its tool steps.
+    const session = traced && job.venue==='handoff' && !frozen;
     let textKept = 0, textFull = false;
     const pairOutput = traced
       ? pairEvents(step=>{

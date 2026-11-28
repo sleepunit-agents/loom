@@ -65,6 +65,11 @@ export function registerConversationBodyOutput(operations:Operations,service:Com
   async prepare(input,ctx){
    const child=traced(ctx.viewer,input.kind);
    if(child&&input.kind==='card'){
+    // A frozen review's trace keeps its tool steps and nothing of its words or reasoning: its last words are its
+    // answer, verdict line and all, and its answer is readable nowhere until loom has filed its result. It is held
+    // sealed in frozen_review_results while the job runs and, once filed, is in the sealed reply to the asking thread
+    // (review-result.ts). The body program sends none (body-program.ts); one sent anyway is refused here.
+    if(input.stepKind&&input.stepKind!=='tool'&&frozenReview(child.cv))throw new OperationError('invalid','A frozen review\'s session keeps no words or reasoning: its answer is filed with its result');
     const save=await prepareJobTrace(service,child.cv,child.job.id,{clientId:input.clientId,words:input.words,tool:input.tool,cardState:input.cardState,kind:input.stepKind});
     return ()=>{
      const live=traced(ctx.viewer,input.kind);
@@ -121,7 +126,9 @@ export function registerConversationBodyOutput(operations:Operations,service:Com
    }
    if(input.kind==='reply')for(const id of new ConversationMail(service).settle(found.cv.id,found.job.id))ctx.changed('inbox',id);
    if(input.kind==='reply'&&found.cv.venue==='loom'&&found.cv.member)replied?.({member:found.cv.member,thread:found.thread.id,seq:message.seq});
-   ctx.changed('messages',found.thread.id);ctx.changed('turns',found.cv.id);ctx.changed('conversations',found.cv.id);return {saved:true as const,seq:message.seq};},
+   // A frozen review's held answer is no message: the asking thread is not told of it, not even that something changed.
+   if(!(input.kind==='reply'&&found.cv.venue==='handoff'&&frozenReview(found.cv)))ctx.changed('messages',found.thread.id);
+   ctx.changed('turns',found.cv.id);ctx.changed('conversations',found.cv.id);return {saved:true as const,seq:message.seq};},
  }));
 
  operations.register(operation({

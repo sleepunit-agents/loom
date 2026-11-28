@@ -123,7 +123,11 @@ it.each([
  expect(currentKitJob(f.db,{body:()=>({agent:'art',job:assignment.id,box:'box'})} as unknown as Pick<ReturnType<typeof sharedCredentials>,'body'>,{kind:'agent',id:'art'})).toBeUndefined();
  const reply=mode==='blocking'?'- MAJOR src/pump.ts:1 the rate is tripled, not doubled.\nVERDICT: BLOCKING':mode==='no-verdict'?'Looks fine to me.':'No findings.\nVERDICT: CLEAR';
  if(mode!=='no-answer'){
+  const committed=vi.spyOn(f.root.operations as unknown as {committed:(changes:{type:string;id:string}[])=>void},'committed');
   const told=await runBody(f,assignment,reply);
+  // The held answer is no message: the asking thread is not even told that something changed.
+  expect(committed.mock.calls.flat(2).filter(change=>change.type==='messages'&&change.id===f.thread.id)).toEqual([]);
+  committed.mockRestore();
   // The brief: the role, what is reviewed and where its copy is, the rule for the answer and the requester's contract.
   for(const said of [role.description,CONTRACT,head,base,'/review/tree','/review/change.diff','VERDICT: CLEAR'])expect(told).toContain(said);
   // And nothing of the author's: not its thread, not the pull request's description, not its memory.
@@ -343,4 +347,24 @@ it('holds a frozen review\'s body token to its own reply and its job\'s bookkeep
   expect(await refused(await f.call('handoff',input,'escape-'+input.clientId,token))).toBe(true);
  expect(await refused(await f.call('review',{...request,clientId:'again'},'escape-review',token))).toBe(true);
  expect(f.db.select().from(s.conversations).where(eq(s.conversations.venue,'handoff')).all()).toHaveLength(1);
+});
+
+it('keeps a frozen review\'s words and reasoning out of its session\'s trace, so its answer is readable nowhere until its result is filed',async()=>{
+ const f=await fixture();
+ const created=await launch(f);
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ const token='body_'+'e'.repeat(64);
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,assignment.id)).run();
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Fictional reviewer',kind:'agent',agent:'art',job:assignment.id,createdAt:f.now()}).run();
+ const card=(input:object,id:string)=>f.root.http.request('/api/conversation/message',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({id,input:{kind:'card',cardState:'done',...input}})});
+ // The reviewer's last words are its answer: as a words step, or as reasoning, they are refused, whatever they say.
+ for(const [stepKind,tool] of [['words','Words'],['reasoning','Reasoning']] as const){
+  const refused=await card({clientId:stepKind+'-1',words:'No findings.\nVERDICT: CLEAR',tool,stepKind},stepKind);
+  expect(refused.status,await refused.clone().text()).toBe(400);
+ }
+ // Its tool steps are kept, as any handed-off session's.
+ const tool=await card({clientId:'tool-1',words:'cat /review/change.diff',tool:'Terminal'},'tool');
+ expect(tool.status,await tool.clone().text()).toBe(200);
+ expect(f.db.select({kind:s.jobTrace.kind}).from(s.jobTrace).where(eq(s.jobTrace.conversation,created.conversation)).all()).toEqual([{kind:'tool'}]);
 });

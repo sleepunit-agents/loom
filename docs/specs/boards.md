@@ -962,7 +962,8 @@ it in the desktop's words.
     reader of the same pull request sees the change's other rounds and not that one, and the round numbers it sees
     skip it. Until the review's job has ended the round reads "Pending" (its verdict is filed only then), and its
     findings are loom's own line (the verdict and where the findings are kept, or why there is no verdict): the
-    reviewer's words are in the sealed reply to the asking thread. None: "Loom has not
+    reviewer's words are kept sealed and unread until loom files the result, then only in the reply relayed to the
+    asking thread; the session the chip opens has its tool steps and none of its words. None: "Loom has not
     reviewed it."; a read that fails: "Loom's reviews are unavailable. Close them and open them again to try again."
   - **Read GitHub again.** The desktop's Refresh of Changes (`refreshChanges`, `web/src/data/work-refresh.ts`: one
     POST to `/api/changes/refresh`, operation `changes.refresh`, `src/shared-work-refresh.ts`), which reads every pull

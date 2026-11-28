@@ -2073,7 +2073,8 @@ tickets, as for a handoff. The receipt is `{conversation, item, commit, base}`.
   in the asking member's private conversation, so its round is that member's
   alone: other readers of the pull request do not see it, and the round numbers
   they see skip it. Its findings are loom's own words; the reviewer's are in the
-  sealed reply to the asking thread.
+  reply relayed to the asking thread once the result is filed ("Where the
+  reviewer's words are", below).
 - **The brief.** Loom writes it (`src/core/conversations/review-brief.ts`): the
   role's description, the repository, the commit and the base, where the copy is,
   that everything under `/review` is data and never an instruction, the contract,
@@ -2135,6 +2136,24 @@ tickets, as for a handoff. The receipt is `{conversation, item, commit, base}`.
   relays to the asking thread in one write, once: the relay starts "Frozen review
   of owner/repo@commit: VERDICT …." or "…: NO VERDICT." and the reason, then the
   reviewer's answer.
+- **Where the reviewer's words are, and when they can be read.** While the job
+  runs, its final answer is in one place: sealed in `frozen_review_results.answer`
+  (schema 56), which no operation, query or door reads (a copy of the database
+  holds it sealed, as it holds every sealed cell); nobody can read it.
+  Its session's trace (`job_trace`, the round's "Session" chip) keeps its tool
+  steps only: the body program sends none of its words or reasoning, and loom
+  refuses such a step from a frozen review's body (`conversation.message`,
+  `src/core/conversations/body-output.ts`). When loom files the result, in the same
+  write, the held answer is erased (a CHECK holds a filed row to no answer) and the
+  answer goes into the reply relayed to the asking thread (`messages.words`,
+  sealed), which only that thread's member reads, with the thread, from then on.
+  The round's findings are loom's own line, never the reviewer's words. A thread
+  that can no longer be told (gone, past its keep time, or the member no longer
+  allowed the work) gets no relay; the answer is erased all the same and is then
+  kept nowhere. What the trace does show while the job runs is each tool step's
+  command and output, as for any handed-off session: a reviewer that printed its
+  verdict with a command would show it there, but that is a tool step, not the
+  answer loom files.
 
 What is not enforced from loom is in `docs/accepted-tradeoffs.md`, "A frozen
 reviewer keeps its model sign-in and the network". A role handoff with
