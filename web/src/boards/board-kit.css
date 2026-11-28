@@ -100,18 +100,19 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-placement :is(p, li, dd) a:not([class]) { color: var(--foreground); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: .18em; }
 
 /* A state: a mark and a word. The mark alone carries the tone; the word stays ink. */
-.board-state { display: inline-flex; align-items: baseline; gap: var(--bk-15); padding: 0; border-radius: 0; background: none;
+/* (A state written by hand, `className="board-state"`: the look of ./ui/badge.tsx's `dot`, which the kit's State wears, said again for markup that is not the kit's.) */
+.board-state:where(:not([data-slot])) { display: inline-flex; align-items: baseline; gap: var(--bk-15); padding: 0; border-radius: 0; background: none;
   font-size: var(--bk-sm); line-height: 1.4; color: var(--foreground); white-space: nowrap; }
-.board-state::before { content: ''; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--tone, var(--tone-neutral)); }
-.board-state[data-tone='neutral'] { --tone: var(--tone-neutral); }
-.board-state[data-tone='muted'] { --tone: transparent; color: var(--muted-foreground); }
-.board-state[data-tone='muted']::before { box-shadow: inset 0 0 0 1px var(--faint); }
-.board-state[data-tone='working'], .board-state[data-running='true'] { --tone: var(--tone-working); }
-.board-state[data-tone='waiting'] { --tone: var(--tone-waiting); }
-.board-state[data-tone='good'] { --tone: var(--tone-good); }
-.board-state[data-tone='bad'] { --tone: var(--tone-bad); }
+.board-state:where(:not([data-slot]))::before { content: ''; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--tone, var(--tone-neutral)); }
+.board-state:where(:not([data-slot]))[data-tone='neutral'] { --tone: var(--tone-neutral); }
+.board-state:where(:not([data-slot]))[data-tone='muted'] { --tone: transparent; color: var(--muted-foreground); }
+.board-state:where(:not([data-slot]))[data-tone='muted']::before { box-shadow: inset 0 0 0 1px var(--faint); }
+.board-state:where(:not([data-slot]))[data-tone='working'], .board-state:where(:not([data-slot]))[data-running='true'] { --tone: var(--tone-working); }
+.board-state:where(:not([data-slot]))[data-tone='waiting'] { --tone: var(--tone-waiting); }
+.board-state:where(:not([data-slot]))[data-tone='good'] { --tone: var(--tone-good); }
+.board-state:where(:not([data-slot]))[data-tone='bad'] { --tone: var(--tone-bad); }
 @keyframes board-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: no-preference) { .board-state:is([data-tone='working'], [data-running='true'])::before { animation: board-breathe 2.4s ease-in-out infinite; } }
+@media (prefers-reduced-motion: no-preference) { .board-state:where(:not([data-slot])):is([data-tone='working'], [data-running='true'])::before { animation: board-breathe 2.4s ease-in-out infinite; } }
 
 /* ── Structure ────────────────────────────────────────────────────────────────────────────────────────────── */
 .board-section > h3, .board-placement dt, .board-choice-label, .board-field > span {
@@ -247,12 +248,14 @@ textarea.board-input:where(:not([data-slot])) { display: block; resize: vertical
 @media (prefers-reduced-motion: no-preference) { .board-meter i { transition: width .6s var(--ease-settle); } }
 
 /* A chip: a reference that places its brick. A mark, its words, a hairline round them. */
-.board-chip { display: inline-flex; align-items: center; gap: var(--bk-15); padding: 0 var(--bk-2); border: 1px solid var(--surface-edge); border-radius: var(--radius-pill);
+/* (A chip written by hand, as the folded row writes its own: the look of ./ui/badge.tsx's `outline`, said again for markup that is not the kit's.) */
+.board-chip:where(:not([data-slot])) { display: inline-flex; align-items: center; gap: var(--bk-15); padding: 0 var(--bk-2); border: 1px solid var(--surface-edge); border-radius: var(--radius-pill);
   font-size: var(--bk-sm); line-height: 1.5; color: var(--foreground); background: color-mix(in srgb, var(--popover) 75%, transparent); max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 /* A chip's words wrap like any label's; over two lines its ends are still round. */
-.board-chip { border-radius: min(var(--radius-pill), .8rem); }
+.board-chip:where(:not([data-slot])) { border-radius: min(var(--radius-pill), .8rem); }
 .boards-folded .board-chip { white-space: nowrap; max-width: none; }
-.board-chip:is(:hover, :focus-visible) { border-color: var(--ring); outline: 0; }
+.board-chip:where(:not([data-slot])):is(:hover, :focus-visible) { border-color: var(--ring); }
+.board-chip:focus-visible { outline: 0; }
 .board-chip i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--board-accent); }
 .board-chip[data-flagged='true'] { border-color: var(--flag); }
 .board-chip[data-flagged='true'] i { background: var(--flag); }

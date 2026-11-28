@@ -6,6 +6,7 @@ import { briefTime, fullTime } from '../kit/time';
 import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { LIVE_RELAXED_MS } from '../../../src/core/data/live-pace';
 import type { Form } from './layout';
+import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
@@ -119,9 +120,10 @@ export const Problem = ({ children }: { children: ReactNode }) => (children ? <p
 
 /** The fixed tones of a state. A record's own states are mapped onto these and onto nothing else. */
 export type Tone = 'neutral' | 'working' | 'waiting' | 'good' | 'bad' | 'muted';
-/** Where a record stands: a mark and its word, in the state's own words (underscores read as spaces). */
+/** Where a record stands: a mark and its word, in the state's own words (underscores read as spaces). It is shadcn's
+ * Badge in the kit's `dot` variant (./ui/badge.tsx). */
 export const State = ({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) => (
-  <span className="board-state" data-tone={tone}>{typeof children === 'string' ? children.replaceAll('_', ' ') : children}</span>
+  <Badge variant="dot" tone={tone} className="board-state" data-tone={tone}>{typeof children === 'string' ? children.replaceAll('_', ' ') : children}</Badge>
 );
 
 /** How fresh a knowledge page is, as a tone: the page and the list of pages say it the same way. */
@@ -325,13 +327,16 @@ export function asOf(at: number, now: number = Date.now()): string {
 export const Time = ({ at, clock, zone }: { at: string | number | null | undefined; clock?: boolean; zone?: string }) => (at === null || at === undefined || !when(at) ? null
   : <time className="board-time" dateTime={new Date(at).toISOString()} title={fullTime(at)}>{clock ? new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: '2-digit', minute: '2-digit' }).format(new Date(at)) : when(at)}</time>);
 
-/** A reference to another brick's record. Clicking it places that brick, at once, with no job. */
+/** A reference to another brick's record. Clicking it places that brick, at once, with no job. It is shadcn's Badge,
+ * `outline`, as a button (./ui/badge.tsx). */
 export function Chip({ place, children }: { place: Place; children: ReactNode }) {
   return (
-    <button type="button" className="board-chip" data-place={JSON.stringify(place)}>
-      <i aria-hidden="true" />
-      {children}
-    </button>
+    <Badge asChild variant="outline" className="board-chip">
+      <button type="button" data-place={JSON.stringify(place)}>
+        <i aria-hidden="true" />
+        {children}
+      </button>
+    </Badge>
   );
 }
 export const ticketChip = (id: string) => <Chip place={{ brick: 'ticket', params: { ticket: id } }}><span className="font-mono">{id}</span></Chip>;

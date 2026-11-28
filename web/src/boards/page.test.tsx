@@ -315,7 +315,8 @@ describe('flags', () => {
 describe('chips', () => {
   it('a chip a brick draws, clicked, places its brick on the open board on screen', async () => {
     await one([lanes({ big: true }), ticket()]);
-    const chip = articles()[1].findAll((n) => n.props.className === 'board-chip' && text(n) === 'Comments')[0];
+    // A kit Chip is shadcn's Badge as a button (./ui/badge.tsx): the button wears that component's classes and the kit's own name among them.
+    const chip = articles()[1].findAll((n) => n.type === 'button' && String(n.props.className).split(' ').includes('board-chip') && text(n) === 'Comments')[0];
     await click({ '[data-place]': { dataset: { place: chip.props['data-place'] } } });
     expect(called('boards.change')).toEqual([{ board: 'b-1', changes: [{ change: 'place', brick: 'comments', params: { ticket: 't-7' } }] }]);
     expect(called('boards.open')).toEqual([]);
