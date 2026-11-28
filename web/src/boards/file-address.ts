@@ -2,7 +2,7 @@
  * `/api/boards/file`, asked with the brick's own parameters and nothing else. `image` is an image drawn on the
  * board; `download` is any file loom serves, attached. Nothing is ever loaded from another origin. The gallery's
  * build puts its own in the place of this file (web/vite.gallery.config.ts), so its scenes draw fixture images. */
-export const FILE_KEYS = ['agent', 'note', 'name', 'change', 'repository', 'commit', 'path'] as const;
+export const FILE_KEYS = ['agent', 'note', 'name', 'change', 'path'] as const;
 export type FileSourceParams = Partial<Record<(typeof FILE_KEYS)[number], string>>;
 
 export function fileAddress(source: FileSourceParams, as: 'image' | 'download'): string {

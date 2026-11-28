@@ -9,7 +9,7 @@ const feed = vi.hoisted(() => vi.fn());
 const once = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed, useDataOnce: once }));
 import { brickView, loadBricks, type Params } from './bricks';
-import { githubHref, missingWords, notServedWords, sizeWords, unavailableWords, whyWords } from './bricks-file';
+import { firstLines, githubHref, LINES_DRAWN, linesCutWords, markdownAsTextWords, MARKDOWN_DRAWN_MAX, missingWords, notServedWords, sizeWords, typeWords, unavailableWords, visibleName, whyWords } from './bricks-file';
 import type { Form } from './layout';
 
 await loadBricks();
@@ -22,28 +22,36 @@ const said = (node: Node): string => node.children.map((child) => (typeof child 
 const note = { agent: 'art', note: 'shots/2026-11-28', name: 'board.png' };
 const file = (over: object = {}) => ({ state: 'file', name: 'board.png', drawing: 'image', type: 'image/png', why: null, text: null, bytes: 48_213, download: true, ...over });
 const answer = (value: unknown, status = 'live') => once.mockImplementation(() => (status === 'live' ? { status, data: { file: value } } : { status }));
-async function draw(form: Form, params: Params = note) {
-  await act(async () => { tree?.unmount(); tree = create(h(brickView('file').Body, { params, form, act: vi.fn(), raise: vi.fn() })); });
+async function draw(form: Form, params: Params = note, nodeMock?: () => unknown) {
+  await act(async () => { tree?.unmount(); tree = create(h(brickView('file').Body, { params, form, act: vi.fn(), raise: vi.fn() }), nodeMock ? { createNodeMock: nodeMock } : undefined); });
 }
 const text = () => tree!.root.findAll((n) => typeof n.type === 'string' && n.type === 'p' || n.type === 'pre').map(said).join(' | ');
 
-it('asks the server once, with only the parameters the brick holds, and asks nothing for a brick that names no file', async () => {
+it('asks the server once, with only the parameters the brick holds: the excerpt small, nothing folded or for a brick that names no file', async () => {
   answer(file());
   await draw('side');
   expect(once).toHaveBeenCalled();
   const [query, variables, options] = once.mock.calls[0];
-  expect(query).toContain('file:boardFile(agent:$agent,note:$note,name:$name,change:$change,repository:$repository,commit:$commit,path:$path)');
-  expect([variables, options]).toEqual([note, { pause: false }]);
+  expect(query).toContain('file:boardFile(agent:$agent,note:$note,name:$name,change:$change,path:$path,excerpt:$excerpt)');
+  expect([variables, options]).toEqual([{ ...note, excerpt: true }, { pause: false }]);
   expect(feed).not.toHaveBeenCalled();
+  once.mockReset(); answer(file());
+  await draw('primary');
+  expect(once.mock.calls[0].slice(1)).toEqual([{ ...note, excerpt: false }, { pause: false }]);
+  // Folded: its name from the brick's own parameters, and loom asked nothing.
+  once.mockReset(); answer(null);
+  await draw('compact', { change: 'github:acme/app#7', path: 'docs/pump\u202Egnp.md' });
+  expect(once.mock.calls.every((call) => call[2].pause === true)).toBe(true);
+  expect(text()).toBe('pump[U+202E]gnp.md');
   once.mockReset(); answer(null);
   await draw('side', {});
-  expect(once.mock.calls[0].slice(1)).toEqual([{}, { pause: true }]);
+  expect(once.mock.calls[0].slice(1)).toEqual([{ excerpt: true }, { pause: true }]);
   expect(text()).toBe(missingWords);
 });
 
 it('says the same quiet line for a file that is not there and for one the member may not read, and another when it cannot be read', async () => {
   answer(null);
-  for (const form of ['primary', 'side', 'compact'] as const) { await draw(form); expect(text(), form).toBe(missingWords); }
+  for (const form of ['primary', 'side'] as const) { await draw(form); expect(text(), form).toBe(missingWords); }
   await draw('primary', { change: 'github:acme/app#7', path: 'src/none.ts' });
   expect(text()).toBe(missingWords);
   answer(undefined, 'offline');
@@ -59,20 +67,35 @@ it('draws an image from loom\'s own address: fitted, pressed to full size and ba
   await draw('primary');
   const img = () => tree!.root.findAllByType('img')[0];
   expect(img().props.src).toBe('/api/boards/file?agent=art&note=shots%2F2026-11-28&name=board.png&as=image');
-  expect(img().props.alt).toBe('board.png');
+  expect([img().props.alt, img().props.loading, img().props.decoding]).toEqual(['board.png', 'lazy', 'async']);
   const button = () => tree!.root.findAll((n) => n.props.className === 'board-file-picture')[0];
   expect([button().type, button().props['data-size'], button().props['aria-pressed']]).toEqual(['button', 'fit', false]);
+  // The one img stays as sizes switch, so switching asks for nothing again.
+  const first = img();
   await act(async () => button().props.onClick());
   expect([button().props['data-size'], button().props['aria-pressed'], button().props['aria-label']]).toEqual(['full', true, 'Fit board.png to the brick']);
   await act(async () => button().props.onClick());
-  expect(button().props['data-size']).toBe('fit');
+  expect([button().props['data-size'], img() === first]).toEqual(['fit', true]);
+  // Saved, never followed: a failed answer cannot take the board away.
   const download = tree!.root.findAll((n) => n.type === 'a')[0];
-  expect([download.props.href, said(download)]).toEqual(['/api/boards/file?agent=art&note=shots%2F2026-11-28&name=board.png&as=download', 'Download']);
+  expect([download.props.href, download.props.download, download.props.target, download.props.rel, said(download)])
+    .toEqual(['/api/boards/file?agent=art&note=shots%2F2026-11-28&name=board.png&as=download', '', '_blank', 'noopener noreferrer', 'Download']);
   await draw('side');
   expect([button().type, button().props['data-size']]).toEqual(['div', 'thumb']);
   await draw('compact');
   expect(tree!.root.findAllByType('img')).toEqual([]);
   expect(text()).toBe('board.png');
+  // Where the browser can say, the image is asked for only once it is on screen.
+  const watched: { fire(on: boolean): void }[] = [];
+  vi.stubGlobal('IntersectionObserver', class { constructor(private call: (entries: { isIntersecting: boolean }[]) => void) {} observe() { watched.push({ fire: (on) => this.call([{ isIntersecting: on }]) }); } disconnect() {} });
+  try {
+    await draw('side', note, () => ({}));
+    expect([img().props.src, watched.length]).toEqual([undefined, 1]);
+    await act(async () => watched[0].fire(false));
+    expect(img().props.src).toBeUndefined();
+    await act(async () => watched[0].fire(true));
+    expect(img().props.src).toBe('/api/boards/file?agent=art&note=shots%2F2026-11-28&name=board.png&as=image');
+  } finally { vi.unstubAllGlobals(); }
   // An image that fails to load says so and draws nothing else in its place.
   await draw('primary');
   await act(async () => img().props.onError());
@@ -90,6 +113,20 @@ it('draws markdown with the chat\'s renderer and its restrictions: no raw HTML, 
   const hrefs = tree!.root.findAllByType('a').map((a) => [said(a), a.props.href]);
   expect(hrefs).toEqual([['harm', ''], ['data', ''], ['ok', 'https://example.com/pump'], ['Download', expect.stringContaining('as=download')]]);
   expect(tree!.root.findAll((n) => n.props.dangerouslySetInnerHTML !== undefined)).toEqual([]);
+  // A fenced code block is highlighted by highlight.js, which escapes the source before adding its own token spans:
+  // the only HTML set is its spans, the code's markup left as its words.
+  const fenced = ['# Code', '```html', '<script>alert(1)</script><img src=x onerror="alert(2)"><a href="javascript:alert(3)">x</a>', '```',
+    '```ts', 'const tag = "</span><script>alert(4)</script>";', '```', '```', '<iframe src="https://evil.example"></iframe>', '```'].join('\n');
+  answer(file({ name: 'code.md', drawing: 'markdown', type: 'text/markdown', text: fenced }));
+  await draw('primary', { ...note, name: 'code.md' });
+  for (let turn = 0; turn < 50 && tree!.root.findAll((n) => n.props.dangerouslySetInnerHTML !== undefined).length < 2; turn++) await act(async () => { await new Promise((go) => setTimeout(go, 20)); });
+  for (const element of ['script', 'img', 'iframe']) expect(tree!.root.findAllByType(element), element).toEqual([]);
+  const set = tree!.root.findAll((n) => n.props.dangerouslySetInnerHTML !== undefined).map((n) => n.props.dangerouslySetInnerHTML.__html as string);
+  expect(set.length).toBeGreaterThan(0);
+  for (const html of set) {
+    expect(html.replace(/<span class="(hljs|language)-[a-z_ -]+">|<\/span>/g, ''), html).not.toMatch(/[<>]/);
+    expect(html).not.toMatch(/<(script|img|iframe|a)\b/i);
+  }
   // Small: its first lines, faded; folded: its name.
   await draw('side', { ...note, name: 'readme.md' });
   expect(tree!.root.findAll((n) => n.props.className === 'board-excerpt')).toHaveLength(1);
@@ -113,6 +150,24 @@ it('draws text and code as plain text, a numbered line to a span, markup include
   expect(tree!.root.findAll((n) => n.props.className === 'board-file-line')).toHaveLength(12);
 });
 
+it('draws at most 5,000 lines and 200 KB of markdown, says so past that, and offers the download', async () => {
+  const many = Array.from({ length: LINES_DRAWN + 1200 }, (_, i) => `row ${i}`).join('\n') + '\n';
+  expect(firstLines(many, 3)).toEqual({ lines: ['row 0', 'row 1', 'row 2'], all: LINES_DRAWN + 1200 });
+  answer(file({ name: 'rows.log', drawing: 'text', type: 'text/plain', text: many }));
+  await draw('primary', { change: 'github:acme/app#7', path: 'rows.log' });
+  expect(tree!.root.findAll((n) => n.props.className === 'board-file-line')).toHaveLength(LINES_DRAWN);
+  expect(text()).toContain(linesCutWords(LINES_DRAWN, LINES_DRAWN + 1200));
+  expect(tree!.root.findAllByType('a').map((a) => said(a))).toEqual(['Download']);
+  const long = '# Long\n\n' + 'A line of the long readme, **bold** in places.\n'.repeat(LINES_DRAWN + 200);
+  expect(long.length).toBeGreaterThan(MARKDOWN_DRAWN_MAX);
+  answer(file({ name: 'long.md', drawing: 'markdown', type: 'text/markdown', text: long }));
+  await draw('primary', { ...note, name: 'long.md' });
+  expect([tree!.root.findAllByType('h1').length, tree!.root.findAllByType('strong').length]).toEqual([0, 0]);
+  expect(tree!.root.findAll((n) => n.props.className === 'board-file-line')).toHaveLength(LINES_DRAWN);
+  expect(text()).toContain(markdownAsTextWords);
+  expect(tree!.root.findAllByType('a').map((a) => said(a))).toEqual(['Download']);
+});
+
 it('draws anything else as its name, type, size and why, with a download where loom serves one', async () => {
   for (const why of ['large', 'svg', 'mismatch', 'binary', 'type'] as const) {
     answer(file({ name: 'thing.svg', drawing: 'download', type: 'image/svg+xml', why, bytes: 6 * 1024 * 1024 }));
@@ -123,20 +178,33 @@ it('draws anything else as its name, type, size and why, with a download where l
     expect(tree!.root.findAllByType('a').map((a) => a.props.href), why).toEqual(['/api/boards/file?agent=art&note=shots%2F2026-11-28&name=thing.svg&as=download']);
   }
   answer(file({ name: 'model.bin', drawing: 'download', type: 'application/octet-stream', why: 'large', bytes: null, download: false }));
-  await draw('primary', { repository: 'acme/app', commit: 'c'.repeat(40), path: 'model.bin' });
+  await draw('primary', { change: 'github:acme/app#7', path: 'models/model.bin' });
   expect(text()).toContain(notServedWords);
-  // Not brought: no download, and a link to the file on GitHub in a new tab.
+  // Not brought: no download, and a link to the pull request's files on GitHub in a new tab.
   expect(tree!.root.findAllByType('a').map((a) => [a.props.href, a.props.target, a.props.rel, said(a)]))
-    .toEqual([[`https://github.com/acme/app/blob/${'c'.repeat(40)}/model.bin`, '_blank', 'noopener noreferrer', 'Open on GitHub']]);
-  expect(said(tree!.root.findAllByType('dl')[0])).toContain('acme/app@ccccccc · model.bin');
+    .toEqual([['https://github.com/acme/app/pull/7/files', '_blank', 'noopener noreferrer', 'Open on GitHub']]);
+  expect(said(tree!.root.findAllByType('dl')[0])).toContain('acme/app#7 · models/model.bin');
 });
 
 it('names where a file lives in the heading, and links GitHub only for a GitHub source', () => {
   expect(brickView('file').sub(note)).toBe('art · shots/2026-11-28');
-  expect(brickView('file').sub({ repository: 'acme/app', commit: 'c'.repeat(40), path: 'a b.ts' })).toBe('acme/app@ccccccc');
+  expect(brickView('file').sub({ change: 'github:acme/app#7', path: 'a b.ts' })).toBe('acme/app#7');
   expect(githubHref(note)).toBeNull();
   expect(githubHref({ change: 'github:acme/app#7', path: 'x.bin' })).toBe('https://github.com/acme/app/pull/7/files');
-  expect(githubHref({ repository: 'acme/app', commit: 'c'.repeat(40), path: 'dir/a b#?.bin' })).toBe(`https://github.com/acme/app/blob/${'c'.repeat(40)}/dir/a%20b%23%3F.bin`);
+});
+
+it('draws a name with its reordering and hidden characters as visible marks, and a type bounded', async () => {
+  expect(visibleName('invoice\u202Efdp.exe')).toBe('invoice[U+202E]fdp.exe');
+  expect(visibleName('a\u200Bb\u2066c\uFEFFd\u061Ce')).toBe('a[U+200B]b[U+2066]c[U+FEFF]d[U+061C]e');
+  expect(visibleName('plain name.md')).toBe('plain name.md');
+  expect(typeWords('text/' + 'x'.repeat(300))).toHaveLength(80);
+  expect(typeWords(null)).toBe('Unknown');
+  answer(file({ name: 'photo\u202Egnp.exe', drawing: 'download', type: 'application/' + 'y'.repeat(200), why: 'type' }));
+  await draw('primary', { change: 'github:acme/app#7', path: 'docs/photo\u202Egnp.exe' });
+  const shown = tree!.root.findAll((n) => typeof n.type === 'string').map(said).join(' ');
+  expect(shown).not.toContain('\u202E');
+  expect(shown).toContain('photo[U+202E]gnp.exe');
+  expect(said(tree!.root.findAllByType('dl')[0])).not.toContain('y'.repeat(80));
 });
 
 it('says a size in bytes, KB or MB', () => {

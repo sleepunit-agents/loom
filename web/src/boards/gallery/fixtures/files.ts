@@ -1,5 +1,5 @@
 /** The `file` brick's scenes: an image, a markdown file, code, a download only (an SVG), an image past its bound, a
- * repository file loom does not bring, one that could not be read, and a missing one. The image is the gallery's
+ * pull request's file loom does not bring, one that could not be read, and a missing one. The image is the gallery's
  * own (../fake-file-address.ts), drawn in place of loom's address. Fictional throughout. */
 import type { BrickScenes } from '../scenes';
 import { galleryImageBytes } from '../fake-file-address';
@@ -52,7 +52,7 @@ export const scenes: BrickScenes[] = [
       data: file({ name: 'low-twice.ts', drawing: 'text', type: 'text/plain', text: code, bytes: code.length }) },
     { name: 'download-only', params: note('pump-diagram.svg'), data: file({ name: 'pump-diagram.svg', drawing: 'download', type: 'image/svg+xml', why: 'svg', bytes: 18_402 }) },
     { name: 'too-large', params: note('field-survey.png'), data: file({ name: 'field-survey.png', drawing: 'download', type: 'image/png', why: 'large', bytes: 7_340_032 }) },
-    { name: 'not-brought', params: { repository: 'hollow-lane/irrigation-controller', commit: '3f9c2a1b7d4e5f60718293a4b5c6d7e8f9012345', path: 'models/flow.onnx' }, only: ['primary', 'side'],
+    { name: 'not-brought', params: { change: 'github:hollow-lane/irrigation-controller#41', path: 'models/flow.onnx' }, only: ['primary', 'side'],
       data: file({ name: 'flow.onnx', drawing: 'download', type: 'application/octet-stream', why: 'large', bytes: null, download: false }) },
     { name: 'unavailable', params: { change: 'github:hollow-lane/irrigation-controller#41', path: 'docs/wiring.md' }, only: ['side'],
       data: { BrickFile: { file: { state: 'unavailable', name: 'wiring.md', drawing: null, type: null, why: null, text: null, bytes: null, download: false } } } },
