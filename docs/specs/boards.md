@@ -1531,6 +1531,109 @@ Added 2026-11-27 (t-2428). In the `pull` brick's big form each changed file's na
   changed", and only one. The gallery has the scenes `file-opened` and `file-no-patch`. Not checked: a browser, and
   a real GitHub (its redirect for a renamed repository is taken from its documentation).
 
+### The file brick
+
+Added 2026-11-28 (t-2442, under t-2428). Jonathan: "sometimes you go... look at this image, read this markdown file.
+being able to pop that up as a brick feels powerful af", and on size: "absolutely we have a point where it should be uh
+ok download this." One brick, `file`. It holds a reference and never content, and draws the file by its type. The
+board is told nothing of what is in it; the agent places it by reference and can flag it.
+
+**Sources.** Its parameters name one whole source (`src/pieces/files/source.ts`; the same shapes are the read's
+arguments and the address's query):
+
+- *A note's file*: `agent`, `note`, `name`. A session writes one from its house with `loom note write <path>
+  --lifespan short` and `loom note attach <path> <file>`. Read under the note's own rule, the one `memoryNote` reads by
+  (`maySee(viewer, {type: 'memory', agent})`, `src/shared-notes.ts`, `file`), and nothing wider.
+- *A pull request's file*: `change`, `path`, read at the head commit loom last stored for the change. Read by whoever
+  sees the change (its `changes` row under the viewer's rule). The path need not be one of its changed files.
+- *A repository's file at a commit*: `repository` (`owner/repo`, lower case), `commit` (40 hex), `path`. Read by
+  whoever sees any change of that repository: loom knows a repository only by its pull requests ("The first bricks",
+  `repository`), and has no rule of its own for one. This is a choice for the owner (below).
+
+Both GitHub sources read the file the way the pull brick reads a patch ("The pull brick's file patches"): the same
+credential and request function (`githubFileReader`, `src/pieces/changes/github-file.ts`, given `sharedForgeSecrets` of
+the same `changes.github` options), a fixed host, an address made from the stored repository, a full commit id and a
+checked path (one to twenty segments, none empty or of dots alone, no control character, at most 1,000 characters),
+each segment encoded; GitHub's raw media type; one redirect followed, only to the same file by the repository's id at
+the same commit. The token goes only into the authorization header, and any copy of it in the bytes is replaced by
+`[redacted]`. A 404, and an answer in JSON (a directory, a submodule or a link), are a file that is not there. The
+same limits as the patches: at most 2 GitHub reads at once and 8 waiting, 25 s a read's place, 20 s an answer. Kept in
+memory by repository, commit and path for 5 minutes (a commit does not change), a failed read 30 s, at most 32 MiB in
+all, the oldest dropped first; asks for the same file at once share one request. Files from bridge conversations are
+not a source.
+
+**Who gets an answer.** Only a member. An agent reads its notes' files with its own tools, whose room rules (no guest,
+`note_file` not denied: `noteFileRoom`, `src/shared-root.ts`) this read does not repeat, so it gives an agent, a body
+working for anybody (an outside account included) and a terminal nothing. A file that is not there and a file the
+member may not read get the same answer: `boardFile` answers null, and the address answers the same 404 with the same
+body. Nobody signed in gets 401 and no data.
+
+| Read | Answer | Live |
+|---|---|---|
+| `boardFile(agent, note, name, change, repository, commit, path)` (`src/pieces/files/board-file.ts`) | `{ state, name, drawing, type, why, text, bytes, download }`: `state` `file` or `unavailable` (GitHub or a note store could not be read just now); `drawing` `image`, `markdown`, `text` or `download`; `why` a download's reason, `large`, `svg`, `mismatch`, `binary` or `type`; `text` the words of a markdown or text file drawn; `download` whether loom serves it | no: asked once by one POST (`useDataOnce`), marked `outsideRead`, refused as a live selection |
+| `GET /api/boards/file?<source>&as=image\|download` | `as=image`: an image drawn as one, as its own type, `content-disposition: inline`. `as=download`: any file loom serves, always `application/octet-stream`, `content-disposition: attachment` with its name (RFC 6266, the safe letters as they are and the whole name encoded beside). Every answer: `x-content-type-options: nosniff`, `content-security-policy: default-src 'none'; sandbox`, `cross-origin-resource-policy: same-origin`, `cache-control: private, no-store`, `referrer-policy: no-referrer`. A request another site made (`sec-fetch-site` other than `same-origin` or `none`) is 403; the sign-in cookie is `SameSite=Strict` besides. Missing, refused, a source of the wrong shape, an unknown or repeated query key, and an image asked for that is not drawn as one: one 404 | not a read of the data door |
+
+**What is drawn** (`src/pieces/files/drawing.ts`), decided by the server from the file's name, the type it is said to be
+and its bytes:
+
+- *Image* (PNG, JPEG, GIF, WebP): drawn only when the type it is said to be (the type the note stored, or else the one
+  its name's extension gives) is the type its first bytes are by their magic numbers. A PNG said to be a JPEG, a page
+  of HTML said to be a PNG, and an image with no type at all are not drawn (`mismatch`). Served from loom's own origin
+  and never loaded from anywhere else; the page's `img-src 'self' data:` is unchanged. Fitted to the brick (at most
+  `min(60vh, 34rem)` tall); pressed, it opens to its full size in place, never wider than the brick (nothing on a
+  board scrolls sideways); pressed again, fitted.
+- *SVG* (by type, by name, or by bytes that open as SVG whatever they are said to be): never drawn (`svg`), offered as a
+  download. It can carry script and remote references.
+- *Markdown* (`.md`, `.markdown`, `text/markdown`): drawn by the chat's own renderer, the one a reply uses
+  (`web/src/pair/reply.tsx`, `Reply`), with its restrictions: no raw HTML (shown as its words), no images, links
+  only to `https:` and tickets.
+- *Text and code* (`text/*` and a few `application/` types, a list of text and code extensions, and a name with no
+  extension and no type): plain text in a `pre`, a line to a span, numbered by the sheet (a copy holds no numbers),
+  wrapping as a patch does, the wrapped part hanging under the line's words.
+- *Anything else*, and text that is not UTF-8 or holds a NUL (`binary`): its name, type and size, why it is not drawn,
+  and a download.
+
+**Bounds.**
+
+| | Drawn up to | Past that |
+|---|---|---|
+| An image | 5 MiB (`IMAGE_DRAWN_MAX`) | a download (`large`) |
+| Markdown or text | 500 KiB of UTF-8 (`TEXT_DRAWN_MAX`), the whole of it sent to the page | a download (`large`) |
+| A note's file, as a download | 10 MiB: what the note store takes (`MAX_FILE_BYTES`), so every note's file is a download | — |
+| A repository's file, as a download | 8 MiB: what one read of GitHub takes (`REPOSITORY_FILE_MAX`, as a page of the files list); the read stops at the bound | not brought: its name and "over 8 MB", and "Open on GitHub" (the file at its commit, or the pull request's files) |
+
+**The forms.** Primary: the file's name as the lead, the drawing, and a foot with its type, its size and Download.
+Side: the image as a thumbnail with its name, or the first lines (eight of markdown, twelve of text) faded as an
+`Excerpt`. Compact: its name. Where it lives (the note, the pull request, the repository at its commit) is the
+heading's small line. A file that is not there and one the member may not read: "There is no file here to show.", in
+every form. Could not be read: "This file could not be read just now. Close the board and open it again to try
+again." Not drawn: its type and size, why, and Download as the form's primary control.
+
+**Checked.** `src/shared-board-file.test.ts` (the real root, door, credential path and note store; GitHub faked): a
+household owner and a member who has the agent read a note's file; a member without either, the agent itself, another
+agent and a body get null, the same null as a missing file, note, agent or a name of the wrong shape; nobody signed
+in 401; the address answers missing and refused (by note, by change, by a key it does not take, an `as` it does not
+know) with one status, type and body, 401 for nobody, 403 cross-site; an image's and a download's headers, an `.html`
+and an `.svg` downloaded as `application/octet-stream`, attached, and refused as an image; a PNG named `.jpg` or
+stored as JPEG, HTML named or stored as PNG, SVG named PNG, `.svg`, an SVG stored type and an image with no type are
+not drawn, a JPEG stored as `image/jpg` is; each bound at and one byte past it; markdown and text with their words, a
+NUL and Latin-1 as `binary`; a pull request's file at its stored head, the token in its bytes redacted, GitHub not
+asked for anyone who may not see the change, a missing file and a directory as null; a repository at a commit only for
+a member who sees one of its changes; kept 5 minutes, a failed read 30 s; a declared and a streamed size past 8 MiB;
+the redirect followed only to the same file and commit on the same host; paths, commits and repositories of the wrong
+shape refused before anything is sent; the field is an outside read; the page's content security policy is unchanged.
+`src/core/boards/bricks/file.test.ts`: the pins, each whole source placed, and a source in part, two at once and
+looser shapes refused. `web/src/boards/bricks-file.test.tsx`: one ask with only the brick's parameters, none for an
+empty brick; the same line for missing and refused; the image's address, fit and full size, thumbnail, name; markdown
+with raw HTML, a script, a remote image, an iframe and `javascript:` and `data:` links drawn safe; text as numbered
+lines with markup as its words; each reason and the GitHub link. The gallery has `image`, `image-full`, `markdown`,
+`code`, `download-only`, `too-large`, `not-brought`, `unavailable` and `missing`. Not checked: a real browser loading
+an image through the address, and a real GitHub (the raw media type and the JSON answer for a directory are taken
+from its documentation).
+
+**Open for the owner.** Whether a member who sees one pull request of a repository may read any file of it at any
+commit (as built), or only files at a change's head they can see.
+
 ### Adding a brick
 
 A brick has one home on each side and is listed once on each side. Adding one touches:
@@ -1828,6 +1931,12 @@ On demand only: earlier steps (`BrickSessionEarlier`, paused until "Load earlier
 run or reasoning line reads nothing: their words came with the page. A session that keeps no trace leaves the trace
 read paused. With scoping on (below) the trace's reads stay scoped: a step's kind is a column of `job_trace`, the
 table they already read, so a step of any kind wakes them and nothing else new does.
+
+**The file brick's reads (2026-11-28, t-2442).** No live read. `boardFile` is asked once when the brick's body is drawn
+(`useDataOnce`, one POST) and is refused as a live selection (`outsideRead`), so no commit reads it again: a note store
+is another database file and a repository's file is read from GitHub, and either would have every commit read it. An
+image is one GET of loom's address when it is drawn. A brick that names no file asks nothing. A folded placement draws
+no body and so asks nothing; a board off screen holds no reads, as for every brick.
 
 ## What goes
 

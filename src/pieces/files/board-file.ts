@@ -5,8 +5,9 @@
  * Whoever may read a file is decided before anything of it is read, by the rule of where it lives: a note's by the
  * rule its note is read by (`memoryNote`); a pull request's by the rule its change is seen by; a repository's at a
  * commit by whether the viewer sees any change of that repository (loom knows a repository only by its pull
- * requests). A file that is not there and a file the viewer may not read are answered the same: null to the read,
- * and the same 404 with the same body to the address. */
+ * requests). Only a member is answered: an agent reads its notes' files through its own tools, under their room rules.
+ * A file that is not there and a file the viewer may not read are answered the same: null to the read, and the same
+ * 404 with the same body to the address. */
 import { and, eq, getTableColumns } from 'drizzle-orm';
 import type { Context as HonoContext } from 'hono';
 import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString, type GraphQLFieldConfigMap } from 'graphql/index.js';
