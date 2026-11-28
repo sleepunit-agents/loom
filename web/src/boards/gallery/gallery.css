@@ -24,3 +24,7 @@ html, body { margin: 0; }
 .kit-piece > h1 small { font-size: .8rem; font-weight: 400; color: var(--faint); }
 /* One flat ground under each drawing, so the same control drawn twice is the same pixels wherever it stands on the sheet; and no caret, which blinks. */
 .gallery .kit-box { background: var(--canvas-center); padding: 6px; caret-color: transparent; }
+/* The board's header row over an empty board, the board's edge drawn so the row's ends can be seen. */
+.gallery .gallery-board { flex: none; box-sizing: border-box; border: 1px dashed var(--surface-edge); border-radius: var(--radius); }
+.gallery-heads { flex-direction: column; }
+@media (max-width: 639px) { .boards-page.gallery { padding: 1rem 0; } }
