@@ -46,6 +46,15 @@ vi.mock('react-dom/client', () => ({ createRoot: () => ({ render() {} }) }));
 vi.mock('../access', () => ({ wearMotion() {}, motionQuery: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), reducedMotion: () => f.reduced }));
 vi.mock('../signin/use-session', () => ({ useSession: () => ({ session: null, login() {}, message: '' }) }));
 vi.mock('../contexts/portrait', () => ({ Portrait: () => null }));
+// The kit's Menu is a Select, whose floating list needs a document; this suite fakes the window and has none. Here it
+// is its control alone, closed: what the page does round a brick is what is checked, and the Menu's own suites
+// (the household token's, the work bricks', the trend's) draw the real one into a document.
+vi.mock('./ui/select', async () => {
+  const { createElement, Fragment } = await import('react');
+  const through = ({ children }: { children?: unknown }) => createElement(Fragment, null, children as never);
+  return { Select: through, SelectValue: () => null, SelectContent: () => null, SelectItem: () => null,
+    SelectTrigger: ({ className, 'aria-label': label }: { className?: string; 'aria-label'?: string }) => createElement('button', { type: 'button', role: 'combobox', className, 'aria-label': label }) };
+});
 vi.mock('../pair/ui/button', async () => { const { createElement } = await import('react'); return { Button: (p: object) => createElement('button', p) }; });
 vi.mock('../pair/ui/input-group', async () => {
   const { createElement } = await import('react');
@@ -110,7 +119,7 @@ const feed = (change: Partial<typeof f>) => act(async () => { Object.assign(f, c
 async function draw(boards: unknown[], at: { path?: string; area?: { w: number; h: number }; thread?: string; member?: string } = {}) {
   f.boards = boards; f.area = at.area ?? { w: 1200, h: 800 };
   location.pathname = at.path ?? '/app/boards';
-  await act(async () => { tree = create(h(Page, { member: at.member ?? 'sam', thread: at.thread ?? thread, agent: 'art' }), { createNodeMock: () => ({ get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; }, /* What a Radix part asks of the element it is drawn on (the household brick's Segmented). */ addEventListener() {}, removeEventListener() {} }) }); });
+  await act(async () => { tree = create(h(Page, { member: at.member ?? 'sam', thread: at.thread ?? thread, agent: 'art' }), { createNodeMock: () => ({ get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; }, /* What the kit's parts ask of the element they are drawn on (the household brick's Segmented and Menu). */ addEventListener() {}, removeEventListener() {}, closest: () => null }) }); });
   return tree!.root;
 }
 const articles = () => tree!.root.findAllByType('article');

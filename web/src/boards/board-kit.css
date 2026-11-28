@@ -199,7 +199,7 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-action:where(:not([data-slot]))[data-kind='danger'] { color: var(--tone-bad); border-color: color-mix(in srgb, var(--tone-bad) 45%, transparent); }
 .board-action:where(:not([data-slot]))[data-kind='danger']:hover:enabled { border-color: var(--tone-bad); background: color-mix(in srgb, var(--tone-bad) 9%, transparent); }
 /* The keyboard's ring on a control of the kit's (./ui): the page's own sheet clears every outline (../pair/screen.css), so it is said here once. */
-.board-placement :is([data-slot='button'], [data-slot='input'], [data-slot='textarea'], [data-slot='toggle-group-item']):focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+.board-placement :is([data-slot='button'], [data-slot='input'], [data-slot='textarea'], [data-slot='toggle-group-item'], [data-slot='select-trigger']):focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
 /* The page's focus cue lays a wash of the control's own ink over it (../pair/screen.css); a filled control keeps its fill. */
 .board-placement :is([data-slot='button'][data-variant='default'], [data-slot='toggle-group-item'][data-state='on']):focus-visible { background-image: none; }
 /* Under a finger every control is at least 40 px tall. What sits in a line of words (a chip, a title that opens)
@@ -234,10 +234,11 @@ textarea.board-input:where(:not([data-slot])) { display: block; resize: vertical
 .board-seg:where(:not([data-slot])) button:hover:enabled { color: var(--foreground); }
 .board-seg:where(:not([data-slot])) button[aria-pressed='true'] { background: var(--popover); color: var(--foreground); box-shadow: var(--shadow-raised); }
 .board-seg:where(:not([data-slot])) button:disabled { opacity: .45; }
-.board-menu { display: inline-flex; align-items: center; gap: var(--bk-15); font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2) var(--bk-15) var(--bk-25); border: 1px solid var(--surface-edge); border-radius: var(--radius-control); color: var(--foreground); text-align: left; }
-.board-menu:hover:enabled { background: var(--wash); }
-.board-menu svg { flex: none; width: .8rem; height: .8rem; fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.board-menu[aria-expanded='true'] svg { rotate: 180deg; }
+/* The list in place (Menu's `inPlace`, plain elements): its control wears the look of ./ui/select.tsx's trigger, said again here. */
+.board-menu:where(:not([data-slot])) { display: inline-flex; align-items: center; gap: var(--bk-15); font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2) var(--bk-15) var(--bk-25); border: 1px solid var(--surface-edge); border-radius: var(--radius-control); color: var(--foreground); text-align: left; }
+.board-menu:where(:not([data-slot])):hover:enabled { background: var(--wash); }
+.board-menu:where(:not([data-slot])) svg { flex: none; width: .8rem; height: .8rem; fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.board-menu:where(:not([data-slot]))[aria-expanded='true'] svg { rotate: 180deg; }
 .board-menu-list { flex: 1 0 100%; display: grid; margin-top: var(--bk-1); padding: var(--bk-1); border: 1px solid var(--surface-edge); border-radius: var(--radius-inner); background: var(--popover); max-height: 14rem; overflow: auto; scrollbar-width: thin; }
 .board-menu-list button { font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2); border-radius: var(--radius-small); color: var(--foreground); text-align: left; }
 .board-menu-list button:hover { background: var(--wash); }

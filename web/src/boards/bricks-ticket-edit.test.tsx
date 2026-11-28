@@ -67,8 +67,8 @@ it('edits a ticket through tasks.command as the desktop form does, and tells the
   expect(Object.fromEntries(b.fields().map((f) => [f.props['aria-label'], f.props.value]))).toEqual(
     { Title: 'Mend the gate', Goal: 'A gate that shuts.', Why: 'It swings.', 'Done when': 'It latches.', Description: 'The top hinge is loose.' });
   expect(b.root().findAll((n) => n.props['aria-checked'] === true).map(b.said)).toEqual(['P2']);
-  // The project is one of many: a menu that shows the chosen one and opens the rest in place (brick-kit.tsx, Menu).
-  expect(b.root().findAll((n) => n.props['aria-haspopup'] === 'listbox').map(b.said)).toEqual(['Garden']);
+  // The project is one of many: a menu that shows the chosen one and floats the rest over the page (brick-kit.tsx, Menu: a Select).
+  expect(b.root().findAll((n) => n.props.role === 'combobox').map(b.said)).toEqual(['Garden']);
   await b.type('Title', '  Mend the gate properly  ');
   await b.type('Done when', 'It latches in wind.');
   await b.press('P1');

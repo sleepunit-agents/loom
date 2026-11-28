@@ -290,9 +290,30 @@ export function Segmented<T extends string | number>({ label, value, options, on
     </div>
   );
 }
-/** One of many choices: the chosen one in view, the rest in a list that opens in place under it. The page has no
- * native picker (src/ui/label-wrap.test.ts): every choice here is a button whose words wrap. */
-export function Menu<T extends string | number>({ label, value, options, onChange, disabled }: { label: string; value: T; options: readonly Option<T>[]; onChange(value: T): void; disabled?: boolean }) {
+export type MenuProps<T> = { label: string; value: T; options: readonly Option<T>[]; onChange(value: T): void; disabled?: boolean };
+/** One of many choices: the chosen one in view, the rest in a list that floats over the page beside it, so opening it
+ * moves nothing. It is shadcn's Select (./ui/select.tsx): a combobox and its listbox, the arrow keys and typing a
+ * choice's first letters move through it, Escape closes it. The page has no native picker (src/ui/label-wrap.test.ts):
+ * every choice's words wrap. `inPlace` is the list as it was before: opened under its control, pushing down what
+ * follows (kept until the owner has chosen between the two; docs/specs/boards.md, "The design kit"). */
+export function Menu<T extends string | number>({ inPlace, ...props }: MenuProps<T> & { inPlace?: boolean }) {
+  const [, again] = useState(0);
+  useEffect(() => {
+    if (Floating) return;
+    const tell = () => again((n) => n + 1);
+    waiting.add(tell); void loadMenu();
+    return () => { waiting.delete(tell); };
+  }, []);
+  return inPlace || !Floating ? <MenuInPlace {...props} /> : <Floating {...props} />;
+}
+/* The floating list is Radix's Select and what that stands on (a popper, a focus scope, a layer that closes on a press
+ * outside: about 70 kB), and three bricks draw one. It is fetched when the first Menu is drawn, not with the page
+ * (./menu-floating.tsx); for the instant before it arrives a Menu is its list in place, which works. The suites
+ * fetch it with the bricks (./bricks.tsx, loadBricks). */
+let Floating: (<T extends string | number>(props: MenuProps<T>) => ReactNode) | undefined;
+const waiting = new Set<() => void>();
+export const loadMenu = () => import('./menu-floating').then((module) => { Floating = module.MenuFloating; for (const tell of waiting) tell(); });
+function MenuInPlace<T extends string | number>({ label, value, options, onChange, disabled }: MenuProps<T>) {
   const [open, setOpen] = useState(false), list = useId();
   const chosen = options.find((option) => option.value === value);
   return (

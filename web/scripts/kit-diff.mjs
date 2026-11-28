@@ -112,6 +112,8 @@ try {
             await page.waitForTimeout(320);
           }
           taken[impl] = await box.screenshot();
+          // What floats over the page (a Select's list) holds the page's pointer until it is closed.
+          if (todo?.act === 'click') await page.keyboard.press('Escape');
           if (todo) { await page.mouse.move(0, 0); await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur()); }
         }
         const now = compare(taken.before, taken.now), stock = compare(taken.before, taken.stock);

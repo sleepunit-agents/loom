@@ -12,7 +12,7 @@ import { since } from './trend';
 
 await loadBricks();
 
-const b = bench(feed);
+const b = bench(feed, 'document');
 const now = new Date(2026, 10, 27, 12).getTime();
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now); b.before(); once.mockReset(); });
 afterEach(async () => { await b.after(); vi.useRealTimers(); });

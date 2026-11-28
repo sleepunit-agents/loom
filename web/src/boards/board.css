@@ -51,8 +51,8 @@
   background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--surface-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-card); }
 /* shadcn's own names for the roles a control's colours play, as the bricks' kit (./ui) reads them: inside a placement
-   the primary is ink, an accent is the wash a pointed-at control takes, and destructive is the bad tone. */
-.board-placement { --primary: var(--foreground); --primary-foreground: var(--canvas-center); --accent: var(--wash); --accent-foreground: var(--foreground); --destructive: var(--tone-bad); }
+   (and in a list a placement's control floats over the page) the primary is ink, an accent is the wash a pointed-at control takes, and destructive is the bad tone. */
+.board-placement, .boards-page [data-slot='select-content'] { --primary: var(--foreground); --primary-foreground: var(--canvas-center); --accent: var(--wash); --accent-foreground: var(--foreground); --destructive: var(--tone-bad); }
 .board-placement[data-entering='true'] { opacity: 0; scale: .97; translate: 0 10px; }
 @media (prefers-reduced-motion: no-preference) {
   .boards-page { transition: grid-template-columns .55s var(--ease-settle); }

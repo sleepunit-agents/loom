@@ -55,10 +55,20 @@ export const pieces: Piece[] = [
     { name: 'bare', draw: (K) => <K.Segmented bare label="Annotation type" value="note" options={[{ value: 'note', label: 'Note' }, { value: 'correction', label: 'Correction' }, { value: 'question', label: 'Question' }]} onChange={nothing} /> },
     { name: 'many', forms: ['side'], draw: (K) => <K.Segmented label="Person" value="sam" options={['Alex', 'Sam', 'Robin', 'Jo', 'Charlie', 'Morgan'].map((label) => ({ value: label.toLowerCase(), label }))} onChange={nothing} /> },
   ] },
-  { piece: 'menu', shadcn: 'DropdownMenu', scenes: [
+  { piece: 'menu', shadcn: 'Select (stock drawn: DropdownMenu)', scenes: [
     { name: 'choice', room: 190, draw: (K) => <Held first="garden">{(v, set) => <K.Menu label="Project" value={v} options={projects} onChange={set} />}</Held>,
-      states: { hover: { act: 'hover', css: 'button' }, focus: { act: 'focus', css: 'button' }, open: { act: 'click', css: 'button' } } },
+      states: { hover: { act: 'hover', css: '.board-menu, [data-slot=button]' }, focus: { act: 'focus', css: '.board-menu, [data-slot=button]' }, open: { act: 'click', css: '.board-menu, [data-slot=button]' } } },
     { name: 'disabled', draw: (K) => <K.Menu disabled label="Project" value="garden" options={projects} onChange={nothing} /> },
+  ] },
+  // Menu's three uses, each with what stands under it in its brick, closed and open: `before` opens in place and
+  // pushes that down, `now` floats over it.
+  { piece: 'menu-uses', shadcn: 'Select', scenes: [
+    { name: 'household-token-for', room: 330, draw: (K) => <div className="board-form"><K.Segmented label="For" value="agent" options={[{ value: 'member', label: 'A member' }, { value: 'agent', label: 'An agent' }, { value: 'machine', label: 'A machine' }]} onChange={nothing} /><Held first="fern">{(v, set) => <K.Menu label="Agent" value={v} options={[{ value: 'art', label: 'Art' }, { value: 'fern', label: 'Fern' }, { value: 'moss', label: 'Moss' }, { value: 'reed', label: 'Reed' }]} onChange={set} />}</Held><K.Field label="Expires (optional ISO time)" value="" onChange={nothing} /><K.Note>The board is told this token's label and kind, never its value.</K.Note></div>,
+      states: { open: { act: 'click', css: '.board-menu, [data-slot=button]:has(svg)' } } },
+    { name: 'work-project', room: 330, draw: (K) => <div className="board-form"><K.Segmented label="Priority" value="2" options={['P0', 'P1', 'P2', 'P3'].map((label, i) => ({ value: String(i), label }))} onChange={nothing} /><Held first="">{(v, set) => <K.Menu label="Project" value={v} options={projects} onChange={set} />}</Held><div className="board-actions"><K.Action kind="primary">File ticket</K.Action><K.Action kind="quiet">Cancel</K.Action></div></div>,
+      states: { open: { act: 'click', css: '.board-menu, [data-slot=button]:has(svg)' } } },
+    { name: 'trend-tickets', room: 330, draw: (K) => <><Now.Lead>14 open at the start · 9 open at the end</Now.Lead><Held first="closed">{(v, set) => <K.Menu label="Tickets" value={v} options={[{ value: 'start', label: 'Open at the start · 14' }, { value: 'opened', label: 'Opened · 6' }, { value: 'closed', label: 'Closed · 11' }, { value: 'end', label: 'Open at the end · 9' }]} onChange={set} />}</Held><Now.Section title="Closed" count={11}><Now.Rows><Now.Row title="Mend the gate latch" end={<K.State tone="good">done</K.State>} /><Now.Row title="Order the seed potatoes" end={<K.State tone="good">done</K.State>} /></Now.Rows></Now.Section></>,
+      states: { open: { act: 'click', css: '.board-menu, [data-slot=button]:has(svg)' } } },
   ] },
   { piece: 'fold', shadcn: 'Collapsible', scenes: [
     { name: 'section', draw: (K) => <Held first={false}>{(open, set) => <K.Fold title="Backlog history" open={open} onToggle={() => set(!open)}><Now.Rows><Now.Row title="Opened by Alex" end={<Now.State tone="good">done</Now.State>} /><Now.Row title="Moved to Garden" /></Now.Rows></K.Fold>}</Held>,

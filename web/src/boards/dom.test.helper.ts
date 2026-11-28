@@ -38,7 +38,9 @@ const given = (element: Element): Props => {
 const plainEvent = (element: Element, name: string) => ({
   type: name.slice(2).toLowerCase(), target: element, currentTarget: element, defaultPrevented: false, button: 0, detail: 1, key: '',
   ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, pointerType: 'mouse', nativeEvent: {},
-  preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, persist() {}, isDefaultPrevented() { return this.defaultPrevented; },
+  propagationStopped: false, pageX: 0, pageY: 0, clientX: 0, clientY: 0,
+  preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.propagationStopped = true; }, persist() {},
+  isDefaultPrevented() { return this.defaultPrevented; }, isPropagationStopped() { return this.propagationStopped; },
 });
 const wrapped = new WeakMap<Element, DomNode>();
 const one = (found: DomNode[], what: string) => { if (found.length !== 1) throw new Error(`Expected one ${what}, found ${found.length}`); return found[0]!; };
@@ -81,7 +83,8 @@ function wrap(element: Element, within?: () => Element[]): DomNode {
 const json = (child: ChildNode): unknown => {
   if (child.nodeType === 3) return child.textContent;
   if (child.nodeType !== 1) return null;
-  const element = child as Element, { children: _, ...props } = given(element);
+  // What was written on the element in words, numbers and yes-or-no: a handler or an element it was handed is no part of what is drawn.
+  const element = child as Element, props = Object.fromEntries(Object.entries(given(element)).filter(([key, value]) => key !== 'children' && ['string', 'number', 'boolean'].includes(typeof value)));
   const under = [...element.childNodes].map(json).filter((c) => c !== null);
   return { type: element.tagName.toLowerCase(), props, children: under.length ? under : null };
 };

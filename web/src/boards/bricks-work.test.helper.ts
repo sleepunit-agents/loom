@@ -23,7 +23,8 @@ export function bench(feed: Mock, where: 'nowhere' | 'document' = 'nowhere') {
   const element = (brick: string, params: Params, form: Form) => h(brickView(brick).Body, { params, form, act: reported, raise: raised });
   const fields = () => tree!.root.findAll((node) => (node.type === 'input' || node.type === 'textarea'));
   const field = (label: string) => fields().find((node) => node.props['aria-label'] === label);
-  const buttons = () => tree!.root.findAllByType('button');
+  // What a member can press: a button, and a choice in a list that floats open (the kit's Menu is a Select, whose choices are options).
+  const buttons = () => tree!.root.findAll((node) => node.type === 'button' || node.props.role === 'option');
   const button = (label: string) => buttons().find((b) => said(b) === label || b.props['aria-label'] === label);
   return {
     sent, reported, raised, reply, said, fields, field, buttons, button,
