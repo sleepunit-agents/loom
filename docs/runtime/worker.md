@@ -295,9 +295,17 @@ The reason also decides the next attempt (`Jobs.finish`):
   one sign-in at the same moment can have one refused, and the next attempt
   reads the sign-in the other just wrote ("Two bodies on one account share one
   sign-in directory" in [`../accepted-tradeoffs.md`](../accepted-tradeoffs.md)).
-- `usage-limit` or `rate-limited` with a reset time: the next attempt is not
-  claimable before that time, and no later than 24 hours from the failure
-  (`QUEUE_DEADLINE_MS`). It is still one of the chain's three.
+- `usage-limit` or `rate-limited`: the next attempt waits the normal backoff,
+  like any other failure, and the failed attempt holds its account to have no
+  room (`jobs.limited_until`, `src/runtime/limit-hold.ts`), so placement moves
+  the next attempt to another account with room. The hold lasts until the reset
+  time the harness gave with the error; for a used-up limit with none, until
+  the reset of the account's fullest window as its readings estimate it then;
+  with no reading either, an hour; a bare 429 with no reset time, a quarter of
+  an hour; never more than a week. It is on the job's row, so a restart of loom
+  or the worker keeps it. When every account is out of room the job waits
+  queued, as any job no machine can take (the 24-hour queue deadline, counted
+  from the retry's time). It is still one of the chain's three.
 - Anything else, and a failure with no reason: as before.
 
 The parent thread of a handed-off job is told the reason in plain words after
@@ -1427,20 +1435,71 @@ signed-in model account with room, and have a free worker slot if its capacity
 is known. Workers report their configured slot count with polls and health.
 A worker from before slot reporting has unknown capacity.
 
-Among eligible machines, the first matching **all** preferred facts wins.
-Otherwise the first eligible machine wins immediately. Both owner labels and
-worker facts count. A bare key such as `gpu` matches `gpu:5090` too. Keys
-are case-sensitive and values are compared without regard to case.
+Among eligible machines, those matching **all** preferred facts come first.
+Both owner labels and worker facts count. A bare key such as `gpu` matches
+`gpu:5090` too. Keys are case-sensitive and values are compared without regard
+to case.
+
+Among what is left, loom takes the **most available** placement: every allowed
+model the job may run on, on every eligible machine, with every account signed
+in there (`decidePlacement`, `src/runtime/placement.ts`). Each gets a score from
+its usage windows (`availability`, `src/runtime/quota.ts`), built on the same
+forward projection that decides whether a window has room. Per window, the
+score is the room left (one minus the estimated usage) over the fraction of the
+window left before its reset. 1 means on pace to use exactly all of it at the
+reset. Above 1 means room that would go unused. Below 1 means spending ahead of
+pace. A placement's score is its worst window's. The goal is every account
+reaching 100% just as it resets. The readings lag, so each start asks where
+things stand now and takes the most available.
+
+- A used-up window (estimated usage at or over 1) scores 0, never less.
+- The fraction left is floored at 1%, so a window about to reset scores at
+  most 100.
+- A window at or past its reset, or with a stale, missing or future reading,
+  has no score and no room, as before.
+- A window a provider scopes to one model or series (`scope`) counts only for
+  that model. The account's own windows count for all.
+
+The order:
+
+1. A later model in the agent's list wins only when its score is more than
+   1.25 times the earlier one's (`MODEL_ORDER_BAND`). Otherwise the agent's
+   order holds.
+2. Then the higher score.
+3. Then the machine's place in the agent's order.
+4. Then the account id in byte order.
+
+House programs have no account and go by machine order alone.
+
+The hard rules come before any score, and no score overrules one:
+
+- The machine is live, not revoked and not report-only.
+- It advertises what the job needs of its worker: results delivery for a
+  review, a frozen-review copy, the cold-review executor, house programs.
+- It hosts the agent.
+- It has every required fact, including `gpu` from the agent's settings.
+- It has a free slot.
+- The model is allowed (a lane's `wants`), with a harness that can hold the
+  job's room.
+- The account belongs to a current member and is signed in on that machine,
+  with the sign-in not expired.
+- The account has room in every window that binds the model, including the
+  5% reserve and the failed-reader latch.
+- The account is not held by a recent limit (see "Why a job failed" above).
 
 A missing required fact leaves the job **queued**. Owners can see it in the
 queue. Waiting for placement sends no per-job inbox notice. An always-on
 machine going silent has its own owner notice. At 24 hours from eligibility
 the queue sweep marks an unclaimed job failed with loom exit 31 and no retry.
 Job history keeps the outcome. For a claimed job, read the ordered list of
-configured machines and the reason each was taken or passed:
+configured machines and the reason each was taken or passed. On each machine,
+`options` lists the placements it looked at (at most 12, the rest counted in
+the reason): the model, the account's label, the score with the window that
+set it, or why it was ruled out. `options` is null for a viewer who may not
+read usage. The session brick shows the taken machine's row under "Why here".
 
 ```graphql
-{ jobHistory(agent: "art", id: "JOB_ID") { id box prefers placementDecision { box outcome reason } } }
+{ jobHistory(agent: "art", id: "JOB_ID") { id box prefers placementDecision { box outcome reason options { model account score window out } } } }
 ```
 
 The decision describes eligibility at the successful claim. Older jobs,

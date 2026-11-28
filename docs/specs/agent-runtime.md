@@ -128,6 +128,14 @@ Its inputs:
 
 It replaces the clock's `WAKE_MODEL` and the bridges piece's resolver.
 
+**Among models and accounts with quota** (t-2444, Jonathan 2026-11-28: "hitting exactly 100% of everything right at
+the re-up time … at each job start, where are we right now with the models that are appropriate for this task, then
+boom go with the most available"). Each workable model, account and machine gets an availability score: per window,
+room left over the fraction of the window left, the worst window deciding. A window scoped to one model counts only for
+it. The most available wins. The agent's order still holds unless a later model's score is more than 1.25 times the
+earlier one's. A usage limit holds its account until the reset, and the retry moves on at the normal backoff
+(docs/runtime/worker.md, "Choosing among machines").
+
 **When an account runs out** (loom-box t-1907, Jonathan 2026-11-06: "I don't want slack bodies to stop responding as
 Art if we hit 100%"). "Quota left" also means no **hold**. A hold is written when a provider refuses a body's turn for
 a usage limit, read from the harness's structured error and never its words, and lasts until that limit's reset. A
@@ -437,6 +445,15 @@ Each step leaves a working household, and each has its own "done".
 4. **Model choice:** given two models of which one has no quota left, the resolver picks the other. Given two models
    with quota, and a scorecard giving one a `graded` value at least 1.0 lower for a venue kind, the resolver picks the
    higher one for that kind. Venue kinds are conversations.md's: `live`, `scheduled`, `agent`.
+   - Two accounts reset together and one has spent ahead of pace: the other is placed.
+   - One account resets soon with room unused: it is placed over one with more room and longer to go.
+   - A window scoped to one model or series closes or lowers only that model on the account.
+   - A stale reading gives no room.
+   - Equal scores go by the agent's model order, then machine order, then account id.
+   - A later model wins only when its score is more than 1.25 times the earlier one's.
+   - No score overrules a hard rule or a preference.
+   - A usage-limit failure is retried at the normal backoff, held off its account until the reset.
+   (src/runtime/placement-availability.test.ts, quota.test.ts, jobs.test.ts.)
 5. **Grants:**
    - with the runtime offering grants, a piece call for an agent without the grant is refused by core before the
      piece runs;
