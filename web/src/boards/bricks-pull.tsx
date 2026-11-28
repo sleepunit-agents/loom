@@ -15,7 +15,7 @@ import { checksWord, checkWord, mergeableWord, reviewWord, roleWord, stateWord, 
 import { Action, Chip, Fact, Facts, Fold, Lead, Loading, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, ticketChip, useOwnFlag, words, type Act, type Params, type Raise, type Tone } from './brick-kit';
 import type { Form } from './layout';
 
-type Row = Pick<Change, 'id' | 'repository' | 'number' | 'url' | 'title' | 'state' | 'draft' | 'authorLogin' | 'project' | 'agent' | 'branch' | 'headCommit' | 'baseBranch' | 'checks' | 'review' | 'mergeable' | 'waitingOn'>;
+type Row = Pick<Change, 'id' | 'repository' | 'number' | 'url' | 'title' | 'state' | 'draft' | 'authorLogin' | 'project' | 'agent' | 'branch' | 'headCommit' | 'baseBranch' | 'checks' | 'review' | 'mergeable' | 'waitingOn' | 'openedAt' | 'updatedAt' | 'closedAt'>;
 type Read = {
   changes: Row[];
   changeChecks: ChangeSnapshot['checks'][number][];
