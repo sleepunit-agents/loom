@@ -1,5 +1,7 @@
 /* The utilities only the gallery writes (development only): shadcn's own classes in ./kit-stock.tsx. The page's sheet
    (../../pair/screen.css) leaves this folder out, so nothing drawn here adds a rule to what the page ships. */
+/* The order of the cascade's layers, said before any is opened (src/ui/scroll-width.test.ts). */
+@layer properties, theme, base, components, utilities;
 @reference "../../pair/screen.css";
 @source "./";
 @layer utilities { @tailwind utilities; }
