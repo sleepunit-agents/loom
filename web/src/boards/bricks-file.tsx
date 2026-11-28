@@ -15,7 +15,7 @@
 import { useState } from 'react';
 import { useDataOnce } from '../data/graphql';
 import { Reply } from '../pair/reply';
-import { Excerpt, Fact, Facts, Lead, Loading, Note, words, type BodyProps } from './brick-kit';
+import { ActionLink, Excerpt, Fact, Facts, Lead, Loading, Note, words, type BodyProps } from './brick-kit';
 import { FILE_KEYS, fileAddress, type FileSourceParams } from './file-address';
 
 type BoardFile = {
@@ -70,10 +70,9 @@ export function whereWords(s: FileSourceParams): string {
   return `${s.repository}@${(s.commit ?? '').slice(0, 7)} · ${s.path}`;
 }
 
+/** The kit's link worn as a control. The address answers the file attached, so following it downloads and stays here. */
 function Download({ source, file, main }: { source: FileSourceParams; file: BoardFile; /** The one thing to do with it. */ main?: boolean }) {
-  return file.download
-    ? <a className="board-action board-file-download" data-kind={main ? 'primary' : 'quiet'} href={fileAddress(source, 'download')} download={file.name}>Download</a>
-    : null;
+  return file.download ? <ActionLink kind={main ? 'primary' : 'quiet'} href={fileAddress(source, 'download')}>Download</ActionLink> : null;
 }
 
 /** The image, fitted; pressed, at its full size in place (never wider than the brick); pressed again, fitted. */
@@ -141,7 +140,7 @@ export function FileBrick({ params, form }: BodyProps) {
       </Facts>
       <Note>{file.download ? whyWords[file.why ?? 'type'] : notServedWords}</Note>
       <Download source={source} file={file} main />
-      {!file.download && github && <a className="board-action board-file-download" data-kind="quiet" href={github} target="_blank" rel="noopener noreferrer">Open on GitHub</a>}
+      {!file.download && github && <Note><a href={github} target="_blank" rel="noopener noreferrer">Open on GitHub</a></Note>}
     </>
   );
 }

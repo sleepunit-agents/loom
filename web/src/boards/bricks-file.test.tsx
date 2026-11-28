@@ -67,7 +67,7 @@ it('draws an image from loom\'s own address: fitted, pressed to full size and ba
   await act(async () => button().props.onClick());
   expect(button().props['data-size']).toBe('fit');
   const download = tree!.root.findAll((n) => n.type === 'a')[0];
-  expect([download.props.href, download.props.download, said(download)]).toEqual(['/api/boards/file?agent=art&note=shots%2F2026-11-28&name=board.png&as=download', 'board.png', 'Download']);
+  expect([download.props.href, said(download)]).toEqual(['/api/boards/file?agent=art&note=shots%2F2026-11-28&name=board.png&as=download', 'Download']);
   await draw('side');
   expect([button().type, button().props['data-size']]).toEqual(['div', 'thumb']);
   await draw('compact');

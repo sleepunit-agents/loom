@@ -366,7 +366,7 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-patch-hunk:first-child { margin-top: 0; }
 /* file: a file the agent placed (./bricks-file.tsx). An image fitted to the brick, pressed open to its full size in place
    (never wider than the brick: nothing on a board scrolls sideways); text and code numbered by the sheet, wrapping as a
-   patch does; markdown in the chat's own prose; a download as a quiet control. */
+   patch does; markdown in the chat's own prose. */
 .board-file-picture { display: block; width: 100%; padding: 0; border: 0; background: transparent; border-radius: var(--radius-inner); cursor: zoom-in; }
 .board-file-picture[data-size='full'] { cursor: zoom-out; }
 .board-file-picture[data-size='thumb'] { cursor: default; }
@@ -389,9 +389,6 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-file-markdown h1 { font-size: var(--bk-md); letter-spacing: -.005em; }
 .board-file-markdown h2 { font-size: var(--bk-md); color: var(--muted-foreground); }
 .board-file-markdown :is(h3, h4) { font-size: var(--bk-sm); text-transform: none; }
-a.board-file-download { display: inline-block; width: fit-content; text-decoration: none; }
-a.board-file-download:hover { border-color: color-mix(in srgb, var(--foreground) 30%, transparent); background: var(--wash); }
-a.board-file-download:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
 .board-row-ref { color: var(--faint); margin-left: var(--bk-15); white-space: nowrap; }
 .board-placement[data-form='side'] form[aria-label='File a ticket'] { gap: var(--bk-2); }
 .board-placement[data-form='side'] form[aria-label='File a ticket'] textarea { min-height: 2.2em; }
