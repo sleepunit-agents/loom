@@ -7,6 +7,8 @@ import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { LIVE_RELAXED_MS } from '../../../src/core/data/live-pace';
 import type { Form } from './layout';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { Textarea } from './ui/textarea';
 
 export type Params = Record<string, string | number | undefined>;
 export type Place = { brick: string; params: Params };
@@ -249,13 +251,13 @@ export const Fetching = () => <p role="status" className="board-note">Getting th
 /** A few fields of a long form that belong together, under one small heading. */
 export const Group = ({ title, children }: { title: string; children: ReactNode }) => <fieldset className="board-group"><legend>{title}</legend>{children}</fieldset>;
 
-/** A field of words under its label. */
+/** A field of words under its label: shadcn's Input, or its Textarea where the words are `long` (./ui). */
 export function Field({ label, value, onChange, long, disabled, placeholder, type, autoFocus }: { label: string; value: string; onChange(value: string): void; long?: boolean; disabled?: boolean; placeholder?: string; type?: string; autoFocus?: boolean }) {
-  const Control = long ? 'textarea' : 'input';
+  const shared = { className: 'board-input', 'aria-label': label, value, disabled, placeholder, autoFocus };
   return (
     <label className="board-field">
       <span>{label}</span>
-      <Control className="board-input" aria-label={label} value={value} disabled={disabled} placeholder={placeholder} autoFocus={autoFocus} {...(long ? { rows: 2 } : { type })} onChange={(e) => onChange(e.target.value)} />
+      {long ? <Textarea {...shared} rows={2} onChange={(e) => onChange(e.target.value)} /> : <Input {...shared} type={type} onChange={(e) => onChange(e.target.value)} />}
     </label>
   );
 }
