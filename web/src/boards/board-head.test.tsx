@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';
 // @ts-expect-error Renderer has no bundled declarations.
 import { act, create } from 'react-test-renderer';
-import { attentionWords, BoardHead, chipsShown, leastOf, subjectCuts, SUBJECT_LEAST, type Attention, type ChipSize, type Room } from './board-head';
+import { attentionWords, BoardHead, chipsShown, cutSubject, leastOf, subjectCuts, SUBJECT_LEAST, type Attention, type ChipSize, type Room } from './board-head';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -53,6 +53,18 @@ it('shortens the longest subjects first, never under the least, and only as much
   expect(cuts).toEqual([SUBJECT_LEAST, SUBJECT_LEAST, undefined]);
   // With a +N its room is taken first.
   expect(subjectCuts(room(624, chips), 3, true)).toEqual([180, undefined, undefined]);
+});
+
+it('cuts a measured subject where a character ends, the ellipsis after it and no space before it', () => {
+  // Seven a character, the ellipsis 7.
+  const sized = (subject: string) => ({ whole: 0, subject: 7 * subject.length, prefixes: Array.from({ length: subject.length + 1 }, (_, n) => 7 * n) });
+  expect(cutSubject('Session cv-81', sized('Session cv-81'), 7, 56)).toBe('Session…');
+  // "Session c…" needs 70: short of it, the space at the cut is dropped.
+  expect(cutSubject('Session cv-81', sized('Session cv-81'), 7, 69)).toBe('Session…');
+  expect(cutSubject('Session cv-81', sized('Session cv-81'), 7, 70)).toBe('Session c…');
+  expect(cutSubject('Pull request #2361', sized('Pull request #2361'), 7, 48)).toBe('Pull…');
+  // Unmeasured (no layout to read), the CSS cuts it.
+  expect(cutSubject('Session cv-81', { whole: 0, subject: 91 }, 7, 70)).toBeUndefined();
 });
 
 it('says a chip as the brick\'s name, its reference and its flag word', () => {

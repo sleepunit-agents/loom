@@ -6,8 +6,10 @@
  *   reference and its flag word. Built only from what the placements carry (the agent's stored flag, which takes no
  *   words, or the brick's own flag), never from words an agent wrote. Pressing one brings that placement into view
  *   and gives it the keyboard, and does nothing else: it clears no flag, sends no action, tells loom nothing.
- *   More than the row has room for become `+N`, which opens a small list of the rest, made of the same chips. Where
- *   not even one chip fits beside it (a phone), the chips fold to one count, "N flagged", which opens all of them.
+ *   As many as the row really holds are shown, measured; where they must shorten, what a chip is about gives way
+ *   with an ellipsis and its flag word never does. The rest become `+N`, which opens a small list of them, made of
+ *   the same chips. On a phone, or where not even one chip fits beside the `+N`, the chips fold to one count,
+ *   "N flagged", which opens all of them.
  * - Page-level notices, said here once instead of inside whichever brick drew them: a token whose fate is unknown or
  *   whose value was lost (./token-notices.ts), that loom was updated while the page was open, and how many bricks
  *   did not load. One is said in the row, in a few words with its one action. Two or more fold to one "N notices",
@@ -29,10 +31,12 @@ const GAP = 8;
 /** Where the chips always fold to one count: the CSS's phone width (`board-kit.css`, 639 px). */
 const PHONE = '(max-width: 639px)';
 
-/** One chip as the row measured it, drawn whole: its width, and its subject's. */
-export type ChipSize = { whole: number; subject: number };
-/** What the header row measured: the strip's room, each chip, the `+N` at its widest, the gap, and whether this is a phone. */
-export type Room = { width: number; chips: readonly ChipSize[]; more: number; gap: number; phone: boolean };
+/** One chip as the row measured it, drawn whole: its width, its subject's, and (where the browser can say) the width
+ * of each first so many characters of its subject, so a subject is cut where a character ends. */
+export type ChipSize = { whole: number; subject: number; prefixes?: readonly number[] };
+/** What the header row measured: the strip's room, each chip, the `+N` at its widest, the gap, the ellipsis, and
+ * whether this is a phone. */
+export type Room = { width: number; chips: readonly ChipSize[]; more: number; gap: number; ellipsis?: number; phone: boolean };
 
 /** The least a chip can be: whole, less what its subject gives up down to `SUBJECT_LEAST`. */
 export const leastOf = (c: ChipSize) => c.whole - Math.max(0, c.subject - SUBJECT_LEAST);
@@ -69,6 +73,19 @@ export function subjectCuts(room: Room, shown: number, more: boolean): (number |
   return subjects.map((s) => { const w = Math.max(floor(s), cap); return w >= s ? undefined : w; });
 }
 
+/** A subject cut to `cap`: as many of its first characters as fit with the ellipsis, spaces at the cut dropped
+ * ("Session…", never "Session …"), so the chip ends where its words do. Without measured prefixes, nothing: the
+ * subject is then cut by its CSS (an ellipsis at `cap`). */
+export function cutSubject(subject: string, size: ChipSize, ellipsis: number, cap: number): string | undefined {
+  const at = size.prefixes;
+  if (!at || at.length !== subject.length + 1) return undefined;
+  for (let n = subject.length - 1; n >= 1; n--) {
+    const kept = subject.slice(0, n).trimEnd();
+    if (kept && at[kept.length] + ellipsis <= cap) return kept + '…';
+  }
+  return subject.charAt(0) + '…';
+}
+
 /** A chip's subject: the brick's name and its reference. */
 const subjectOf = (a: Attention) => `${a.title}${a.sub ? ' ' + a.sub : ''}`;
 /** A chip's flag part, said after its subject: never shortened. */
@@ -77,13 +94,19 @@ const flagOf = (a: Attention) => ` · ${a.flag.charAt(0).toLowerCase()}${a.flag.
 export const attentionWords = (a: Attention) => subjectOf(a) + flagOf(a);
 
 /** A chip's insides: the mark, the subject (which is what shortens, with an ellipsis), and the flag word, whole. */
-const ChipWords = ({ a, cut, subject }: { a: Attention; cut?: number; subject?: (el: HTMLSpanElement | null) => void }) => <>
+/** A chip's cut, if it has one: the subject's words cut where a character ends, or (unmeasured) its CSS width. */
+type Cut = { words: string } | { width: number };
+const ChipWords = ({ a, cut, subject }: { a: Attention; cut?: Cut; subject?: (el: HTMLSpanElement | null) => void }) => <>
   <i aria-hidden="true" />
-  <span className="boards-chip-words"><span ref={subject} className="boards-chip-subject" data-cut={cut === undefined ? undefined : 'true'} style={cut === undefined ? undefined : { maxWidth: cut }}>{subjectOf(a)}</span><span className="boards-chip-flag">{flagOf(a)}</span></span>
+  <span className="boards-chip-words">
+    <span ref={subject} className="boards-chip-subject" data-cut={cut ? 'true' : undefined} style={cut && 'width' in cut ? { maxWidth: cut.width } : undefined}>{cut && 'words' in cut ? cut.words : subjectOf(a)}</span>
+    <span className="boards-chip-flag">{flagOf(a)}</span>
+  </span>
 </>;
 
-function Chip({ a, cut, onJump }: { a: Attention; cut?: number; onJump(id: string): void }) {
-  return <button type="button" className="board-chip boards-head-chip" data-flagged="true" title={attentionWords(a)} onClick={() => onJump(a.id)}><ChipWords a={a} cut={cut} /></button>;
+/** A chip in the row or its list. Its whole words are its name and title, cut or not. */
+function Chip({ a, cut, onJump }: { a: Attention; cut?: Cut; onJump(id: string): void }) {
+  return <button type="button" className="board-chip boards-head-chip" data-flagged="true" title={attentionWords(a)} aria-label={cut ? attentionWords(a) : undefined} onClick={() => onJump(a.id)}><ChipWords a={a} cut={cut} /></button>;
 }
 
 /** Reads a measured width: the layout's own, to the fraction of a pixel. */
@@ -91,8 +114,15 @@ const wide = (el: Element | null | undefined) => (el ? el.getBoundingClientRect?
 function gapOf(el: Element) {
   try { const gap = parseFloat(getComputedStyle(el).columnGap); return Number.isFinite(gap) ? gap : GAP; } catch { return GAP; }
 }
-const same = (a: Room, b: Room) => a.width === b.width && a.more === b.more && a.gap === b.gap && a.phone === b.phone
-  && a.chips.length === b.chips.length && a.chips.every((c, i) => c.whole === b.chips[i].whole && c.subject === b.chips[i].subject);
+/** The width of each first so many characters of an element's one text, as laid out; none where it cannot be read. */
+function prefixesOf(el: Element | null | undefined): number[] | undefined {
+  const text = el?.firstChild;
+  if (!text || text.nodeType !== 3 || typeof document === 'undefined' || typeof document.createRange !== 'function') return undefined;
+  const range = document.createRange(), out = [0], length = (text as Text).length;
+  for (let n = 1; n <= length; n++) { range.setStart(text, 0); range.setEnd(text, n); out.push(range.getBoundingClientRect().width); }
+  return out;
+}
+const same = (a: Room, b: Room) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Every token notice in full, each with its Dismiss: part of what the header's notices open. */
 export function TokenNoticeList({ notices }: { notices: readonly TokenNotice[] }) {
@@ -132,7 +162,7 @@ export function BoardHead({ heading, attention, onJump, notices, stale, reload, 
   tokenNotices?: readonly TokenNotice[];
 }) {
   const kept = useTokenNotices(), tokens = given ?? kept;
-  const strip = useRef<HTMLDivElement>(null), ruler = useRef<HTMLDivElement>(null), rulerMore = useRef<HTMLSpanElement>(null);
+  const strip = useRef<HTMLDivElement>(null), ruler = useRef<HTMLDivElement>(null), rulerMore = useRef<HTMLSpanElement>(null), rulerEllipsis = useRef<HTMLSpanElement>(null);
   const ruled = useRef(new Map<string, { chip?: Element | null; subject?: Element | null }>());
   const rule = (id: string, part: 'chip' | 'subject') => (el: Element | null) => { ruled.current.set(id, { ...ruled.current.get(id), [part]: el }); };
   const [room, setRoom] = useState<Room>({ width: 0, chips: [], more: 0, gap: GAP, phone: false });
@@ -151,9 +181,9 @@ export function BoardHead({ heading, attention, onJump, notices, stale, reload, 
       for (const a of latest.current) {
         const at = ruled.current.get(a.id);
         if (!at?.chip) break;
-        chips.push({ whole: wide(at.chip), subject: wide(at.subject) });
+        chips.push({ whole: wide(at.chip), subject: wide(at.subject), prefixes: prefixesOf(at.subject) });
       }
-      const next: Room = { width: Math.floor(wide(el)), chips, more: wide(rulerMore.current), gap: gapOf(el), phone: !!phone?.matches };
+      const next: Room = { width: Math.floor(wide(el)), chips, more: wide(rulerMore.current), gap: gapOf(el), ellipsis: wide(rulerEllipsis.current), phone: !!phone?.matches };
       setRoom((now) => (same(now, next) ? now : next));
     };
     measure();
@@ -167,7 +197,11 @@ export function BoardHead({ heading, attention, onJump, notices, stale, reload, 
   const toggle = (which: Exclude<Open, null>) => setOpen((now) => (now === which ? null : which));
   const fit = chipsShown(room, attention.length);
   const shown = attention.slice(0, fit.shown), rest = attention.slice(fit.shown);
-  const cuts = subjectCuts(room, fit.shown, rest.length > 0);
+  const cuts = subjectCuts(room, fit.shown, rest.length > 0).map((width, i): Cut | undefined => {
+    if (width === undefined) return undefined;
+    const words = cutSubject(subjectOf(shown[i]), room.chips[i], room.ellipsis ?? 0, width);
+    return words === undefined ? { width } : { words };
+  });
   const tokenNotices = notices ? tokens : [], updated = notices && stale, failed = notices ? lost : 0;
   const count = tokenNotices.length + (updated ? 1 : 0) + (failed > 0 ? 1 : 0), folded = count > 1;
   // A list whose things have all gone closes.
@@ -190,6 +224,7 @@ export function BoardHead({ heading, attention, onJump, notices, stale, reload, 
             <div ref={ruler}>
               {attention.map((a) => <span key={a.id} ref={rule(a.id, 'chip')} data-ruler="chip" className="board-chip boards-head-chip" data-flagged="true"><ChipWords a={a} subject={rule(a.id, 'subject')} /></span>)}
               <span ref={rulerMore} data-ruler="more" className="board-chip boards-head-more">+{attention.length}</span>
+              <span className="board-chip boards-head-chip"><span className="boards-chip-words"><span ref={rulerEllipsis} data-ruler="ellipsis" className="boards-chip-subject">…</span></span></span>
             </div>
           </div>
         )}
