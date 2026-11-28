@@ -1845,6 +1845,17 @@ Program code can access its granted inputs and the container network. Output sca
 against accidental credential disclosure. A house author trusted to receive a secret remains
 responsible for how the executable uses it.
 
+### A member who sees a pull request reads any file of its head
+
+The `file` brick reads a pull request's file at the head commit loom last stored for it, for any member who sees the
+change (docs/specs/boards.md, "The file brick"). The path need not be one of the pull request's changed files, so such
+a member can read any file of that head commit: the whole repository as it stood there. That is wider than the pull
+brick's patches, which give only the changed files' patches. Loom has no rule for a repository as such and keeps none:
+it knows a repository only through its pull requests, so nothing reads a repository except through a pull request the
+member may see, and never at another commit (there is no repository and commit source). The `changes` rule includes a
+member who has the agent that opened the pull request, so that member reads the head too. Jonathan's ruling,
+2026-11-28, on the review of t-2442: narrow to the visible pull request's head, and state this.
+
 ## Machine diagnostic output
 
 Machine owners choose which diagnostics their local worker offers. The machine's owner may grant an agent inspection separately from hosting. Jobs on anybody else's word cannot use either route. The worker's operating-system user and supplementary groups determine which local data is accessible. In particular, Docker socket membership conveys broad authority to the worker process. The diagnostic uses only the fixed container list operation. Configure only reads available to the existing unprivileged account.
