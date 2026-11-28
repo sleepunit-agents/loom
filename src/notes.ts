@@ -208,10 +208,10 @@ export class Notes {
   }
 
   /** Return only bytes verified against this name's stored attachment manifest. */
-  fileContents(path: string, name: string): {sha256:string;bytes:Buffer;type:string|null}|null {
+  fileContents(path: string, name: string): {sha256:string;bytes:Buffer}|null {
     this.check(path);
     if(!FILE_NAME.test(name))throw new NoteError('Invalid attachment name');
-    const file=this.db.prepare('SELECT sha256, bytes, type FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number;type:string|null}|undefined;
+    const file=this.db.prepare('SELECT sha256, bytes FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number}|undefined;
     if(!file)return null;
     if(!SHA256_HEX.test(file.sha256)||!Number.isInteger(file.bytes)||file.bytes<0||file.bytes>MAX_FILE_BYTES)throw new NoteError('Invalid attachment manifest');
     const bytes=readAttachment(blobPath(this.dir,file.sha256),constants.O_NOFOLLOW);
@@ -219,7 +219,21 @@ export class Notes {
       bytes.fill(0);
       throw new NoteError('Attachment differs from its manifest');
     }
-    return {sha256:file.sha256,bytes,type:file.type};
+    return {sha256:file.sha256,bytes};
+  }
+
+  /** A note's file opened to be served without holding it whole (the `file` brick, docs/specs/boards.md): its bytes
+   * are checked against the stored manifest in one pass of `FILE_CHUNK_BYTES` at a time, keeping only the first
+   * `headMax` of them, and are then read again from the same open file, a chunk at a time, by `stream`. The blob is
+   * named by its digest and only ever replaced by a rename, so the open file is the bytes that were checked; a size
+   * that changes while streaming errors the stream. The caller must `close` it when it does not stream it. */
+  fileOpen(path: string, name: string, headMax: number): NoteFileOpen | null {
+    this.check(path);
+    if(!FILE_NAME.test(name))throw new NoteError('Invalid attachment name');
+    const file=this.db.prepare('SELECT sha256, bytes, type FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number;type:string|null}|undefined;
+    if(!file)return null;
+    if(!SHA256_HEX.test(file.sha256)||!Number.isInteger(file.bytes)||file.bytes<0||file.bytes>MAX_FILE_BYTES)throw new NoteError('Invalid attachment manifest');
+    return openVerified(blobPath(this.dir,file.sha256),file.sha256,file.bytes,file.type,headMax);
   }
 
   pin(path: string, pinned: boolean): NoteRow {
@@ -280,6 +294,63 @@ export class Notes {
       for (const f of readdirSync(sub)) if (!live.has(f) && !f.endsWith('.loom.tmp')) rmSync(join(sub, f), { force: true });
     }
   }
+}
+
+/** How much of a note's file is read at once when it is checked or streamed: 64 KiB. */
+export const FILE_CHUNK_BYTES = 64 * 1024;
+/** A note's file, checked and open (`Notes.fileOpen`). */
+export interface NoteFileOpen {
+  /** The type stored with it, the agent's own words; null when none was. */
+  type: string | null;
+  size: number;
+  /** Its first bytes, at most the `headMax` asked for: the caller's to clear. */
+  head: Buffer;
+  /** Its bytes, a chunk at a time; the file is closed when the stream ends, errors or is cancelled. Once only. */
+  stream(): ReadableStream<Uint8Array>;
+  /** Close it without streaming; nothing once it has been closed. */
+  close(): void;
+}
+function openVerified(path: string, sha256: string, size: number, type: string|null, headMax: number): NoteFileOpen {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  let open = true;
+  const close = () => { if (open) { open = false; closeSync(fd); } };
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new NoteError(`${path} isn't a file`);
+    if (stat.size !== size) throw new NoteError('Attachment differs from its manifest');
+    const head = Buffer.alloc(Math.min(size, Math.max(0, headMax))), chunk = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, Math.max(size, 1))), digest = createHash('sha256');
+    try {
+      for (let at = 0; at < size;) {
+        const count = readSync(fd, chunk, 0, Math.min(chunk.length, size - at), at);
+        if (!count) throw new NoteError('attachment changed while reading');
+        digest.update(chunk.subarray(0, count));
+        if (at < head.length) chunk.copy(head, at, 0, Math.min(count, head.length - at));
+        at += count;
+      }
+      if (readSync(fd, Buffer.alloc(1), 0, 1, size)) throw new NoteError('attachment changed while reading');
+      if (digest.digest('hex') !== sha256) throw new NoteError('Attachment differs from its manifest');
+    } catch (error) { head.fill(0); throw error; } finally { chunk.fill(0); }
+    let streamed = false;
+    return { type, size, head, close, stream() {
+      if (streamed || !open) throw new NoteError('Attachment already read');
+      streamed = true;
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!open) return;
+          try {
+            if (at >= size) { close(); controller.close(); return; }
+            // A chunk of its own each time: what is queued is never written over.
+            const part = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, size - at)), count = readSync(fd, part, 0, part.length, at);
+            if (!count) throw new NoteError('attachment changed while reading');
+            at += count;
+            controller.enqueue(count === part.length ? part : part.subarray(0, count));
+          } catch (error) { close(); controller.error(error); }
+        },
+        cancel() { close(); },
+      }, { highWaterMark: 0 });
+    } };
+  } catch (error) { close(); throw error; }
 }
 
 /** The metadata and blob must describe the same bytes even if a local producer changes its file. */

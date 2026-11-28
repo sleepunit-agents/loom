@@ -17,11 +17,12 @@ import { markUnscoped } from '../../core/data/table-tracker.js';
 import { outsideRead } from '../../core/data/outside-read.js';
 import type { Viewer } from '../../policy.js';
 import { sqlVisibility } from '../../policy-sql.js';
-import { MAX_FILE_BYTES } from '../../notes.js';
-import { GITHUB_AT_ONCE, GITHUB_PLACE_MS, GITHUB_WAITING_MAX, LISTING_KEEP_BYTES, LISTING_KEEP_PAGES, PATCH_ANSWER_MS, UNAVAILABLE_KEEP_MS, limiter, tooMany, type GitHubLimit } from '../changes/file-patch.js';
+import { FILE_CHUNK_BYTES, MAX_FILE_BYTES, type NoteFileOpen } from '../../notes.js';
+import { GITHUB_AT_ONCE, GITHUB_WAITING_MAX, LISTING_KEEP_BYTES, LISTING_KEEP_PAGES, PATCH_ANSWER_MS, UNAVAILABLE_KEEP_MS, limitedRead, limiter, tooMany, type GitHubLimit } from '../changes/file-patch.js';
 import { REPOSITORY_FILE_MAX, type RepositoryFile, type RepositoryFileReader } from '../changes/github-file.js';
 import { COMMIT } from '../../apps/merge-target.js';
-import { decide, excerpt, type FileDrawing } from './drawing.js';
+import { markHidden } from '../../core/boards/hidden-characters.js';
+import { decide, excerpt, TEXT_DRAWN_MAX, type FileDrawing } from './drawing.js';
 import { fileName, fileSource, type FileSource } from './source.js';
 
 /** How long a pull request's file is kept: five minutes. It is read at one commit, which does not change. */
@@ -42,10 +43,27 @@ export type BoardFile =
   /** It could not be read just now: GitHub failed or was too slow, or a note store could not be read. */
   | { state: 'unavailable'; name: string; drawing: null; type: null; why: null; text: null; bytes: null; download: false };
 
-/** A note's file, read under its note's rule (shared-notes.ts, `file`): null for missing and refused alike. */
-export type NoteFileRead = (viewer: Viewer, agent: string, note: string, name: string) => { bytes: Buffer; type: string | null } | null;
+/** A note's file, read under its note's rule (shared-notes.ts, `file`): null for missing and refused alike. It is
+ * checked and open, with only its first `headMax` bytes held (notes.ts, `Notes.fileOpen`). */
+export type NoteFileRead = (viewer: Viewer, agent: string, note: string, name: string, headMax: number) => NoteFileOpen | null;
 
-type Got = { file: BoardFile; body: Buffer | null } | null;
+/** A file's bytes as they are served: streamed, never copied whole. A note's file is read from disk a chunk at a time;
+ * a pull request's is the kept bytes themselves, given out a chunk at a time and never written to. `release` frees
+ * what is held (a note's open file) when it is not streamed; it does nothing after `stream`. */
+export type FileBody = { size: number; stream(): ReadableStream<Uint8Array>; release(): void };
+type Got = { file: BoardFile; body: FileBody | null } | null;
+
+/** The kept bytes of a pull request's file as a stream of views onto them, `FILE_CHUNK_BYTES` at a time: no copy. */
+function keptBody(bytes: Buffer): FileBody {
+  return { size: bytes.byteLength, release() {}, stream() {
+    let at = 0;
+    return new ReadableStream<Uint8Array>({ pull(controller) {
+      if (at >= bytes.byteLength) { controller.close(); return; }
+      const end = Math.min(at + FILE_CHUNK_BYTES, bytes.byteLength);
+      controller.enqueue(bytes.subarray(at, end)); at = end;
+    } }, { highWaterMark: 0 });
+  } };
+}
 type Kept = { until: number; got: RepositoryFile | 'unavailable'; bytes: number };
 
 export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; repository?: RepositoryFileReader; now?: () => number;
@@ -68,8 +86,9 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     while ((keptBytes > LISTING_KEEP_BYTES || kept.size > FILE_KEEP_ENTRIES) && kept.size > 1) drop(kept.keys().next().value!);
   };
   const unavailable = (name: string): Got => ({ file: { state: 'unavailable', name, drawing: null, type: null, why: null, text: null, bytes: null, download: false }, body: null });
-  const drawn = (name: string, stored: string | null, bytes: Buffer, max: number): Got => ({
-    file: { state: 'file', name, ...decide(name, stored, bytes), bytes: bytes.byteLength, download: bytes.byteLength <= max }, body: bytes,
+  /** `head` is the file's first bytes (all of them up to `TEXT_DRAWN_MAX`), enough for every decision (drawing.ts). */
+  const drawn = (name: string, stored: string | null, head: Uint8Array, body: FileBody, max: number): Got => ({
+    file: { state: 'file', name, ...decide(name, stored, head, body.size), bytes: body.size, download: body.size <= max }, body,
   });
 
   /** The repository and head commit of a pull request the viewer may see, or null. Its head is the only commit read. */
@@ -87,11 +106,8 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     const pending = asking.get(key);
     if (pending) return pending;
     const read = options.repository!;
-    const asked = limit(() => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stuck = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('GitHub read too slow')), GITHUB_PLACE_MS); timer.unref?.(); });
-      return Promise.race([read(`github:${repository}`, commit, path), stuck]).finally(() => clearTimeout(timer));
-    }).then((got): RepositoryFile => {
+    // Past its time the read is cancelled whole, the credential's included, before its place is given up (`limitedRead`).
+    const asked = limitedRead(limit, signal => read(`github:${repository}`, commit, path, signal)).then((got): RepositoryFile => {
       // A key counts what it holds as JavaScript does (two bytes a character), so a miss counts too.
       keep(key, { until: now() + FILE_KEEP_MS, got, bytes: 2 * key.length + (got.state === 'file' ? got.bytes.byteLength : 0) });
       return got;
@@ -112,9 +128,11 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     const source = parsed.data, name = fileName(source);
     if ('agent' in source) {
       if (!options.note) return null;
-      let got;
-      try { got = options.note(viewer, source.agent, source.note, source.name); } catch { return unavailable(name); }
-      return got && drawn(name, got.type, got.bytes, NOTE_DOWNLOAD_MAX);
+      let open: NoteFileOpen | null;
+      try { open = options.note(viewer, source.agent, source.note, source.name, TEXT_DRAWN_MAX); } catch { return unavailable(name); }
+      if (!open) return null;
+      const file = open, body: FileBody = { size: file.size, stream: () => file.stream(), release: () => file.close() };
+      try { return drawn(name, file.type, file.head, body, NOTE_DOWNLOAD_MAX); } catch { file.close(); return unavailable(name); } finally { file.head.fill(0); }
     }
     const at = where(viewer, source);
     if (!at) return null;
@@ -127,8 +145,8 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     if (got.state === 'missing') return null;
     if (got.state === 'large') return { file: { state: 'file', name, drawing: 'download', type: 'application/octet-stream', why: 'large', text: null,
       bytes: got.size !== null && got.size <= SIZE_SAID_MAX ? got.size : null, download: false }, body: null };
-    // Kept bytes are shared: the caller gets its own copy to clear.
-    return drawn(name, null, Buffer.from(got.bytes), REPOSITORY_DOWNLOAD_MAX);
+    // Kept bytes are shared and only ever read: no copy is made of them.
+    return drawn(name, null, got.bytes.subarray(0, TEXT_DRAWN_MAX), keptBody(got.bytes), REPOSITORY_DOWNLOAD_MAX);
   }
 
   return {
@@ -136,7 +154,7 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
      * words are only their excerpt (drawing.ts, `excerpt`): the side form asks for no more than it draws. */
     async describe(viewer: Viewer | undefined, input: unknown, cut = false): Promise<BoardFile | null> {
       const got = await get(viewer, input);
-      got?.body?.fill(0);
+      got?.body?.release();
       const file = got?.file ?? null;
       return file && cut && file.text !== null ? { ...file, text: excerpt(file.text) } : file;
     },
@@ -177,13 +195,55 @@ export function boardFileFields(service: BoardFiles): GraphQLFieldConfigMap<unkn
 }
 
 const NOT_FOUND = JSON.stringify({ ok: false, code: 'not-found', message: 'No such file' });
-/** Headers every answer this route makes carries: nothing in it runs, frames or is guessed at. (Loom's own answers
- * before the route, when it is closing, to a program token, or on an error, are fixed JSON bodies without them.) */
-const guard = { 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store', 'content-security-policy': "default-src 'none'; sandbox",
+/** Headers every answer of the file address carries, whoever makes it: nothing in it runs, frames or is guessed at,
+ * and nothing of it is kept. */
+export const FILE_GUARD_HEADERS = { 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store', 'content-security-policy': "default-src 'none'; sandbox",
   'cross-origin-resource-policy': 'same-origin', 'referrer-policy': 'no-referrer' } as const;
-/** A file's name as a download's: the safe letters as they are, anything else `_`, and the whole name encoded beside it,
- * every byte outside RFC 8187's `attr-char` percent-encoded (`encodeURIComponent` leaves `'()*!` as they are). */
-export const dispositionName = (name: string) => `attachment; filename="${name.replace(/[^A-Za-z0-9._ -]/g, '_') || 'file'}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*!]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
+const guard = FILE_GUARD_HEADERS;
+/** The file address's middleware, registered before any of loom's own (shared-root.ts): whatever answers it, the
+ * route, loom's 503 while closing, its 403 to a program token or `onError`'s 503, the answer leaves with
+ * `FILE_GUARD_HEADERS`. An error past the route is answered by `onError` before this sees it (Hono catches it where it
+ * is thrown), so an error answer carries them too. */
+export async function guardFileAddress(c: HonoContext, next: () => Promise<void>): Promise<void> {
+  await next();
+  let headers: Headers;
+  try { headers = c.res.headers; for (const [name, value] of Object.entries(guard)) headers.set(name, value); return; } catch { /* headers that cannot be changed */ }
+  const answer = new Response(c.res.body, c.res);
+  for (const [name, value] of Object.entries(guard)) answer.headers.set(name, value);
+  c.res = answer;
+}
+/** A file's name as a download's: its hidden characters marked as the page marks them (`[U+202E]`,
+ * core/boards/hidden-characters.ts), then the safe letters as they are and anything else `_`, and the whole marked
+ * name encoded beside it, every byte outside RFC 8187's `attr-char` percent-encoded (`encodeURIComponent` leaves
+ * `'()*!` as they are). */
+export const dispositionName = (raw: string) => { const name = markHidden(raw); return `attachment; filename="${name.replace(/[^A-Za-z0-9._ -]/g, '_') || 'file'}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*!]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`; };
+
+/** File answers in flight at once: at most 4 for one member and 16 in all, each from its ask until its last byte is
+ * sent, it fails, or the member's browser goes away. Past either, 503 with `BUSY_WORDS`. */
+export const FILE_ANSWERS_PER_MEMBER = 4;
+export const FILE_ANSWERS_MAX = 16;
+export const BUSY_WORDS = 'Too many files are being sent at once (at most 4 for one person and 16 in all). Try again when one has finished.';
+
+/** `source` sent on, with `done` called once when it ends, fails, is cancelled by the reader or `signals` abort. */
+function served(source: ReadableStream<Uint8Array>, done: () => void, signals: readonly (AbortSignal | undefined)[]): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let over = false, out: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const end = () => { if (over) return false; over = true; for (const signal of signals) signal?.removeEventListener('abort', stop); done(); return true; };
+  function stop() { if (!end()) return; reader.cancel().catch(() => {}); try { out?.error(new Error('File answer ended')); } catch { /* already closed */ } }
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { out = controller; },
+    async pull(controller) {
+      try {
+        const { done: finished, value } = await reader.read();
+        if (over) return;
+        if (finished) { end(); controller.close(); } else controller.enqueue(value);
+      } catch (error) { if (end()) controller.error(error); }
+    },
+    cancel(reason) { end(); return reader.cancel(reason).catch(() => {}); },
+  }, { highWaterMark: 0 });
+  for (const signal of signals) { if (signal?.aborted) { stop(); break; } signal?.addEventListener('abort', stop, { once: true }); }
+  return stream;
+}
 
 /** `GET /api/boards/file?<source>&as=image|download`. `as=image` answers an image's bytes as its own type, only for a
  * file drawn as an image; `as=download` answers any file loom serves, as `application/octet-stream`, attached. A
@@ -192,36 +252,61 @@ export const dispositionName = (name: string) => `attachment; filename="${name.r
 export function boardFileRoute(service: BoardFiles, authenticate: (request: Request) => { viewer: Viewer; valid(): boolean } | undefined,
   /** The one origin rule of every door a cookie reaches (core/data/origin.ts, `sameRequestOrigin`). */
   originAllowed: (request: Request) => boolean) {
-  return async (c: HonoContext) => {
+  const answering = new Map<string, number>();
+  let inFlight = 0;
+  /** A place for one answer, or null past either bound; its release is idempotent. */
+  const take = (who: string): (() => void) | null => {
+    const mine = answering.get(who) ?? 0;
+    if (inFlight >= FILE_ANSWERS_MAX || mine >= FILE_ANSWERS_PER_MEMBER) return null;
+    inFlight++; answering.set(who, mine + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false; inFlight--;
+      const left = (answering.get(who) ?? 1) - 1;
+      if (left) answering.set(who, left); else answering.delete(who);
+    };
+  };
+  /** `ended`: loom's own signal for the request (shared-root.ts, `shutdown`), aborted when loom closes. */
+  const route = async (c: HonoContext, ended?: AbortSignal) => {
     const request = c.req.raw, site = request.headers.get('sec-fetch-site');
     // Stricter than that rule: a request the browser calls same-site but not same-origin is refused too.
     if (!originAllowed(request) || site && site !== 'same-origin' && site !== 'none') return new Response(JSON.stringify({ ok: false, code: 'denied', message: 'Cross-site request refused' }), { status: 403, headers: { ...guard, 'content-type': 'application/json' } });
     const auth = authenticate(request);
     if (!auth || !auth.valid()) return new Response(JSON.stringify({ ok: false, code: 'denied', message: 'Authentication required' }), { status: 401, headers: { ...guard, 'content-type': 'application/json' } });
-    const query = new URL(request.url).searchParams, as = query.get('as'), input: Record<string, string> = {};
+    // A null-prototype record: a key such as `__proto__` is a key like any other, and refused as one.
+    const query = new URL(request.url).searchParams, as = query.get('as'), input: Record<string, string> = Object.create(null);
     let shaped = (as === 'image' || as === 'download') && query.getAll('as').length === 1;
     for (const [key, value] of query) {
       if (key === 'as') continue;
-      if (!(argNames as readonly string[]).includes(key) || key in input) shaped = false;
+      if (!(argNames as readonly string[]).includes(key) || Object.hasOwn(input, key)) shaped = false;
       input[key] = value;
     }
     const missing = () => new Response(NOT_FOUND, { status: 404, headers: { ...guard, 'content-type': 'application/json' } });
     if (!shaped) return missing();
-    const got = await service.get(auth.viewer, input);
-    if (!got) return missing();
-    const { file, body } = got;
-    if (file.state === 'unavailable' || !body) {
-      body?.fill(0);
-      return file.state === 'unavailable'
-        ? new Response(JSON.stringify({ ok: false, code: 'unavailable', message: 'File unavailable' }), { status: 503, headers: { ...guard, 'content-type': 'application/json' } })
-        : missing();
-    }
-    if (as === 'image' ? file.drawing !== 'image' : !file.download) { body.fill(0); return missing(); }
-    const headers = as === 'image'
-      ? { ...guard, 'content-type': file.type!, 'content-disposition': 'inline' }
-      : { ...guard, 'content-type': 'application/octet-stream', 'content-disposition': dispositionName(file.name) };
-    const out = new Uint8Array(body);
-    body.fill(0);
-    return new Response(out, { status: 200, headers: { ...headers, 'content-length': String(out.byteLength) } });
+    const release = take(`${auth.viewer.kind}:${auth.viewer.id}`);
+    if (!release) return new Response(JSON.stringify({ ok: false, code: 'unavailable', message: BUSY_WORDS }), { status: 503, headers: { ...guard, 'content-type': 'application/json', 'retry-after': '1' } });
+    let streaming = false;
+    try {
+      const got = await service.get(auth.viewer, { ...input });
+      if (!got) return missing();
+      const { file, body } = got;
+      if (file.state === 'unavailable' || !body) {
+        body?.release();
+        return file.state === 'unavailable'
+          ? new Response(JSON.stringify({ ok: false, code: 'unavailable', message: 'File unavailable' }), { status: 503, headers: { ...guard, 'content-type': 'application/json' } })
+          : missing();
+      }
+      if (as === 'image' ? file.drawing !== 'image' : !file.download) { body.release(); return missing(); }
+      const headers = { ...(as === 'image'
+        ? { ...guard, 'content-type': file.type!, 'content-disposition': 'inline' }
+        : { ...guard, 'content-type': 'application/octet-stream', 'content-disposition': dispositionName(file.name) }), 'content-length': String(body.size) };
+      // HEAD is answered by the GET route with its body dropped unread (Hono): nothing is opened to be dropped.
+      if (request.method === 'HEAD') { body.release(); return new Response(null, { status: 200, headers }); }
+      const out = served(body.stream(), release, [request.signal, ended]);
+      streaming = true;
+      return new Response(out, { status: 200, headers });
+    } finally { if (!streaming) release(); }
   };
+  return route;
 }

@@ -3,7 +3,8 @@
  * fictional. */
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync } from 'node:fs';
+import { Hono } from 'hono';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -11,12 +12,14 @@ import { FakeClock } from './core/clock.js';
 import { createDataSchema } from './core/data/database.js';
 import { OUTSIDE_READ } from './core/data/outside-read.js';
 import * as s from './core/data/schema.js';
-import { Notes } from './notes.js';
+import { FILE_CHUNK_BYTES, Notes, type NoteFileOpen } from './notes.js';
 import { sharedRoot } from './shared-root.js';
 import { sharedWeb } from './shared-web.js';
-import { changeFilePatches, limiter, UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
+import { changeFilePatches, GITHUB_PLACE_MS, limiter, UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
+import { githubListingReader } from './pieces/changes/github.js';
 import { githubFileReader, REPOSITORY_FILE_MAX } from './pieces/changes/github-file.js';
-import { boardFileFields, boardFiles, dispositionName, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
+import { boardFileFields, boardFileRoute, boardFiles, BUSY_WORDS, dispositionName, FILE_ANSWERS_MAX, FILE_ANSWERS_PER_MEMBER, FILE_GUARD_HEADERS, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
+import { fileSource } from './pieces/files/source.js';
 import { decide, EXCERPT_BYTES, EXCERPT_LINES, IMAGE_DRAWN_MAX, looksSvg, SVG_SNIFF_BYTES, TEXT_DRAWN_MAX, TYPE_MAX } from './pieces/files/drawing.js';
 
 const clean: (() => unknown)[] = [];
@@ -138,6 +141,8 @@ it('serves an image as its own type and a download as attached bytes, never as a
     const download = await f.get({ ...note(name), as: 'download' }, alice);
     expect([download.status, download.headers.get('content-type'), download.headers.get('content-disposition'), download.headers.get('x-content-type-options')], name)
       .toEqual([200, 'application/octet-stream', dispositionName(name), 'nosniff']);
+    // Read to its end: an answer holds one of the member's places until then.
+    await download.arrayBuffer();
   }
   // Only an image drawn as one is served as an image.
   for (const name of ['page.html', 'drawing.svg', 'readme.md']) expect((await f.get({ ...note(name), as: 'image' }, alice)).status, name).toBe(404);
@@ -296,6 +301,11 @@ it('sniffs SVG by one bounded pass, never a regular expression: hostile openings
   // A note's stored type is bounded: past what a media type can be, it is no type at all.
   expect(decide('a.bin', 'text/' + 'x'.repeat(TYPE_MAX), Buffer.from('hi')).type).toBe('application/octet-stream');
   expect(decide('a.bin', 'text/' + 'x'.repeat(TYPE_MAX - 6), Buffer.from('hi')).drawing).toBe('text');
+  // The bound is on the whole stored type: parameters past it do not make it a type again. With no type stored, the
+  // name says (`a.png` is drawn as the PNG its bytes are); with no name to say either, it is not drawn.
+  expect(decide('a', 'image/png;' + 'a'.repeat(100_000), PNG)).toMatchObject({ drawing: 'download', type: 'application/octet-stream', why: 'mismatch' });
+  expect(decide('a.jpg', 'image/png;' + 'a'.repeat(100_000), PNG)).toMatchObject({ drawing: 'download', type: 'image/jpeg', why: 'mismatch' });
+  expect(decide('a', 'image/png; charset=binary', PNG)).toMatchObject({ drawing: 'image', type: 'image/png' });
 });
 
 it('keeps at most FILE_KEEP_ENTRIES files, a miss counted as one, and sweeps those past their time', async () => {
@@ -375,4 +385,195 @@ it('gives the side form only an excerpt the server bounds: its first lines withi
   expect([Buffer.byteLength(line.text) <= EXCERPT_BYTES, line.text.length > 0, /^é+$/.test(line.text)]).toEqual([true, true, true]);
   // The address takes no such key.
   expect((await f.get({ ...note('long.md'), excerpt: 'true', as: 'download' }, alice)).status).toBe(404);
+});
+
+it('never draws a .svg name, whatever its stored type or bytes say', async () => {
+  for (const [stored, bytes] of [['image/png', PNG], ['text/plain', Buffer.from('hello')], [null, PNG], ['text/markdown', Buffer.from('# Pump')]] as const)
+    expect(decide('x.svg', stored, bytes), String(stored)).toMatchObject({ drawing: 'download', why: 'svg', text: null });
+  expect(decide('X.SVG', 'image/png', PNG)).toMatchObject({ drawing: 'download', why: 'svg' });
+  expect(decide('x.svgz', 'image/png', PNG)).toMatchObject({ drawing: 'download', why: 'svg' });
+  const f = fixture();
+  f.attach('x.svg', PNG, 'image/png');
+  expect((await f.query(note('x.svg'), alice)).file).toMatchObject({ drawing: 'download', why: 'svg', download: true });
+  expect((await f.get({ ...note('x.svg'), as: 'image' }, alice)).status).toBe(404);
+});
+
+it('looks a name\'s extension up as its own key only: file.constructor and file.__proto__ are names like any other', async () => {
+  for (const name of ['file.constructor', 'file.__proto__', 'file.toString', 'file.hasOwnProperty', 'file.valueOf'])
+    expect(decide(name, null, Buffer.from('hello')), name).toEqual({ drawing: 'download', type: 'application/octet-stream', why: 'type', text: null });
+  const f = fixture();
+  f.attach('file.constructor', Buffer.from('hello'));
+  f.attach('file.__proto__', Buffer.from('hello'));
+  for (const name of ['file.constructor', 'file.__proto__']) {
+    expect((await f.query(note(name), alice)).file, name).toMatchObject({ state: 'file', drawing: 'download', why: 'type', download: true });
+    const download = await f.get({ ...note(name), as: 'download' }, alice);
+    expect([download.status, await download.text()], name).toEqual([200, 'hello']);
+  }
+  // The address's own query keys are kept the same way: `__proto__` and `constructor` are refused keys, not lookups.
+  for (const key of ['__proto__', 'constructor']) expect((await f.get({ ...note('shot.png'), [key]: 'x', as: 'image' }, alice)).status, key).toBe(404);
+});
+
+it('saves a download under its name with every hidden character marked, as the page draws it', () => {
+  expect(dispositionName('invoice‮fdp.exe')).toBe(`attachment; filename="invoice_U_202E_fdp.exe"; filename*=UTF-8''invoice%5BU%2B202E%5Dfdp.exe`);
+  expect(dispositionName('a​b­c\u{E0041}d.txt')).toBe(`attachment; filename="a_U_200B_b_U_00AD_c_U_E0041_d.txt"; filename*=UTF-8''a%5BU%2B200B%5Db%5BU%2B00AD%5Dc%5BU%2BE0041%5Dd.txt`);
+  expect(dispositionName('plain.md')).toBe(`attachment; filename="plain.md"; filename*=UTF-8''plain.md`);
+});
+
+it('puts the file address\'s guard headers on loom\'s own answers too: a program token\'s 403, an error\'s 503 and the 503 while closing', async () => {
+  const f = fixture();
+  const guarded = (answer: Response) => Object.fromEntries(Object.keys(FILE_GUARD_HEADERS).map(name => [name, answer.headers.get(name)]));
+  const issued = await f.root.http.request('/api/signin/program', { method: 'POST', headers: { authorization: 'Bearer ' + olive, 'content-type': 'application/json' },
+    body: JSON.stringify({ member: 'olive', label: 'Fictional board reader', records: ['changes'], operations: [] }) });
+  const program = ((await issued.json()) as { value: { token: string } }).value.token;
+  const refused = await f.get({ ...note('shot.png'), as: 'image' }, program);
+  expect([refused.status, guarded(refused)]).toEqual([403, FILE_GUARD_HEADERS]);
+  // An error the route does not catch is answered by onError, and still carries them.
+  const fault = vi.spyOn(fileSource, 'safeParse').mockImplementationOnce(() => { throw new Error('fictional fault'); });
+  const failed = await f.get({ ...note('shot.png'), as: 'image' }, alice);
+  expect(fault).toHaveBeenCalled();
+  fault.mockRestore();
+  expect([failed.status, ((await failed.json()) as { code: string }).code, guarded(failed)]).toEqual([503, 'unavailable', FILE_GUARD_HEADERS]);
+  // The place the failed answer took is given back.
+  for (let i = 0; i < FILE_ANSWERS_PER_MEMBER + 1; i++) expect((await (await f.get({ ...note('shot.png'), as: 'image' }, alice)).arrayBuffer()).byteLength).toBe(PNG.byteLength);
+  // Another path keeps loom's own headers only: the guard is this address's.
+  expect((await f.root.http.request('/api/nothing/here', { headers: { authorization: 'Bearer ' + alice } })).headers.get('content-security-policy')).toBeNull();
+  const closed = f.root.close();
+  const closing = await f.get({ ...note('shot.png'), as: 'image' }, alice);
+  expect([closing.status, guarded(closing)]).toEqual([503, FILE_GUARD_HEADERS]);
+  await closed;
+});
+
+it('cancels a GitHub read whole at its time, the credential\'s wait included: nothing is sent after, and never more than two at once', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const f = fixture();
+  f.db.insert(s.changeFiles).values({ change, path: 'src/pump.ts', additions: 1, deletions: 0 }).run();
+  // The credential: slow for the first three reads (it resolves only when told, long after their time), at once after.
+  const slow: (() => void)[] = [];
+  let asked = 0;
+  const secrets = { resolveGitHub: (_owner: string) => (asked++ < 3 ? new Promise<string>(done => slow.push(() => done('forge'))) : Promise.resolve('forge')),
+    withValue: async <T>(_reference: string, use: (token: string) => Promise<T>) => use(GITHUB_TOKEN) };
+  let running = 0, most = 0;
+  const sent: string[] = [], release: (() => void)[] = [];
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    sent.push(new URL(String(url)).pathname); running++; most = Math.max(most, running);
+    return new Promise<Response>((done, fail) => {
+      init?.signal?.addEventListener('abort', () => { running--; fail(new Error('aborted')); }, { once: true });
+      release.push(() => { running--; done(new Response('ok\n', { status: 200 })); });
+    });
+  });
+  const limit = limiter(2, 8);
+  const files = boardFiles({ db: f.db, limit, repository: githubFileReader(secrets, request) });
+  const patches = changeFilePatches(f.db, githubListingReader(secrets, request), Date.now, limit);
+  const alice_ = { kind: 'member' as const, id: 'alice' };
+  const late = [files.describe(alice_, { change, path: 'slow/a.ts' }), patches.read(alice_, change, 'src/pump.ts')];
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
+  expect((await Promise.all(late)).map(got => got && ('state' in got ? got.state : 'patch' in got ? 'patch' : got))).toEqual(['unavailable', expect.anything()]);
+  // A third slow one takes a place freed by the two that timed out, and times out in its turn.
+  const third = files.describe(alice_, { change, path: 'slow/c.ts' });
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
+  expect([(await third)?.state, running, sent]).toEqual(['unavailable', 0, []]);
+  // Two quick ones now hold both places with a request each; a third waits for a place.
+  const quick = [files.describe(alice_, { change, path: 'quick/a.ts' }), files.describe(alice_, { change, path: 'quick/b.ts' })];
+  await vi.advanceTimersByTimeAsync(1);
+  expect(running).toBe(2);
+  const waiting = files.describe(alice_, { change, path: 'quick/c.ts' });
+  await vi.advanceTimersByTimeAsync(1);
+  // The slow credentials arrive at last: the reads they belonged to are cancelled and send nothing.
+  for (const go of slow.splice(0)) go();
+  await vi.advanceTimersByTimeAsync(1);
+  expect([running, sent.some(path => path.includes('slow') || path.includes('/pulls/'))]).toEqual([2, false]);
+  for (let turn = 0; turn < 10 && release.length; turn++) { release.shift()!(); await vi.advanceTimersByTimeAsync(1); }
+  expect((await Promise.all([...quick, waiting])).map(got => got?.state)).toEqual(['file', 'file', 'file']);
+  expect([most, sent.length, sent.every(path => path.includes('/quick/'))]).toEqual([2, 3, true]);
+});
+
+it('serves a note\'s file from disk a chunk at a time, after checking all of it, and a pull request\'s kept bytes without a copy', async () => {
+  const f = fixture();
+  const big = Buffer.alloc(3 * FILE_CHUNK_BYTES + 17);
+  for (let i = 0; i < big.length; i++) big[i] = i % 251;
+  f.attach('big.bin', big);
+  const open = f.notes.fileOpen(NOTE, 'big.bin', 10)!;
+  expect([open.size, open.head]).toEqual([big.length, big.subarray(0, 10)]);
+  const parts: Uint8Array[] = [];
+  for await (const part of open.stream()) parts.push(part);
+  expect([parts.every(part => part.byteLength <= FILE_CHUNK_BYTES), Buffer.concat(parts).equals(big)]).toEqual([true, true]);
+  // A blob cut short while it is streamed ends the stream in an error, never in fewer bytes said to be whole.
+  const cut = f.notes.fileOpen(NOTE, 'big.bin', 0)!;
+  truncateSync(f.notes.filePath(NOTE, 'big.bin')!, FILE_CHUNK_BYTES);
+  await expect((async () => { for await (const _ of cut.stream()) { /* read on */ } })()).rejects.toThrow('changed while reading');
+  // A blob that no longer matches its manifest is not opened at all.
+  expect(() => f.notes.fileOpen(NOTE, 'big.bin', 0)).toThrow('differs from its manifest');
+  const kept = Buffer.concat([Buffer.from('const pump = 1;\n'), Buffer.alloc(2 * FILE_CHUNK_BYTES, 'x')]);
+  const files = boardFiles({ db: f.db, repository: async () => ({ state: 'file', bytes: kept }) });
+  const alice_ = { kind: 'member' as const, id: 'alice' };
+  for (let i = 0; i < 2; i++) {
+    expect((await files.describe(alice_, { change, path: 'src/pump.ts' }))?.drawing).toBe('text');
+    const got = (await files.get(alice_, { change, path: 'src/pump.ts' }))!;
+    const reader = got.body!.stream().getReader(), first = (await reader.read()).value!;
+    // A view onto the kept bytes, not a copy of them, and the kept bytes are never cleared by a read.
+    expect([first.buffer === kept.buffer, first.byteLength <= FILE_CHUNK_BYTES, kept.subarray(0, 4).toString()]).toEqual([true, true, 'cons']);
+    await reader.cancel();
+  }
+});
+
+it('answers at most four files at once for one member and sixteen in all, each place given back when its answer ends, fails or is dropped', async () => {
+  const f = fixture();
+  let opened = 0, closed = 0;
+  const note_ = (_viewer: unknown, _agent: string, _note: string, name: string): NoteFileOpen => {
+    opened++;
+    let shut = false;
+    const close = () => { if (!shut) { shut = true; closed++; } };
+    return { type: null, size: 3, head: Buffer.from('abc'), close, stream: () => new ReadableStream<Uint8Array>({
+      pull(controller) { if (name === 'broken.bin') { close(); controller.error(new Error('fictional disk fault')); } else { close(); controller.enqueue(new Uint8Array([97, 98, 99])); controller.close(); } },
+      cancel() { close(); },
+    }, { highWaterMark: 0 }) };
+  };
+  const service = boardFiles({ db: f.db, note: note_ });
+  const route = boardFileRoute(service, request => ({ viewer: { kind: 'member', id: request.headers.get('x-who')! }, valid: () => true }), () => true);
+  let ended = new AbortController();
+  const app = new Hono();
+  app.get('/f', c => route(c, ended.signal));
+  const ask = (who: string, name = 'pump.bin', init: RequestInit = {}) =>
+    app.request('/f?' + new URLSearchParams({ agent: 'art', note: NOTE, name, as: 'download' }), { ...init, headers: { 'x-who': who } });
+  const busy = async (answer: Response) => [answer.status, ((await answer.json()) as { message: string }).message, answer.headers.get('x-content-type-options')];
+  // One member: four answers not yet read hold four places; a fifth is refused with words saying why.
+  const held = await Promise.all(Array.from({ length: FILE_ANSWERS_PER_MEMBER }, () => ask('m0')));
+  expect(held.map(answer => answer.status)).toEqual([200, 200, 200, 200]);
+  expect(await busy(await ask('m0'))).toEqual([503, BUSY_WORDS, 'nosniff']);
+  // HEAD holds nothing and opens nothing it would drop.
+  const before = opened - closed;
+  expect((await app.request('/f?' + new URLSearchParams({ agent: 'art', note: NOTE, name: 'pump.bin', as: 'download' }), { method: 'HEAD', headers: { 'x-who': 'm1' } })).status).toBe(200);
+  expect(opened - closed).toBe(before);
+  // Three more members fill all sixteen; a fifth member, with none of its own, is refused too.
+  const others = await Promise.all(['m1', 'm2', 'm3'].flatMap(who => Array.from({ length: FILE_ANSWERS_PER_MEMBER }, () => ask(who))));
+  expect(others.every(answer => answer.status === 200)).toBe(true);
+  expect(FILE_ANSWERS_PER_MEMBER * 4).toBe(FILE_ANSWERS_MAX);
+  expect(await busy(await ask('m4'))).toEqual([503, BUSY_WORDS, 'nosniff']);
+  // Read to its end: a place is given back.
+  expect(await held[0].text()).toBe('abc');
+  const next = await ask('m4');
+  expect(next.status).toBe(200);
+  expect((await ask('m5')).status).toBe(503);
+  // The reader drops it (its browser goes away): given back.
+  await held[1].body!.cancel();
+  const failing = await ask('m5', 'broken.bin');
+  expect(failing.status).toBe(200);
+  expect((await ask('m6')).status).toBe(503);
+  // It fails while being sent: given back.
+  await expect(failing.text()).rejects.toThrow();
+  const aborting = new AbortController();
+  const dropped = await ask('m6', 'pump.bin', { signal: aborting.signal });
+  expect([dropped.status, (await ask('m7')).status]).toEqual([200, 503]);
+  // The request is aborted before anything is read: given back.
+  aborting.abort();
+  const last = await ask('m7');
+  expect(last.status).toBe(200);
+  // Loom closing ends every answer still open: all sixteen given back, every file closed.
+  ended.abort();
+  expect(closed).toBe(opened);
+  ended = new AbortController();
+  const again = await Promise.all(['m8', 'm9', 'm10', 'm11'].flatMap(who => Array.from({ length: FILE_ANSWERS_PER_MEMBER }, () => ask(who))));
+  expect([again.every(answer => answer.status === 200), (await ask('m12')).status, opened - closed]).toEqual([true, 503, FILE_ANSWERS_MAX]);
+  ended.abort();
+  expect(closed).toBe(opened);
 });

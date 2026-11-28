@@ -3,7 +3,7 @@ import {noteUploadInput} from './note-upload.js';
 import {existsSync} from 'node:fs';
 import {z} from 'zod';
 import {GraphQLObjectType,GraphQLString,GraphQLNonNull,GraphQLInt,GraphQLBoolean,GraphQLList} from 'graphql/index.js';
-import {Notes,NoteError,FILE_NAME,MAX_FILE_BYTES,notesDbPath,NOTE_PATH,NOTE_PATH_MAX,LIFESPAN_NAMES,MAX_NOTE_BYTES} from './notes.js';
+import {Notes,NoteError,type NoteFileOpen,FILE_NAME,MAX_FILE_BYTES,notesDbPath,NOTE_PATH,NOTE_PATH_MAX,LIFESPAN_NAMES,MAX_NOTE_BYTES} from './notes.js';
 import {mindReceipts,mindReceiptsReady} from './pieces/mind/receipt-schema.js';
 import {AgentFiles,type AgentSource,type MindSources} from './pieces/mind/sources.js';
 import {maySee,type Sharing,type Viewer} from './policy.js';
@@ -38,13 +38,12 @@ export function sharedNotes(options:{sources?:MindSources;sharing():Sharing;now(
  /** A note's file for the `file` brick (docs/specs/boards.md, "The file brick"): read under the note's own rule, the
   * one `memoryNote` reads by, and nothing wider. Null for a viewer that rule refuses, an agent with no notes, a path or
   * name of the wrong shape, and a file that is not there: the same null in each case. A store that cannot be read
-  * throws. The bytes are the caller's to clear. */
- const file=(viewer:Viewer|undefined,agent:string,notePath:string,name:string):{bytes:Buffer;type:string|null}|null=>{
+  * throws. It is checked and open, never held whole (Notes.fileOpen): the caller streams it or closes it, and clears
+  * its head. */
+ const file=(viewer:Viewer|undefined,agent:string,notePath:string,name:string,headMax:number):NoteFileOpen|null=>{
   if(!viewer||!maySee(viewer,{type:'memory',agent},options.sharing())||!path.safeParse(notePath).success||!FILE_NAME.test(name))return null;
   const notes=sources.get(agent);if(!notes)return null;
-  let got;
-  try{got=notes.fileContents(notePath,name);}catch{throw new Error('Note attachment unavailable');}
-  return got&&{bytes:got.bytes,type:got.type};
+  try{return notes.fileOpen(notePath,name,headMax);}catch{throw new Error('Note attachment unavailable');}
  };
  return {close,file,fields:{memoryNote:{type:noteType,args:{agent:{type:new GraphQLNonNull(GraphQLString)},path:{type:new GraphQLNonNull(GraphQLString)}},resolve(_s:unknown,args:{agent:string;path:string},context:{viewer:Viewer}){
   if(!context?.viewer||!maySee(context.viewer,{type:'memory',agent:args.agent},options.sharing())||!path.safeParse(args.path).success)return null;

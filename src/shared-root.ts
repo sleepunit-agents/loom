@@ -87,7 +87,7 @@ import { sharedChangesReader,sharedForgeSecrets } from './shared-changes-reader.
 import { githubBindingNames } from './pieces/changes/secrets.js';
 import { githubListingReader, githubReviewBase, type ListingReader } from './pieces/changes/github.js';
 import { githubFileReader, type RepositoryFileReader } from './pieces/changes/github-file.js';
-import { boardFileFields, boardFileRoute, boardFiles } from './pieces/files/board-file.js';
+import { boardFileFields, boardFileRoute, boardFiles, guardFileAddress } from './pieces/files/board-file.js';
 import { changeFilePatches, changeFilePatchFields, GITHUB_AT_ONCE, GITHUB_WAITING_MAX, limiter } from './pieces/changes/file-patch.js';
 import { pollChanges } from './apps/changes-polling.js';
 import { registerWorkRefresh,registerPullChecks } from './shared-work-refresh.js';
@@ -539,6 +539,9 @@ export function sharedRoot(options: {
       }), { signal: abort.signal }), signal: abort.signal, duplex: 'half',
     } as RequestInit) : request;
   };
+  // Before loom's own middleware: every answer of the file address, its 503 while closing, its 403 to a program token
+  // and onError's 503 included, leaves with the address's guard headers (nosniff, a sandboxing CSP, same-origin, no-store).
+  http.use('/api/boards/file', guardFileAddress);
   http.use('*', async (c, next) => {
     c.header('cache-control', 'no-store');
     if (closing) return c.json(failure('unavailable', 'Loom is closing'), 503);
@@ -591,7 +594,8 @@ export function sharedRoot(options: {
   http.post('/api/conversation/take', async c => comms ? takeBodyInput({request:bodyRequest(c.req.raw,c.get('shutdown'),true),service:comms.service,scope:bodyScope,currentGuest:(agent,key)=>currentDecisionGuest(db,agent,key),authenticate,admitted:()=>!closing,version:data.readVersion,writes:data.writes,now:()=>clock.now(),publicOrigin:options.publicOrigin,reportError:options.reportError}) : c.json(failure('unavailable','Conversation input unavailable'),503));
   http.route('/api/kits/private',kitBroker({db,credentials,source:options.secretInputs?.source,now,write:secretCommit,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
   http.route('/api/secrets/private',sharedSecretInputRoutes({db,inputs:privateInputs,credentials,reviewCredential:owner=>forgeBindings.get(owner.toLowerCase()),available:()=>!closing,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
-  http.get('/api/boards/file', boardFileRoute(fileBricks, request => closing ? undefined : authenticate(request), request => sameRequestOrigin(request, options.publicOrigin)));
+  const fileRoute = boardFileRoute(fileBricks, request => closing ? undefined : authenticate(request), request => sameRequestOrigin(request, options.publicOrigin));
+  http.get('/api/boards/file', c => fileRoute(c, c.get('shutdown').signal));
   http.post('/api/:piece/:operation', async c => {
     const request = c.req.raw;
     if (!sameRequestOrigin(request,options.publicOrigin))

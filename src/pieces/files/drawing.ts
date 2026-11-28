@@ -4,7 +4,8 @@
  *
  * An image is drawn only when the type it is said to be (the type the note stored, or else the one its name says) is
  * the type its first bytes are: a PNG said to be a JPEG, a page of HTML said to be a PNG and an image with no type
- * at all are not drawn. SVG is never drawn: it can hold script and remote references, so it is a download. */
+ * at all are not drawn. SVG is never drawn (a `.svg` name, an SVG type or SVG bytes, whatever the others say): it can
+ * hold script and remote references, so it is a download. */
 
 /** The largest image drawn: 5 MiB. A larger one is a download. */
 export const IMAGE_DRAWN_MAX = 5 * 1024 * 1024;
@@ -28,10 +29,14 @@ export interface FileDrawing {
 
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
-const byExtension: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
-  md: 'text/markdown', markdown: 'text/markdown',
-};
+/** A name's extension's type. A Map, never an object literal: an extension is anybody's text, and `constructor` or
+ * `__proto__` looked up on an object would find what every object inherits. */
+const byExtension: ReadonlyMap<string, string> = new Map([
+  ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['gif', 'image/gif'], ['webp', 'image/webp'], ['svg', 'image/svg+xml'],
+  ['md', 'text/markdown'], ['markdown', 'text/markdown'],
+]);
+/** Extensions that name SVG: such a name is never drawn, whatever its stored type or its bytes say. */
+const SVG_EXTENSIONS: ReadonlySet<string> = new Set(['svg', 'svgz']);
 /** Names of text and code drawn as text: plain text, logs, data and the languages a house is likely to hold. */
 const textExtensions = new Set(('txt text log csv tsv json jsonl ndjson yaml yml toml ini cfg conf env xml html htm css scss less '
   + 'js mjs cjs jsx ts mts cts tsx py rb go rs java kt swift c h cc cpp hpp cs php pl lua sh bash zsh fish ps1 sql graphql gql '
@@ -45,13 +50,15 @@ export const TYPE_MAX = 255;
 export function normalType(type: string | null | undefined): string | null {
   // A type longer than a media type can be (127 letters a side, RFC 6838) is no type: a note's stored type is the
   // agent's own words, and only a bounded one is ever drawn.
-  const t = type?.split(';')[0].trim().toLowerCase();
-  if (!t || t.length > TYPE_MAX) return null;
+  // The bound is on the whole stored type, its parameters included, before anything else is done with it.
+  if (!type || type.length > TYPE_MAX) return null;
+  const t = type.split(';')[0].trim().toLowerCase();
+  if (!t) return null;
   return t === 'image/jpg' || t === 'image/pjpeg' ? 'image/jpeg' : t;
 }
 /** The type a file is said to be: the stored one, else the one its name's extension gives; null when neither says. */
 export function claimedType(name: string, stored?: string | null): string | null {
-  return normalType(stored) ?? byExtension[extension(name)] ?? null;
+  return normalType(stored) ?? byExtension.get(extension(name)) ?? null;
 }
 
 /** The image type the first bytes are, by their magic numbers; null for anything else. */
@@ -125,7 +132,8 @@ const textType = (claimed: string | null) => claimed !== null && (claimed.starts
 export function decide(name: string, stored: string | null | undefined, bytes: Uint8Array, size: number = bytes.byteLength): FileDrawing {
   const claimed = claimedType(name, stored);
   const download = (why: DownloadWhy): FileDrawing => ({ drawing: 'download', type: claimed ?? 'application/octet-stream', why, text: null });
-  if (claimed === 'image/svg+xml' || looksSvg(bytes)) return download('svg');
+  // SVG by its name, by the type it is said to be, or by its bytes: each alone is enough.
+  if (SVG_EXTENSIONS.has(extension(name)) || claimed === 'image/svg+xml' || looksSvg(bytes)) return download('svg');
   const sniffed = sniffImage(bytes);
   if (sniffed || (claimed && claimed.startsWith('image/'))) {
     if (!sniffed || claimed !== sniffed) return download(sniffed || IMAGE_TYPES.includes(claimed as ImageType) ? 'mismatch' : 'type');

@@ -12,7 +12,8 @@ export const REPOSITORY_FILE_MAX = LISTING_BYTES_MAX;
 /** One file of a repository at one commit, as read: its bytes, or that GitHub has no such file there (or the path is a
  * directory, a submodule or a link: anything that is not a file's bytes), or that it is larger than the bound. */
 export type RepositoryFile = { state: 'file'; bytes: Buffer } | { state: 'missing' } | { state: 'large'; size: number | null };
-export type RepositoryFileReader = (repo: string, commit: string, path: string) => Promise<RepositoryFile>;
+/** `signal`, when given, cancels the read: aborted, nothing more is sent to GitHub (file-patch.ts, `limitedRead`). */
+export type RepositoryFileReader = (repo: string, commit: string, path: string, signal?: AbortSignal) => Promise<RepositoryFile>;
 /** A path GitHub is asked for: one to twenty segments, none empty, none of dots alone, no control character, at most
  * 1,000 characters (as `change_files` keeps them). */
 export const repositoryPathOk = (path: string) => path.length > 0 && path.length <= 1000 && !/[\u0000-\u001f\u007f]/.test(path)
@@ -33,12 +34,14 @@ function redactBytes(bytes: Buffer, token: string): Buffer {
  * a submodule or a link, which GitHub answers as a listing), are `missing`. The token goes only into the authorization
  * header; any copy of it in the bytes is replaced. Every failure is the same bare error. */
 export function githubFileReader(secrets:Secrets, request:typeof fetch=fetch): RepositoryFileReader {
- return async(repo,commit,path)=>{
+ return async(repo,commit,path,cancel)=>{
   repo=repoId(repo);const [owner,name]=repo.slice(7).split('/');
   if(/^\.+$/.test(owner)||/^\.+$/.test(name)||!COMMIT.test(commit)||!repositoryPathOk(path))throw new Error('GitHub read unavailable');
   try {return await withGitHub(secrets,owner,async token=>{
    if(!token) throw new Error('Missing credential');
-   const signal=AbortSignal.timeout(LISTING_PAGE_MS),search=`?ref=${commit}`,file=`/contents/${encodePath(path)}`;
+   // Cancelled while the credential was read: nothing is sent.
+   cancel?.throwIfAborted();
+   const signal=cancel?AbortSignal.any([AbortSignal.timeout(LISTING_PAGE_MS),cancel]):AbortSignal.timeout(LISTING_PAGE_MS),search=`?ref=${commit}`,file=`/contents/${encodePath(path)}`;
    const init={method:'GET',redirect:'manual',signal,headers:{authorization:'Bearer '+token,accept:'application/vnd.github.raw+json','x-github-api-version':'2022-11-28'}} as const;
    let response=await request(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}${file}${search}`,init);
    if([301,302,307,308].includes(response.status)){
@@ -46,6 +49,7 @@ export function githubFileReader(secrets:Secrets, request:typeof fetch=fetch): R
     const to=new URL(response.headers.get('location')??'','https://api.github.com');
     const by=/^\/repositories\/[1-9][0-9]{0,15}(\/contents\/.*)$/.exec(to.pathname);
     if(to.origin!=='https://api.github.com'||!by||by[1]!==file||to.search!==search||to.username||to.password)throw new Error('GitHub redirect refused');
+    signal.throwIfAborted();
     response=await request(to.href,init);
    }
    if(response.status===404){await response.body?.cancel();return {state:'missing'};}

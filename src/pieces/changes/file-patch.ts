@@ -86,6 +86,20 @@ export function limiter(atOnce: number, waitingMax: number) {
 /** One limit on GitHub reads, shared by every reader given it. */
 export type GitHubLimit = ReturnType<typeof limiter>;
 
+/** One read under `limit` that holds its place at most `GITHUB_PLACE_MS`, the read of the credential included. At that
+ * time the read is cancelled whole: its signal is aborted, so a reader still waiting for its credential sends GitHub
+ * nothing (it looks at the signal before each request) and a request under way is aborted, and only then is the place
+ * given up. GitHub therefore never has more than the limit's reads at once, however slow a credential is. */
+export function limitedRead<T>(limit: GitHubLimit, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return limit(() => {
+    const stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stuck = new Promise<never>((_, fail) => { timer = setTimeout(() => { stop.abort(); fail(new Error('GitHub read too slow')); }, GITHUB_PLACE_MS); timer.unref?.(); });
+    // A read that throws at once is a rejection, as the limiter makes it.
+    return Promise.race([Promise.resolve().then(() => read(stop.signal)), stuck]).finally(() => clearTimeout(timer));
+  });
+}
+
 /** `limit` is the one shared with the `file` brick's reads (../files/board-file.ts), so both together send GitHub at
  * most `GITHUB_AT_ONCE` at once and hold `GITHUB_WAITING_MAX` waiting; a limit of its own when left out. */
 export function changeFilePatches(db: DataDatabase, read: ListingReader | undefined, now: () => number = Date.now, limit: GitHubLimit = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX)) {
@@ -104,12 +118,8 @@ export function changeFilePatches(db: DataDatabase, read: ListingReader | undefi
     if (hit) drop(key);
     const pending = asking.get(key);
     if (pending) return pending;
-    const asked = limit(() => {
-      // The reader's own limit starts once it holds the credential; this one covers the wait for that too.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stuck = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('GitHub read too slow')), GITHUB_PLACE_MS); timer.unref?.(); });
-      return Promise.race([read!(repository, number, n), stuck]).finally(() => clearTimeout(timer));
-    }).then((entries): Listing | 'unavailable' => {
+    // The reader's own limit starts once it holds the credential; this one covers the wait for that too, and cancels it.
+    const asked = limitedRead(limit, signal => read!(repository, number, n, signal)).then((entries): Listing | 'unavailable' => {
       const files: Listing['files'] = new Map();
       let bytes = 0;
       for (const entry of entries) {

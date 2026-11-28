@@ -116,7 +116,8 @@ export const LISTING_BYTES_MAX = 8 * 1024 * 1024;
 export const LISTING_PAGE_MS = 20_000;
 /** One page of GitHub's files list of a pull request, a hundred files at most, each with its patch or none. */
 export type ListingEntries = { filename: string; patch: string | null }[];
-export type ListingReader = (repo: string, number: number, page: number) => Promise<ListingEntries>;
+/** `signal`, when given, cancels the read: aborted, nothing more is sent to GitHub (file-patch.ts, `limitedRead`). */
+export type ListingReader = (repo: string, number: number, page: number, signal?: AbortSignal) => Promise<ListingEntries>;
 const listingPath = (number: number) => new RegExp(`^/repositories/[1-9][0-9]{0,15}/pulls/${number}/files$`);
 /** The body, read only as far as `LISTING_BYTES_MAX`. */
 async function boundedText(response: Response): Promise<string> {
@@ -147,19 +148,22 @@ async function boundedText(response: Response): Promise<string> {
  * is replaced in what GitHub answers before anything is parsed. Nothing is replaced by shape: a patch is source code,
  * and the poll's shape pattern would turn `weighs_in` into `wei[redacted]`. Every failure is the same bare error. */
 export function githubListingReader(secrets:Secrets, request:typeof fetch=fetch): ListingReader {
- return async(repo,number,page)=>{
+ return async(repo,number,page,cancel)=>{
   repo=repoId(repo);const [owner,name]=repo.slice(7).split('/');
   // A name of dots alone would make the address another path of api.github.com.
   if(/^\.+$/.test(owner)||/^\.+$/.test(name)||!Number.isSafeInteger(number)||number<=0||!Number.isSafeInteger(page)||page<=0)throw new Error('GitHub read unavailable');
   try {return await withGitHub(secrets,owner,async token=>{
    if(!token) throw new Error('Missing credential');
-   const signal=AbortSignal.timeout(LISTING_PAGE_MS),search=`?per_page=100&page=${page}`;
+   // Cancelled while the credential was read: nothing is sent.
+   cancel?.throwIfAborted();
+   const signal=cancel?AbortSignal.any([AbortSignal.timeout(LISTING_PAGE_MS),cancel]):AbortSignal.timeout(LISTING_PAGE_MS),search=`?per_page=100&page=${page}`;
    const init={method:'GET',redirect:'manual',signal,headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28'}} as const;
    let response=await request(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/files${search}`,init);
    if([301,302,307,308].includes(response.status)){
     await response.body?.cancel();
     const to=new URL(response.headers.get('location')??'','https://api.github.com');
     if(to.origin!=='https://api.github.com'||!listingPath(number).test(to.pathname)||to.search!==search||to.username||to.password)throw new Error('GitHub redirect refused');
+    signal.throwIfAborted();
     response=await request(to.href,init);
    }
    if(!response.ok){await response.body?.cancel();throw new Error('GitHub read failed');}
