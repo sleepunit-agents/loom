@@ -219,7 +219,8 @@ const unfiledData = (unfiled: unknown[], over: Record<string, Answer> = {}): Rec
 // ── pull, repository ───────────────────────────────────────────────────────────────────────────────────────────
 const change = { id: 'github:hollow-lane/irrigation-controller#39', repository: 'hollow-lane/irrigation-controller', number: 39, url: 'https://github.com/hollow-lane/irrigation-controller/pull/39',
   title: 'Read line pressure at both ends and warn when the far end falls below the head by more than a tenth', state: 'open', draft: false, authorLogin: 'moss-bot',
-  project: 'garden', agent: 'moss', branch: 'moss/pressure-both-ends', headCommit: '4f9c2e1a7b3d5f60819a2b3c4d5e6f708192a3b4', baseBranch: 'main', checks: 'failing', review: 'required', mergeable: 'unknown', waitingOn: 'author' };
+  project: 'garden', agent: 'moss', branch: 'moss/pressure-both-ends', headCommit: '4f9c2e1a7b3d5f60819a2b3c4d5e6f708192a3b4', baseBranch: 'main', checks: 'failing', review: 'required', mergeable: 'unknown', waitingOn: 'author',
+  openedAt: ago(60 * 26), updatedAt: ago(40), closedAt: null };
 const pullData = (over: object = {}, parts: { checks?: unknown[]; people?: unknown[]; tasks?: unknown[]; files?: unknown[]; sync?: unknown[] } = {}): Record<string, Answer> => ({
   ...shared,
   BrickPull: {
@@ -365,7 +366,7 @@ export const scenes: BrickScenes[] = [
     { name: 'default', params: { change: change.id }, data: pullData() },
     { name: 'waiting-on-you', params: { change: change.id }, data: pullData({ checks: 'passing', review: 'approved', mergeable: 'yes', waitingOn: 'you' }, { checks: [] }) },
     { name: 'draft', params: { change: change.id }, only: ['side', 'compact'], data: pullData({ draft: true, checks: 'none', title: 'Sowing calendar: frost dates per bed', project: null, agent: null }, { checks: [], people: [], tasks: [] }) },
-    { name: 'merged', params: { change: change.id }, data: pullData({ state: 'merged', checks: 'passing', review: 'approved', mergeable: 'unknown', waitingOn: 'done' }, { checks: [] }) },
+    { name: 'merged', params: { change: change.id }, data: pullData({ state: 'merged', checks: 'passing', review: 'approved', mergeable: 'unknown', waitingOn: 'done', closedAt: ago(15) }, { checks: [] }) },
     { name: 'flagged', params: { change: change.id }, flag: 'Checks failing', only: ['side', 'compact'], data: pullData() },
     { name: 'file-opened', params: { change: change.id }, only: ['primary'], press: ['src/alerts/far-end.ts'], data: { ...pullData(), ...pullPatch('patch', true) } },
     { name: 'file-no-patch', params: { change: change.id }, only: ['primary'], press: ['src/pressure/read.ts'], data: { ...pullData(), ...pullPatch('none') } },
