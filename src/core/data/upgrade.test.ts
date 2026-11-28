@@ -101,6 +101,26 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('gives every board and blueprint kept before schema 56 the focus layout, and holds the layout to the fixed list', () => {
+    const old = household(55);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO members(id,role,joined_at) VALUES ('m-1','owner','${at}');
+      INSERT INTO conversations(id,agent,venue,place,label,started_at,last_at,turn_count,member) VALUES ('cv-1','art','loom','["th-1"]','Boards','${at}','${at}',0,'m-1');
+      INSERT INTO threads(id,conversation,title,titled_by,pinned,opened_at,last_at,read_seq,working,stop_requested) VALUES ('th-1','cv-1','Boards','member',0,'${at}','${at}',0,0,0);
+      INSERT INTO blueprints(id,agent,member,name,description,parameters,design,created_at) VALUES ('bp-1','art','m-1','Weekly','','[]','[]','${at}');
+      INSERT INTO boards(id,thread,title,blueprint,revision,agent_seen,opened_at,trail_at,changed_at) VALUES ('bd-1','th-1','Old','bp-1',3,2,'${at}','${at}','${at}')`);
+    applyUpgrades(old, 55, () => at, 56);
+    expect(old.prepare('SELECT id,title,blueprint,revision,agent_seen,layout FROM boards').all()).toEqual([{ id: 'bd-1', title: 'Old', blueprint: 'bp-1', revision: 3, agent_seen: 2, layout: 'focus' }]);
+    expect(old.prepare('SELECT id,name,layout FROM blueprints').all()).toEqual([{ id: 'bp-1', name: 'Weekly', layout: 'focus' }]);
+    old.exec(`UPDATE boards SET layout='compare'`);
+    expect(() => old.exec(`UPDATE boards SET layout='gallery'`)).toThrow(/CHECK/);
+    expect(() => old.exec(`UPDATE blueprints SET layout='gallery'`)).toThrow(/CHECK/);
+    const pinned = open(); pinned.exec(shipped(56));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('reads every step kept before schema 55 as a tool step, and keeps the rest of its row', () => {
     const old = household(54);
     old.function('loom_now', () => at);

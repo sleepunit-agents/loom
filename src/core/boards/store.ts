@@ -7,6 +7,7 @@ import { blueprints, boardChanges, boardPlacements, boards, boardThreads, thread
 import { cleanLineOf } from '../line-name.js';
 import { boardBrief, changeSentences, described, moreChanges, titleSaid } from './brief.js';
 import { BLUEPRINTS_MAX, BOARDS_MAX, BOARDS_OPEN_MAX, TOLD_CHANGES_MAX } from './limits.js';
+import type { BoardLayout } from './layouts.js';
 import { live, Refused, type Board, type ChangeRow, type Placement } from './model.js';
 
 export const newBoardId = () => 'bd-' + randomUUID();
@@ -29,7 +30,7 @@ export class BoardStore {
     if (!row) return;
     const placements = this.db.select().from(boardPlacements).where(and(eq(boardPlacements.board, id), isNull(boardPlacements.removedAt))).all()
       .map((p) => this.placement(p));
-    return { id: row.id, title: row.title, revision: row.revision, closed: row.closedAt !== null, placements,
+    return { id: row.id, title: row.title, revision: row.revision, closed: row.closedAt !== null, layout: row.layout, placements,
       thread: row.thread, agentSeen: row.agentSeen };
   }
   /** A thread's boards, in trail order: the open ones as they last joined, then the closed. */
@@ -49,12 +50,12 @@ export class BoardStore {
     const open = this.db.select({ n: count() }).from(boards).where(and(eq(boards.thread, thread), isNull(boards.closedAt))).get()!.n;
     if (open >= BOARDS_OPEN_MAX) throw new Refused(`This thread has ${BOARDS_OPEN_MAX} open boards, the most it may have. Close one, or change one that is open.`);
   }
-  open(input: { thread: string; title: string; blueprint?: string; at: string }): string {
+  open(input: { thread: string; title: string; blueprint?: string; layout: BoardLayout; at: string }): string {
     this.roomOnTrail(input.thread);
     const all = this.db.select({ n: count() }).from(boards).where(eq(boards.thread, input.thread)).get()!.n;
     if (all >= BOARDS_MAX) throw new Refused(`This thread has had ${BOARDS_MAX} boards, the most it may have. Reopen a closed one (boards.list has them) or change one that is open.`);
     const id = newBoardId();
-    this.db.insert(boards).values({ id, thread: input.thread, title: input.title, blueprint: input.blueprint ?? null,
+    this.db.insert(boards).values({ id, thread: input.thread, title: input.title, blueprint: input.blueprint ?? null, layout: input.layout,
       revision: 1, agentSeen: 0, openedAt: input.at, trailAt: input.at, changedAt: input.at }).run();
     return id;
   }
@@ -129,7 +130,7 @@ export class BoardStore {
     const told = this.unseen(board);
     const meanwhile = [...changeSentences(told.board, told.unseen), ...(told.more ? [moreChanges(told.more)] : [])];
     this.db.update(boards).set({ agentSeen: board.revision }).where(eq(boards.id, id)).run();
-    return { board: id, title: titleSaid(board.title), revision: board.revision, closed: board.closed,
+    return { board: id, title: titleSaid(board.title), layout: board.layout, revision: board.revision, closed: board.closed,
       placements: live(board).map((p) => ({ placement: p.id, brick: p.brick, params: p.params, rank: p.rank, flagged: !!p.flagged })),
       described: described(board), meanwhile };
   }
@@ -178,7 +179,7 @@ export class BoardStore {
     if (row) this.db.update(blueprints).set({ usedAt: at, uses: row.uses + 1 }).where(eq(blueprints.id, id)).run();
   }
   /** Saves under a name: a name this agent already uses for this member is replaced and keeps its id and uses. */
-  saveBlueprint(input: { agent: string; member: string; name: string; description: string; parameters: string; design: string; at: string; newId: () => string }): string {
+  saveBlueprint(input: { agent: string; member: string; name: string; description: string; parameters: string; design: string; layout: BoardLayout; at: string; newId: () => string }): string {
     const { agent, member, name, at, newId, ...values } = input;
     const mine = and(eq(blueprints.agent, agent), eq(blueprints.member, member));
     const existing = this.db.select({ id: blueprints.id }).from(blueprints).where(and(mine, eq(blueprints.name, name))).get();

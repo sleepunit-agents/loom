@@ -1402,6 +1402,7 @@ CREATE TABLE `blueprints` (
 	`description` text NOT NULL,
 	`parameters` text NOT NULL,
 	`design` text NOT NULL,
+	`layout` text DEFAULT 'focus' NOT NULL,
 	`created_at` text NOT NULL,
 	`used_at` text,
 	`uses` integer DEFAULT 0 NOT NULL,
@@ -1412,7 +1413,8 @@ CREATE TABLE `blueprints` (
 	CONSTRAINT "blueprints_name_length" CHECK(length("blueprints"."name") between 1 and 80),
 	CONSTRAINT "blueprints_description_length" CHECK(length("blueprints"."description") <= 300),
 	CONSTRAINT "blueprints_parameters_json" CHECK(json_valid("blueprints"."parameters")),
-	CONSTRAINT "blueprints_design_json" CHECK(json_valid("blueprints"."design"))
+	CONSTRAINT "blueprints_design_json" CHECK(json_valid("blueprints"."design")),
+	CONSTRAINT "blueprints_layout_choice" CHECK("blueprints"."layout" in ('focus', 'compare'))
 );
 
 CREATE UNIQUE INDEX `blueprints_agent_member_name` ON `blueprints` (`agent`,`member`,`name`);
@@ -1435,6 +1437,7 @@ CREATE TABLE `boards` (
 	`changed_at` text NOT NULL,
 	`closed_at` text,
 	`shown_at` text,
+	`layout` text DEFAULT 'focus' NOT NULL,
 	FOREIGN KEY (`thread`) REFERENCES `threads`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`blueprint`) REFERENCES `blueprints`(`id`) ON UPDATE no action ON DELETE set null,
 	CONSTRAINT "boards_opened_at_utc" CHECK("boards"."opened_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."opened_at") = "boards"."opened_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."opened_at") = "boards"."opened_at", 0)),
@@ -1443,6 +1446,7 @@ CREATE TABLE `boards` (
 	CONSTRAINT "boards_changed_at_utc" CHECK("boards"."changed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."changed_at") = "boards"."changed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."changed_at") = "boards"."changed_at", 0)),
 	CONSTRAINT "boards_closed_at_utc" CHECK("boards"."closed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."closed_at") = "boards"."closed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."closed_at") = "boards"."closed_at", 0)),
 	CONSTRAINT "boards_title_length" CHECK(length("boards"."title") <= 80),
+	CONSTRAINT "boards_layout_choice" CHECK("boards"."layout" in ('focus', 'compare')),
 	CONSTRAINT "boards_revision_range" CHECK("boards"."revision" >= 1 and "boards"."agent_seen" between 0 and "boards"."revision")
 );
 

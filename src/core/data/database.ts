@@ -497,6 +497,10 @@ const upgrades: readonly (readonly string[])[] = [
   // 55: what a session's step is: a tool step, the agent's own words, or its readable reasoning (docs/specs/boards.md,
   // "A session's steps"). Every step kept before is a tool step, which is what it was.
   [`ALTER TABLE job_trace ADD COLUMN kind text DEFAULT 'tool' NOT NULL CONSTRAINT "job_trace_kind_choice" CHECK("job_trace"."kind" in ('tool', 'words', 'reasoning'))`],
+  // 56: a board's layout, chosen when it is made and never changed, and the layout a blueprint opens its boards in
+  // (docs/specs/boards.md, "Layouts"). Every board and blueprint kept before is the one layout there was, focus.
+  [`ALTER TABLE boards ADD COLUMN layout text DEFAULT 'focus' NOT NULL CONSTRAINT "boards_layout_choice" CHECK("boards"."layout" in ('focus', 'compare'))`,
+   `ALTER TABLE blueprints ADD COLUMN layout text DEFAULT 'focus' NOT NULL CONSTRAINT "blueprints_layout_choice" CHECK("blueprints"."layout" in ('focus', 'compare'))`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

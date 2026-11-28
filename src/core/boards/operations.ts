@@ -12,7 +12,8 @@ import type { conversationBodyScope } from '../conversations/body-scope.js';
 import { catalogue } from './bricks.js';
 import { titleSaid } from './brief.js';
 import { CHANGES_PER_CALL_MAX, PARAMS_JSON_MAX, PARAMS_KEY_MAX, PARAMS_KEYS_MAX, PLACEMENTS_MAX, READ_CHANGES_DEFAULT, READ_CHANGES_MAX, READ_CHANGES_MIN } from './limits.js';
-import { actRow, applyChanges, bigOf, live, designFrom, fill, filled, Refused, TITLE_RULE, validTitle, type Change, type Design } from './model.js';
+import { boardLayouts, layoutCatalogue, type BoardLayout } from './layouts.js';
+import { actRow, applyChanges, bigOf, live, designFrom, fill, filled, placeable, Refused, TITLE_RULE, validTitle, type Change, type Design } from './model.js';
 import { BoardStore, newPlacementId } from './store.js';
 
 type BodyScope = ReturnType<typeof conversationBodyScope>;
@@ -87,14 +88,14 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
 
   operations.register(operation({ name: 'bricks.catalogue', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
     may: (viewer) => !!working(viewer) || viewer.kind === 'member',
-    run: () => ({ bricks: catalogue() }) }));
+    run: () => ({ bricks: catalogue(), layouts: layoutCatalogue() }) }));
 
   operations.register(operation({ name: 'blueprints.list', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
     may: (viewer) => !!working(viewer),
     run(ctx) {
       const { agent, member } = working(ctx.viewer)!;
       return { blueprints: (member ? store.blueprintsOf(agent, member) : []).map((b) => ({ blueprint: b.id, name: b.name, description: b.description,
-        parameters: JSON.parse(b.parameters) as unknown, uses: b.uses })) };
+        parameters: JSON.parse(b.parameters) as unknown, layout: b.layout, uses: b.uses })) };
     } }));
 
   operations.register(operation({ name: 'boards.list', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
@@ -103,13 +104,13 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       const { thread } = working(ctx.viewer)!;
       return { boards: store.inThread(thread).map((row) => {
         const primary = bigOf(live(store.board(row.id)!));
-        return { board: row.id, title: titleSaid(row.title), closed: row.closedAt !== null, trailAt: row.trailAt,
+        return { board: row.id, title: titleSaid(row.title), layout: row.layout, closed: row.closedAt !== null, trailAt: row.trailAt,
           big: primary ? { brick: primary.brick, params: primary.params } : null };
       }) };
     } }));
 
   operations.register(operation({ ...common, name: 'boards.open',
-    input: z.object({ thread: id.optional(), title: title.optional(), blueprint: id.optional(),
+    input: z.object({ thread: id.optional(), title: title.optional(), blueprint: id.optional(), layout: z.enum(boardLayouts).optional(),
       arguments: params.optional(), place: z.object({ brick: z.string().min(1).max(80), params: params.optional() }).strict().optional() }).strict(),
     output: any,
     may: (viewer, input) => !!working(viewer) || (!!input.thread && owns(viewer, input.thread)),
@@ -123,17 +124,23 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       if (!job && (!input.place || input.title || input.blueprint || input.arguments))
         throw new Refused('A member opens a board by placing one brick.');
       let placed: { brick: string; params: Record<string, unknown> }[] = [];
+      // The layout is chosen here, once: no operation changes it later (layouts.ts).
+      let layout: BoardLayout = input.layout ?? 'focus';
       if (input.blueprint) {
+        // A blueprint carries its own layout; giving one too would be a second answer to the same question.
+        if (input.layout) throw new Refused('A blueprint opens its boards in the layout it was saved with. Leave layout out.');
         // Another member's blueprint is answered exactly as one that does not exist.
         const blueprint = job!.member ? store.blueprint(job!.agent, job!.member, input.blueprint) : undefined;
         if (!blueprint) throw new OperationError('denied', 'This agent has no such blueprint.');
+        layout = blueprint.layout;
         placed = fill({ parameters: JSON.parse(blueprint.parameters), design: JSON.parse(blueprint.design) } as Design, input.arguments);
       } else if (input.arguments) throw new Refused('Arguments are for a blueprint.');
       else if (input.place) placed = [{ brick: input.place.brick, params: filled(input.place.brick, input.place.params).params }];
-      const board = store.open({ thread, title: input.title ?? '', blueprint: input.blueprint, at: at(ctx) });
+      placed.forEach((p, i) => placeable(layout, filled(p.brick, p.params).brick, i));
+      const board = store.open({ thread, title: input.title ?? '', blueprint: input.blueprint, layout, at: at(ctx) });
       if (input.blueprint) store.usedBlueprint(input.blueprint, at(ctx));
       const made = placed.map((p, rank) => ({ id: newPlacementId(), brick: p.brick, params: p.params, rank, placedByKind: who, removed: false } as const));
-      const empty = { id: board, title: input.title ?? '', revision: 1, closed: false, placements: [] };
+      const empty = { id: board, title: input.title ?? '', revision: 1, closed: false, layout, placements: [] };
       store.save(empty, { ...empty, placements: [...made] }, [
         { revision: 1, seq: 0, actorKind: who, change: 'open' },
         ...made.map((p, i) => ({ revision: 1, seq: i + 1, actorKind: who, change: 'place' as const, placement: p.id, to: p.rank })),
@@ -162,7 +169,7 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       const { board } = loaded(ctx.viewer, input.board);
       // Whole revisions, oldest first, a bounded number of rows: `more` says to read on from the last revision given.
       const { rows, more } = store.changes(board.id, input.since ?? 0, input.limit ?? READ_CHANGES_DEFAULT);
-      return { board: board.id, title: titleSaid(board.title), revision: board.revision, closed: board.closed,
+      return { board: board.id, title: titleSaid(board.title), layout: board.layout, revision: board.revision, closed: board.closed,
         placements: live(board).map((p) => ({ placement: p.id, brick: p.brick, params: p.params, rank: p.rank })),
         changes: rows, more };
     } }));
@@ -221,7 +228,7 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       const { board } = loaded(ctx.viewer, input.board);
       const design = designFrom(board, input.placements);
       const blueprint = store.saveBlueprint({ ...owner, name: input.name, description: input.description,
-        parameters: JSON.stringify(design.parameters), design: JSON.stringify(design.design), at: at(ctx), newId: () => 'bp-' + randomUUID() });
+        parameters: JSON.stringify(design.parameters), design: JSON.stringify(design.design), layout: board.layout ?? 'focus', at: at(ctx), newId: () => 'bp-' + randomUUID() });
       ctx.changed('blueprints', blueprint);
       return { blueprint, name: input.name, parameters: design.parameters };
     } }));
