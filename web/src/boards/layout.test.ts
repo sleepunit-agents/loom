@@ -75,3 +75,40 @@ describe('the board layout', () => {
     expect(['p0', 'p1', 'p2'].map((id) => rect(narrow.get(id)).x)).toEqual([20, 20, 20]);
   });
 });
+
+describe('a layout with no small place (compare)', () => {
+  const compared = (n: number): Placed[] => Array.from({ length: n }, (_, i) => ({ id: 'p' + i, fits: fits(), big: i === 0 }));
+  it('draws two or three placements big, equal and side by side in rank order, filling the height, nothing folded', () => {
+    for (const n of [2, 3]) {
+      const out = layout(compared(n), wide, 'compare'), slots = compared(n).map((p) => rect(out.get(p.id)));
+      expect(slots.map((s) => s.form)).toEqual(Array(n).fill('primary'));
+      expect(new Set(slots.map((s) => s.w)).size).toBe(1);
+      expect(slots.every((s) => s.y === 0 && s.h === wide.h)).toBe(true);
+      slots.forEach((s, i) => { if (i) expect(s.x).toBe(slots[i - 1].x + s.w + GAP); });
+      expect(slots[0].x).toBeGreaterThanOrEqual(0);
+      expect(slots[n - 1].x + slots[n - 1].w).toBeLessThanOrEqual(wide.w);
+    }
+  });
+  it('ignores which one the server called big: rank alone orders them', () => {
+    const list = compared(2).map((p, i) => ({ ...p, big: i === 1 }));
+    const out = layout(list, wide, 'compare');
+    expect(rect(out.get('p0')).x).toBeLessThan(rect(out.get('p1')).x);
+    expect(rect(out.get('p0')).form).toBe('primary');
+  });
+  it('centres two at no more than the narrower widest', () => {
+    const out = layout(compared(2), { w: 2400, h: 800 }, 'compare'), [a, b] = ['p0', 'p1'].map((id) => rect(out.get(id)));
+    expect([a.w, b.w]).toEqual([900, 900]);
+    expect(a.x).toBe((2400 - 1800 - GAP) / 2);
+  });
+  it('stacks them in rank order on a narrow screen, each the full width, one under the other', () => {
+    const area = { w: 390, h: 600 }, out = layout(compared(3), area, 'compare'), slots = ['p0', 'p1', 'p2'].map((id) => rect(out.get(id)));
+    expect(slots.map((s) => [s.form, s.x, s.w])).toEqual(Array(3).fill(['primary', 0, 390]));
+    slots.forEach((s, i) => { if (i) expect(s.y).toBe(slots[i - 1].y + slots[i - 1].h + GAP); });
+  });
+  it('is the same function: the same input always gives the same output, and focus is the default', () => {
+    expect([...layout(compared(3), wide, 'compare')]).toEqual([...layout(compared(3), wide, 'compare')]);
+    expect([...layout(board(3), wide)]).toEqual([...layout(board(3), wide, 'focus')]);
+    // A layout this page does not know is drawn as focus.
+    expect([...layout(board(3), wide, 'later')]).toEqual([...layout(board(3), wide, 'focus')]);
+  });
+});

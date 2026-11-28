@@ -1159,3 +1159,58 @@ describe('a token asked for from the household brick, when its body goes away wh
     expect(tokenReports()).toEqual([]);
   });
 });
+
+describe('a compare board (docs/specs/boards.md, "Layouts")', () => {
+  const pond = (over?: Partial<Made>) => placed('lanes', { project: 'pond' }, over);
+  const tools = (a: Node) => a.findAll((n) => typeof n.props.className === 'string' && /^board-(maximize|remove|refresh)$/.test(n.props.className)).map((n) => n.props.className);
+  it('draws every brick big, side by side in rank order, with remove and refresh and no maximize, and no folded row', async () => {
+    await one([lanes({ big: true }), pond(), ticket()], { layout: 'compare' });
+    expect(forms()).toEqual(['primary', 'primary', 'primary']);
+    const xs = articles().map((a) => Number(/translate\(([\d.]+)px/.exec(a.props.style.transform)![1]));
+    expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    expect(new Set(articles().map((a) => a.props.style.width)).size).toBe(1);
+    expect(articles().map(tools)).toEqual(Array(3).fill(['board-refresh', 'board-remove']));
+    expect(tree!.root.findAll((n) => n.props.className === 'boards-folded')).toEqual([]);
+    expect(tree!.root.findAll((n) => n.props['data-layout'] === 'compare').map((n) => n.props.className)).toEqual(['boards-field boards-field-all-big']);
+  });
+  it('the same bricks on a focus board keep their maximize and folded row: the controls follow the layout', async () => {
+    await one([lanes({ big: true }), pond(), ticket()], { layout: 'focus' });
+    expect(forms()).toEqual(['primary', 'side', 'side']);
+    expect(articles().map(tools)).toEqual([['board-refresh', 'board-remove'], ['board-refresh', 'board-maximize', 'board-remove'], ['board-refresh', 'board-maximize', 'board-remove']]);
+    expect(tree!.root.findAll((n) => n.props.className === 'boards-folded')).toHaveLength(1);
+  });
+  it('on a phone stacks them in rank order, each the full width, one under the other', async () => {
+    const list = [pond(), lanes({ big: true }), ticket()];
+    await one(list, { layout: 'compare' }, { area: { w: 390, h: 640 } });
+    expect(forms()).toEqual(['primary', 'primary', 'primary']);
+    expect(articles().map((a) => text(a.findByType('small')))).toEqual(['pond', 'garden', 't-7']);
+    const ys = articles().map((a) => Number(/translate\(0px, ([\d.]+)px\)/.exec(a.props.style.transform)![1]));
+    expect(ys[0]).toBe(0);
+    expect(ys[1]).toBeGreaterThan(ys[0]);
+    expect(ys[2]).toBeGreaterThan(ys[1]);
+    expect(articles().map((a) => a.props.style.width)).toEqual([390, 390, 390]);
+  });
+  it('closing it goes back to the board before it on the trail, and nothing is written to that board', async () => {
+    const before = board('b-1', [lanes({ big: true }), ticket()]), compare = board('b-2', [lanes({ big: true }), pond()], { layout: 'compare' });
+    const root = await draw([before, compare], { path: '/app/b/b-2' });
+    expect(location.pathname).toBe('/app/b/b-2');
+    const shownBoard = root.findAll((n) => n.props.className === 'boards-board' && n.props['data-live'] === true && n.props['aria-label'] === 'Lanes');
+    expect(shownBoard).toHaveLength(1);
+    const close = shownBoard[0].findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Close board')[0];
+    await act(async () => close.props.onClick());
+    expect(f.op.mock.calls.filter(([op]) => op.startsWith('boards.')).map(([op, input]) => [op, input])).toEqual([['boards.close', { board: 'b-2' }]]);
+    await feed({ boards: [before, { ...compare, closed: true }] });
+    expect(location.pathname).toBe('/app/b/b-1');
+    expect(forms()).toEqual(['primary', 'side']);
+    // Only the close was called: no change, no maximize, nothing on the board it came back to.
+    expect(f.op.mock.calls.map(([op]) => op).filter((op) => op.startsWith('boards.'))).toEqual(['boards.close']);
+  });
+  it('a focus board closed by the member stays on screen, closed, as ever', async () => {
+    const first = board('b-1', [lanes({ big: true })]), second = board('b-2', [ticket({ big: true })]);
+    const root = await draw([first, second], { path: '/app/b/b-2' });
+    const close = root.findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Close board').at(-1)!;
+    await act(async () => close.props.onClick());
+    await feed({ boards: [first, { ...second, closed: true }] });
+    expect(location.pathname).toBe('/app/b/b-2');
+  });
+});

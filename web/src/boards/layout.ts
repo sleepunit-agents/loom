@@ -1,4 +1,5 @@
-/** The board's layout (docs/specs/boards.md, "The page"): rank, fit and area in; a form and a rectangle out.
+/** The board's layout (docs/specs/boards.md, "The page" and "Layouts"): rank, fit, area and the board's layout in; a
+ * form and a rectangle out.
  * Pure. It reads nothing else, so the same board on the same screen always draws the same way, and nobody,
  * agent or member, ever chooses a rectangle. */
 
@@ -12,6 +13,17 @@ export type Slot =
   | { form: Form; x: number; y: number; w: number; h: number }
   /** No room: shown as its chip in the row at the end of the board. */
   | { form: 'folded' };
+
+/** A board's layouts, as src/core/boards/layouts.ts lists them (src/core/boards/catalogue.test.ts holds the two
+ * equal). `small` is whether the layout has a place for small bricks: the one property the page's controls follow. Where
+ * there is none every placement is drawn big, nothing folds, and there is no maximize or fold control at all. */
+export const boardLayouts = { focus: { small: true, detour: false }, compare: { small: false, detour: true } } as const;
+export type BoardLayout = keyof typeof boardLayouts;
+/** `detour`: the board is a passing view, opened for one look ("scroll to the right, drop them in side by side,
+ * close that and head back", the owner). The member's Close goes back to the board before it on the trail. */
+export const isDetour = (name: string | undefined) => (boardLayouts[name as BoardLayout] ?? boardLayouts.focus).detour;
+/** A layout this page does not know (a newer loom) is drawn as focus until the page is reloaded. */
+export const hasSmallPlace = (name: string | undefined) => (boardLayouts[name as BoardLayout] ?? boardLayouts.focus).small;
 
 export const GAP = 14;
 /** Below this the board is one column: the primary, and everything else folded. */
@@ -30,11 +42,33 @@ function column(out: Map<string, Slot>, list: readonly Placed[], x: number, w: n
   });
 }
 
-/** `placements` in rank order. The big one takes the primary form and never folds. The rest go down one side
- * column in rank order. A board with no big placement is columns of small ones. */
-export function layout(placements: readonly Placed[], area: { w: number; h: number }): Map<string, Slot> {
+/** A layout with no small place: every placement in its primary form, equal and side by side in rank order, as wide
+ * as the area shares out and no wider than the narrowest of their widest; on a narrow screen one under the other in
+ * rank order, each the full width, and the board scrolls. */
+function allBig(out: Map<string, Slot>, placements: readonly Placed[], area: { w: number; h: number }) {
+  if (area.w < ONE_COLUMN) {
+    let y = 0;
+    for (const p of placements) {
+      const h = Math.max(p.fits.primary.height, Math.round(area.h * 0.75));
+      out.set(p.id, { form: 'primary', x: 0, y, w: area.w, h });
+      y += h + GAP;
+    }
+    return out;
+  }
+  const n = placements.length;
+  const w = Math.min((area.w - (n - 1) * GAP) / n, ...placements.map((p) => p.fits.primary.max));
+  const left = (area.w - (n * w + (n - 1) * GAP)) / 2;
+  placements.forEach((p, i) => out.set(p.id, { form: 'primary', x: left + i * (w + GAP), y: 0, w, h: area.h }));
+  return out;
+}
+
+/** `placements` in rank order. In a layout with a small place (focus), the big one takes the primary form and never
+ * folds, and the rest go down one side column in rank order; a board with no big placement is columns of small ones.
+ * In a layout with none (compare), every placement is big: see `allBig`. */
+export function layout(placements: readonly Placed[], area: { w: number; h: number }, board: string = 'focus'): Map<string, Slot> {
   const out = new Map<string, Slot>();
   if (!placements.length) return out;
+  if (!hasSmallPlace(board)) return allBig(out, placements, area);
   const first = placements.find((p) => p.big);
   if (!first) {
     // No brick here can be big: as many equal columns as fit, filled in rank order.
