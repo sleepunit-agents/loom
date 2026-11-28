@@ -130,6 +130,9 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-fold:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
 .board-fold:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
 .board-section > h3:has(> .board-fold[aria-expanded='true']) { margin-bottom: var(--bk-2); }
+/* What a Fold holds stands in the section as if it were written there (Collapsible's content is one element round it):
+   the same air between its parts, and a list straight under the heading is ruled off from it as in any section. */
+.board-section > [data-slot='collapsible-content'] > * + * { margin-top: var(--bk-2); }
 
 .board-placement dl { display: grid; gap: var(--bk-3); }
 .board-placement dd { color: var(--foreground); overflow-wrap: anywhere; min-width: 0; }
@@ -145,7 +148,7 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-rows { display: block; }
 .board-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-3); padding: var(--bk-2) 0; border-top: 1px solid var(--surface-edge); }
 .board-row:first-child { border-top: 0; padding-top: var(--bk-0); }
-.board-section > h3 + .board-rows > .board-row:first-child { border-top: 1px solid var(--surface-edge); padding-top: var(--bk-2); }
+.board-section > h3 + .board-rows > .board-row:first-child, .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row:first-child { border-top: 1px solid var(--surface-edge); padding-top: var(--bk-2); }
 /* A row's title shares its first line with what stands at the row's end; the quiet line under it has the row's whole width. */
 .board-row-main { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: subgrid; min-width: 0; text-align: left; color: inherit; }
 .board-row-title, .board-row-meta { grid-column: 1 / -1; }
@@ -171,7 +174,7 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-row[data-flagged] { position: relative; }
 .board-row[data-flagged] .board-row-title::before { content: ''; position: absolute; left: -.68rem; top: calc(var(--bk-2) + .5lh - 2.5px); width: 5px; height: 5px; border-radius: 50%; background: var(--flag); }
 .board-row[data-flagged]:first-child .board-row-title::before { top: calc(var(--bk-0) + .5lh - 2.5px); }
-.board-section > h3 + .board-rows > .board-row[data-flagged]:first-child .board-row-title::before { top: calc(var(--bk-2) + .5lh - 2.5px); }
+.board-section > h3 + .board-rows > .board-row[data-flagged]:first-child .board-row-title::before, .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row[data-flagged]:first-child .board-row-title::before { top: calc(var(--bk-2) + .5lh - 2.5px); }
 @container (max-width: 22rem) {
   .board-rows:not([data-ends='beside']) > .board-row { grid-template-columns: minmax(0, 1fr); }
   .board-rows:not([data-ends='beside']) > .board-row > .board-row-end { grid-column: 1; grid-row: auto; justify-content: flex-start; margin-top: var(--bk-1); padding-top: 0; }
@@ -480,7 +483,7 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-row .board-note { font-size: var(--bk-sm); }
 .board-placement[data-form='primary'] .board-row { padding-block: var(--bk-25); }
 .board-placement[data-form='primary'] .board-row:first-child { padding-top: var(--bk-0); }
-.board-placement[data-form='primary'] .board-section > h3 + .board-rows > .board-row:first-child { padding-top: var(--bk-25); }
+.board-placement[data-form='primary'] .board-section > h3 + .board-rows > .board-row:first-child, .board-placement[data-form='primary'] .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row:first-child { padding-top: var(--bk-25); }
 
 /* ── What the settings bricks add ─────────────────────────────────────────────────────────────── */
 /* A row that opens in place: its name is the control, a small mark says which way it goes. */

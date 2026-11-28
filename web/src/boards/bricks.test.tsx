@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** What each brick draws (docs/specs/boards.md, "The first bricks"), with the data hook and the operations faked. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';

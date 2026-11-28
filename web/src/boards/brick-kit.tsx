@@ -6,6 +6,7 @@ import { briefTime, fullTime } from '../kit/time';
 import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { LIVE_RELAXED_MS } from '../../../src/core/data/live-pace';
 import type { Form } from './layout';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../pair/ui/collapsible';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -136,9 +137,18 @@ export function Section({ title, count: n, children }: { title: string; count?: 
 }
 
 /** A part of a brick that is read only once it is opened: its heading is the control, and says whether it is open.
- * One name for the part, whichever way it stands; what it holds is drawn under it like any section's. */
+ * One name for the part, whichever way it stands; what it holds is drawn under it like any section's. It is shadcn's
+ * Collapsible (../pair/ui/collapsible.tsx, the chat's own copy: Radix): the heading says which way it stands and which part
+ * it opens (`aria-expanded`, `aria-controls`), and what it holds is not drawn while it is closed. */
 export function Fold({ title, open, onToggle, children }: { title: string; open: boolean; onToggle(): void; children?: ReactNode }) {
-  return <section className="board-section"><h3><button type="button" className="board-fold" aria-expanded={open} onClick={onToggle}>{title}</button></h3>{open && children}</section>;
+  return (
+    <Collapsible asChild open={open} onOpenChange={onToggle}>
+      <section className="board-section">
+        <h3><CollapsibleTrigger asChild><button type="button" className="board-fold">{title}</button></CollapsibleTrigger></h3>
+        <CollapsibleContent>{children}</CollapsibleContent>
+      </section>
+    </Collapsible>
+  );
 }
 
 /** Label and value pairs. A short value sits beside its label; a `wide` one (prose) sits under it. */

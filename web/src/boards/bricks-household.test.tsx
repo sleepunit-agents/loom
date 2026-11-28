@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `household` brick (docs/specs/boards.md, "The first bricks"). The data hook is a fake and so is `fetch`:
  * what is checked is what is drawn, the request loom would receive, and what the board is told. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

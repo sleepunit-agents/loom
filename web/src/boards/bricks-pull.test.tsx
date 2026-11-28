@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The pull brick's link to GitHub and the files its pull request changed (docs/specs/boards.md, "The first
  * bricks"). Its forms, flags and checks are in bricks-drawn.test.tsx. The data hook is a fake. */
 import { afterEach, expect, it, vi } from 'vitest';
