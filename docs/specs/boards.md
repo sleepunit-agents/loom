@@ -111,6 +111,11 @@ _Avoid_: template, layout, saved view
 **Trail**:
 a thread's open boards, left to right, in the order they last joined it.
 
+**Layout**:
+how a board arranges its placements, one of a fixed list, chosen when the board is made and never changed: **focus**
+(one big, the rest small, the rest folded) or **compare** (two or three, all big, side by side). See "Layouts".
+_Avoid_: gallery, grid, view mode
+
 ## Rules
 
 1. **Bricks are the only thing that draws on a board.** The agent sends a brick's name and parameters. It cannot send
@@ -170,7 +175,9 @@ loom repeats it, to a job or to the page, the forbidden characters are left out)
 `blueprint` (the one it was opened from, or null); `revision` (1 when opened; goes up by exactly one for each later
 operation that writes a `board_changes` row); `agent_seen` (a revision; 0 until the agent has been handed the board);
 `opened_at`; `trail_at` (when it last joined the trail: set on open and on reopen); `changed_at`; `closed_at` (null
-while it is on the trail); `shown_at` (when the member last sent a message with this board on screen, or null). A
+while it is on the trail); `shown_at` (when the member last sent a message with this board on screen, or null);
+`layout` (schema 56: `focus` or `compare`, held to the list by a CHECK, `focus` by default; set when the board is
+opened and never written again, see "Layouts"). A
 board is readable by its thread's member and its thread's agent and by nobody else. A
 board is always between one member and one agent. Two members never share one.
 
@@ -196,7 +203,8 @@ shifted by another's `place`, `remove`, `rank` or `maximize` get no rows of thei
 characters, a single clean line, trimmed); `parameters` (JSON: a list of `{name, kind}` in order of first use in the design; kind is one of `session`, `project`,
 `ticket`, `change`, `repository`, `person`, `agent`, `inbox item`, `approval`, `knowledge page`, `knowledge topic`);
 `design` (JSON: an ordered list of `{brick, params}` in rank order, where a record-reference param's value is either
-fixed or `{"open": "<parameter name>"}`); `created_at`; `used_at`; `uses`. A blueprint belongs to its agent and
+fixed or `{"open": "<parameter name>"}`); `layout` (schema 56: the layout of the board it was saved from, which every
+board opened from it has; `focus` by default); `created_at`; `used_at`; `uses`. A blueprint belongs to its agent and
 its member together: it is listed, opened and replaced only by a job of that agent working in a thread of that
 member, in any such thread. A job of the same agent for another member does not see it, cannot open it (its id is
 answered exactly as an unknown one) and cannot replace it by saving under its name, which makes a blueprint of that
@@ -239,15 +247,18 @@ that thread has a `board_threads` row, and only for blueprints of that job's own
 anything else from a body is denied. Where a member may call an operation of the same name, what
 the member may pass is under "For the member".
 
-- `bricks.catalogue()` → for every brick: name, one line on what it shows, parameter schema with defaults, which
+- `bricks.catalogue()` → `layouts`: each layout's name, what it is for, how many placements it holds and whether it
+  has a small place; and `bricks`, for every brick: name, one line on what it shows, parameter schema with defaults, which
   parameters are references and of what kind, link key, whether it can be big, what it flags itself for, and its
   actions. Any member may call it too; it holds nothing private.
 - `blueprints.list()` → every blueprint of this agent for this thread's member: id, name, description, parameters, uses. The agent chooses by
   reading. There is no search in this version.
 - `boards.list()` → every board in the thread, open ones in trail order and then the closed: id, title, open or
   closed, `trail_at`, and its big placement or null.
-- `boards.open({title?, blueprint?, arguments?, place?})` → a new board, last on the trail, at revision 1, with an
-  `open` row. A missing title is empty. `place` is one `{brick, params?}` and cannot be given with a blueprint.
+- `boards.open({title?, layout?, blueprint?, arguments?, place?})` → a new board, last on the trail, at revision 1, with an
+  `open` row. A missing title is empty. `layout` is `focus` (the default) or `compare` ("Layouts"); anything else is
+  refused. With a blueprint the board has the blueprint's layout, and a `layout` given beside one is refused. The
+  placements it is opened with are held to the layout as a `place` is. `place` is one `{brick, params?}` and cannot be given with a blueprint.
   With a blueprint, `arguments` must name every parameter and nothing else, or the call is refused. Each open param is
   filled, each placement is checked against its brick's schema, and if any fails the call is refused and nothing is
   stored. If two filled placements have the same brick and params, the call is refused. The placements are made in
@@ -258,11 +269,14 @@ the member may pass is under "For the member".
     optional (only `repository`'s `project` is); other missing params take the brick's defaults. Without `rank` the
     placement goes last.
     With `rank` r, from 0 to n, it takes rank r and every live placement at r or later moves down one. Refused if,
-    after defaults, a live placement has the same brick and params.
+    after defaults, a live placement has the same brick and params. On a compare board, refused with words when the
+    board already holds three ("A comparison holds two or three bricks…") and when the brick cannot be big ("… has no
+    big form, so it cannot be compared…"). There is no change that sets a layout.
   - `remove {placement}`: live placements after it move up one.
   - `rank {placement, rank}`: rank from 0 to n−1; the ones between shift by one.
   - `title {title}`.
-  - `maximize {placement}`: refused unless the placement's brick can be big, and refused on the big placement. It
+  - `maximize {placement}`: refused on a board whose layout has no small place (compare), where every placement is
+    already big; refused unless the placement's brick can be big, and refused on the big placement. It
     takes the big placement's rank; the placement that was big follows it, first among the small; the rest keep their
     order.
   - `flag {placement}`: sets `flagged_at`. It takes no words. Flagging a flagged placement sets the time again.
@@ -280,7 +294,7 @@ the member may pass is under "For the member".
   naming which live placements to keep, in the order given. `open` maps a record-reference param of that placement to
   a parameter name, for example `{"project": "project"}`; other params cannot be opened and keep their values. Two
   params may share a parameter name only if they are of the same record kind. The save is refused if two entries of
-  the resulting design have the same brick and the same params. Saving under a name this agent already uses for this
+  the resulting design have the same brick and the same params. The blueprint keeps the board's layout. Saving under a name this agent already uses for this
   member replaces that blueprint's description, parameters and design and keeps its `id`, `uses` and `used_at`. A
   name or a description that is not a single clean line is refused.
 
@@ -665,6 +679,45 @@ ids, making it with `comms.open` if it does not exist.
   an Inbox item, Activity's hour strip and filters by who, where and what, the Tasks board's epic filter and
   recently finished lane, the household's time zone and the desktop's display names). Each is a brick, or a part of
   one, to be built when wanted; until then the agent does it, or says it cannot.
+
+## Layouts
+
+Built 2026-11-28 (t-2443). The owner: "comparison is two side by side, and maybe even nothing else but those two";
+"it should also be clear here that that's for comparison. I don't want to kludge it as a gallery or something. if
+we turn out to need a gallery, we make one"; "if you need to change layout, that's almost certainly a new flow.
+scroll to the right, drop them in side by side, close that and head back"; "if we have a place for small shit,
+things can min/max. if we don't, they can't don't even show the control."
+
+- **A fixed list, chosen once.** A board's layout is chosen in `boards.open` and kept for the board's whole life. The
+  list has one home, `src/core/boards/layouts.ts`; the column's CHECK, the page's table (`web/src/boards/layout.ts`,
+  `boardLayouts`) and the catalogue are held to it by `src/core/boards/layouts.test.ts`. No operation changes a
+  board's layout: another arrangement is another board, opened to the right on the trail. A blueprint keeps the
+  layout of the board it was saved from.
+- **focus** is the default and every board made before 2026-11-28: one big placement, the rest small beside it,
+  what does not fit folded (the board described under "The page").
+- **compare** is for comparing two or three things side by side, and for nothing else: it is not a list or a
+  gallery. Each placement is drawn big, all equal, in rank order left to right, and there is nothing else on the
+  board: no small column, no folded row. It holds at most three; a fourth `place` is refused, and so is a brick that
+  cannot be big, both by `boards.change` (and `boards.open`) on the server, with words the agent can act on. The
+  agent may still order them (`rank`) and either party may remove one.
+- **One rule for the controls.** What a placement offers follows one property of its board's layout: whether it has
+  a small place (`small` in both tables). A layout with a small place lets a placement be made big (the maximize
+  control, a folded chip) and folds what does not fit. A layout with none shows no maximize and no minimize or fold
+  control at all, only remove, refresh and the brick's own actions, and the board's `maximize` is refused there. A
+  later layout says which it is and gets the controls with it; nothing is written for compare by name.
+- **The layout function** stays pure: `layout(placements in rank order, area, layout)`, with fits, gives a form and
+  a rectangle for each. With no small place every placement takes the primary form at an equal share of the width,
+  no wider than the narrowest of their widest primaries, centred, the full height; it ignores which placement the
+  server calls big. Below 640 px they stand one under the other in rank order, each the full width and at least
+  three quarters of the board's height, and the board scrolls (`.boards-field-all-big`). At a 1440 px window the
+  board beside the conversation is about 800 px, so three take about 256 px each, under most bricks' primary
+  minimum: the gallery's `compare-three` and `compare-lanes` show how tickets and lanes read there.
+- **Closing a compare board is going back.** The member's Close on a board whose layout is a detour (compare) goes,
+  once loom has closed it, to the board before it on the trail (the one after it when it was first), which is only
+  shown: nothing is written to it. Closing a focus board leaves it on screen, closed, as before.
+- **What the agent is told.** The boards text names both layouts and says what compare is for and that it is not a
+  list or a gallery; a compare board is described with "compare layout (every brick big, side by side)" and with no
+  placement marked big.
 
 ## A restart
 
@@ -1944,9 +1997,28 @@ the thread's member. No model is involved. Each check sets up its own board unle
 29. A job in a thread with the second window is handed the boards text ahead of its mail; where `boards.brief` is
     refused it is handed nothing about boards; in any other venue the call is not made.
 
+**Layouts** (2026-11-28, t-2443)
+
+30. `boards.open` with no layout makes a focus board, with `compare` a compare board, with any other word is
+    refused; `boards.list`, `boards.read` and an agent call's result say the layout; the catalogue lists both and
+    says compare is for comparing two or three things and is not a list or a gallery; no change sets a layout.
+31. On a compare board a fourth `place` is refused, as the agent and as the member; a brick that cannot be big is
+    refused when placed and when opened with; `maximize` is refused for either party; `rank` and `remove` work. A
+    focus board is held to none of this.
+32. `blueprints.save` on a compare board records `compare`; opening that blueprint makes a compare board; a layout
+    given beside a blueprint is refused. A household upgraded to schema 56 has every board and blueprint `focus`,
+    and the column refuses a layout not on the list.
+33. On the page a compare board draws every placement in the primary form, side by side in rank order and equal,
+    with remove and refresh and no maximize, and no folded row; the same bricks on a focus board keep both. At 390 px
+    they stack in rank order, each the full width. The member's Close goes back to the board before it, and the only
+    operation called is the close. The layout function draws two and three side by side, ignores `big`, centres them
+    on a wide area and stacks them on a narrow one.
+
 **Which checks have a suite, 2026-11-27.** In `src/core/boards/model.test.ts` and `operations.test.ts`: 1 (the rows), The session brick's "Why it failed" fact has `web/src/boards/bricks-session-why.test.tsx`: it draws loom's words for a failed session, asks for them in the job read the brick already makes, and draws nothing for a failure with no reason, a session that did not fail, or a small form; that the words reach exactly those who may read the job is in `src/runtime/job-summary.test.ts`.
 3 to 6, 7 (operations only), 8 to 12, 14 to 17 (operations only), 20 (the catalogue only), 24, 26, 27, 28. In
-`web/src/boards/layout.test.ts`: 25 and the layout's rules. In `src/runtime/body-program.test.ts`: 29. In
+`web/src/boards/layout.test.ts`: 25 and the layout's rules. In `src/runtime/body-program.test.ts`: 29. Layouts (30 to 33): `src/core/boards/operations.test.ts` (30 to 32, operations),
+`src/core/data/upgrade.test.ts` (32, the upgrade), `src/core/boards/layouts.test.ts` (one list, the words), `web/src/boards/layout.test.ts` and
+`web/src/boards/page.test.tsx` ("a compare board") for 33, and the gallery's `page.compare-*` shots at desktop and phone width. In
 `web/src/boards/trend.test.ts` and `build.test.ts`: the trend's days and the new-build test.
 In `web/src/boards/threads.test.tsx`: the list of conversations (closed until asked for, Comms' order, working and
 unread, the launcher's keys, arrows, Enter and Escape, a new conversation and its retry), its search (on submit only,
@@ -2421,6 +2493,13 @@ something unrelated, and a second board opens to the right and closes back to th
    session that made something later on... if we look at a closed ticket, having the session that made it makes
    sense to me. at least for a while." "90 sounds good". The steps have their own clock, apart from the Comms keep
    time; see "Sessions" for what that costs and what ends a trace early.
+
+## Decided by the owner, 2026-11-28
+
+9. **A comparison is its own layout, fixed for the board's life.** Two or three bricks side by side and nothing
+   else; not a gallery ("if we turn out to need a gallery, we make one"). A different layout is a new board: "scroll
+   to the right, drop them in side by side, close that and head back". Where a layout has no place for small bricks
+   there is no min/max control at all. See "Layouts".
 
 ## Open
 
