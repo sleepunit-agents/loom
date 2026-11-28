@@ -6,7 +6,12 @@ import { Chip, Confirm, Excerpt, Fact, Facts, Lead, Loading, Problem, Section, S
 import { SessionLatestStep, SessionTrace } from './session-trace';
 
 type SessionJob = { id: string; title: string; state: string; queuedAt: string; usage: { model: string | null; harness: string | null; tools: { name: string; count: number | null }[] | null } | null };
-type SessionDetail = { brief: string | null; logTail: string | null; endedNote: string | null; failedWhy?: string | null; claimedAt: string | null; endedAt: string | null };
+type PlacementOption = { model: string; account: string | null; score: number | null; window: string | null; out: string | null };
+type SessionDetail = { brief: string | null; logTail: string | null; endedNote: string | null; failedWhy?: string | null; claimedAt: string | null; endedAt: string | null;
+  placementDecision?: { outcome: string; reason: string; options: PlacementOption[] | null }[] | null };
+/** One placement looked at, in a line: model, account, and its score with the window that set it, or why it was ruled out. */
+export const placementLine = (o: PlacementOption) => [o.model, o.account ?? 'another account'].join(' · ')
+  + (o.score !== null ? ` · ${o.score}${o.window ? ` (${o.window})` : ''}` : o.out ? ` · ${o.out.replace(/\.$/, '').toLowerCase()}` : '');
 const running = (state: string) => state === 'queued' || state === 'starting' || state === 'running';
 const tone = (state: string): Tone => (running(state) ? 'working' : state === 'done' ? 'good' : state === 'stopped' ? 'muted' : 'bad');
 const lasted = (from: string, to: number) => { const m = Math.max(0, Math.round((to - Date.parse(from)) / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
@@ -25,7 +30,7 @@ export function Session({ params, form, act, raise }: BodyProps) {
     'query BrickSessionReport($c:String!){report:sessionReport(conversation:$c){words}}',
     { c: conversation }, { keep: true, pause: form !== 'primary' || read.data?.cv?.venue !== 'handoff' });
   const more = useDataQuery<{ rows: SessionDetail[] }>(
-    'query BrickSessionJob($agent:String!,$id:String!){rows:jobHistory(agent:$agent,id:$id){brief logTail endedNote failedWhy claimedAt endedAt}}',
+    'query BrickSessionJob($agent:String!,$id:String!){rows:jobHistory(agent:$agent,id:$id){brief logTail endedNote failedWhy claimedAt endedAt placementDecision{outcome reason options{model account score window out}}}}',
     { agent, id: job?.id ?? '' }, { keep: true, pause: !agent || !job || form !== 'primary' });
   const own = useOwnFlag(job?.state, raise, (was, now) => (!running(was) ? null : now === 'done' ? 'Finished' : now === 'stopped' ? 'Stopped' : running(now) ? null : 'Failed'));
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -34,6 +39,8 @@ export function Session({ params, form, act, raise }: BodyProps) {
   if (read.status === 'loading') return <Loading />;
   if (read.status !== 'live' || !job) return <Unavailable what="session" />;
   const detail = more.data?.rows[0], reported = report.status === 'live' ? report.data?.report?.words : null;
+  // Why this machine, model and account: the decision row of the machine that took it (runtime/placement.ts).
+  const taken = detail?.placementDecision?.find((row) => row.outcome === 'taken');
   const tools = [...(job.usage?.tools ?? [])].filter((t) => t.count).sort((a, b) => (b.count ?? 0) - (a.count ?? 0));
   const stop = async () => {
     setBusy(true); setError('');
@@ -62,6 +69,8 @@ export function Session({ params, form, act, raise }: BodyProps) {
         <Facts>
           <Fact label="Result"><span className="board-note">{job.state === 'done' ? 'Its answer is in the conversation.' : running(job.state) ? 'Its answer will arrive in the conversation.' : 'It gave no answer.'}</span></Fact>
           {job.usage?.model && <Fact label="Running on">{[job.usage.harness, job.usage.model].filter(Boolean).join(' · ')}</Fact>}
+          {taken && <Fact wide label="Why here"><span className="board-note">{taken.reason}</span>
+            {taken.options?.length ? <span className="board-placements">{taken.options.map((o, i) => <span key={i}>{placementLine(o)}</span>)}</span> : null}</Fact>}
           {tools.length > 0 && <Fact label="Tools"><span className="board-tool-counts">{tools.slice(0, 12).map((t) => <span key={t.name}>{t.name} ×{t.count}</span>)}</span></Fact>}
         </Facts>
       )}

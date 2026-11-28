@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { afterEach, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { GraphQLString } from 'graphql/index.js';
 import { FakeClock } from '../core/clock.js';
 import { createDataSchema } from '../core/data/database.js';
@@ -90,6 +90,18 @@ it('reads placement on a visible job and keeps private decisions with their jobs
   expect(await (await f.post('alice', query)).json()).toEqual({data: {jobHistory: []}});
   const older = '{ jobHistory(agent:"art", id:"owned", first:1) { id prefers placementDecision { box } } }';
   expect(await (await f.post('alice', older)).json()).toEqual({data: {jobHistory: [{id: 'owned', prefers: null, placementDecision: null}]}});
+});
+it('reads each placement considered with its score, naming the account by its label, and only where usage may be read', async () => {
+  const f = fixture(), decision = [{box: 'worker', outcome: 'taken' as const, reason: 'The most available placement.',
+    options: [{model: 'm', account: 'account', score: 1.4, window: 'week'}, {model: 'm', account: 'gone', score: null, window: null, out: 'Signed out.'}]}];
+  f.db.update(jobs).set({placementDecision: decision}).where(eq(jobs.id, 'private-bob')).run();
+  const query = '{ jobHistory(agent:"art", id:"private-bob", first:1) { placementDecision { box options { model account score window out } } } }';
+  expect(await (await f.post('bob', query)).json()).toEqual({data: {jobHistory: [{placementDecision: [{box: 'worker', options: [
+    {model: 'm', account: 'Account', score: 1.4, window: 'week', out: null}, {model: 'm', account: null, score: null, window: null, out: 'Signed out.'}]}]}]}});
+  const { JobSummaries, jobSummaryFields } = await import('./job-summary.js');
+  const summaries = new JobSummaries(f.db, () => ({ jobs: () => sql`1` }) as never);
+  const hidden = jobSummaryFields(summaries, () => false).jobHistory.resolve(undefined, { agent: 'art', id: 'private-bob' });
+  expect(hidden[0].placementDecision).toEqual([{box: 'worker', outcome: 'taken', reason: 'The most available placement.'}]);
 });
 it('offers only Home summary columns and does not accept raw execution fields', async () => {
   const f = fixture(), body = await (await f.post('house', '{ __type(name:"CurrentJobSummary") { fields { name } } }')).json();
