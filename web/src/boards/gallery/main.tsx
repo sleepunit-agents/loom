@@ -23,6 +23,7 @@ import { pageScenes, type PageScene } from './fixtures/page';
 import type { Scene } from './scenes';
 import '../../pair/screen.css';
 import '../board.css';
+import './kit-before.css';
 import '../board-kit.css';
 import './gallery.css';
 import './gallery-utilities.css';

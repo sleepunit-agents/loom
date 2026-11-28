@@ -17,7 +17,7 @@
 import { useState, type FormEvent } from 'react';
 import { ticketStates } from '../../../src/core/boards/bricks/tickets';
 import { useDataOnce, useDataQuery, type DataQuerySnapshot } from '../data/graphql';
-import { Action, Chip, Few, Lead, Loading, More, Note, Row, Rows, State, words, type Params, type Tone } from './brick-kit';
+import { Action, Chip, Few, Lead, Loading, More, Note, Row, Rows, State, words, type Params, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
 
 type TicketState = (typeof ticketStates)[number];
@@ -106,7 +106,7 @@ export function Tickets({ params, form }: { params: Params; form: Form }) {
   const head = stateWords[state];
   const searchBox = big && (
     <form className="board-search" role="search" aria-label="Search tickets" onSubmit={submit}>
-      <input className="board-input" type="search" aria-label="Search tickets" placeholder="Search tickets…" maxLength={200} value={typed}
+      <Input type="search" aria-label="Search tickets" placeholder="Search tickets…" maxLength={200} value={typed}
         onChange={(e) => { setTyped(e.target.value); if (!e.target.value.trim() && asked) clear(); }} />
       <Action submit disabled={!typed.trim()}>Search</Action>
       {asked && <Action kind="quiet" onClick={clear}>Show the list</Action>}

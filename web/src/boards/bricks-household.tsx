@@ -40,7 +40,7 @@ import { agentOwnership, householdSetupQuery, programLine, programNote, programQ
 import { sessionChange } from '../signin/session-change';
 import { isMember, isRef } from './admin-data';
 import { PortraitRow } from './bricks-household-portrait';
-import { Action, Actions, AskRow, Chip, Fact, Facts, Field, Fold, Lead, Loading, Menu, Note, Opened, Opens, Problem, Row, Rows, Section, Segmented, State, Time, Unavailable, count, type Act, type BodyProps, type Tone } from './brick-kit';
+import { Action, Actions, AskRow, Chip, Fact, Facts, Field, Fold, Lead, Loading, Menu, Note, Opened, Opens, Problem, Row, Rows, Section, Segmented, State, Time, Unavailable, count, type Act, type BodyProps, type Tone, Input } from './brick-kit';
 
 const agentChip = (id: string) => (isRef(id) ? <Chip key={id} place={{ brick: 'agent', params: { agent: id } }}>{id}</Chip> : <span key={id}>{id}</span>);
 const memberChip = (id: string) => (isMember(id) ? <Chip key={id} place={{ brick: 'person', params: { person: 'member:' + id } }}>{id}</Chip> : <span key={id}>{id}</span>);
@@ -224,7 +224,7 @@ function Listed<T>({ title, what, rows, live, id, fields, fieldWords, folded, no
       {!rows.length ? <Note>{none}</Note> : (
         <>
           <form className="board-search" role="search" aria-label={name} onSubmit={submit}>
-            <input className="board-input" type="search" aria-label={name} placeholder={`${name}…`} maxLength={400} autoComplete="off" value={typed}
+            <Input type="search" aria-label={name} placeholder={`${name}…`} maxLength={400} autoComplete="off" value={typed}
               onChange={(event) => { setTyped(event.target.value); if (!event.target.value.trim()) setAsked(''); }} />
             <Action submit disabled={!typed.trim()}>Search</Action>
             {asked && <Action kind="quiet" onClick={() => { setTyped(''); setAsked(''); }}>{`Show every ${what}`}</Action>}

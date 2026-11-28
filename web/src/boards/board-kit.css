@@ -100,19 +100,7 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-placement :is(p, li, dd) a:not([class]) { color: var(--foreground); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: .18em; }
 
 /* A state: a mark and a word. The mark alone carries the tone; the word stays ink. */
-/* (A state written by hand, `className="board-state"`: the look of ./ui/badge.tsx's `dot`, which the kit's State wears, said again for markup that is not the kit's.) */
-.board-state:where(:not([data-slot])) { display: inline-flex; align-items: baseline; gap: var(--bk-15); padding: 0; border-radius: 0; background: none;
-  font-size: var(--bk-sm); line-height: 1.4; color: var(--foreground); white-space: nowrap; }
-.board-state:where(:not([data-slot]))::before { content: ''; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--tone, var(--tone-neutral)); }
-.board-state:where(:not([data-slot]))[data-tone='neutral'] { --tone: var(--tone-neutral); }
-.board-state:where(:not([data-slot]))[data-tone='muted'] { --tone: transparent; color: var(--muted-foreground); }
-.board-state:where(:not([data-slot]))[data-tone='muted']::before { box-shadow: inset 0 0 0 1px var(--faint); }
-.board-state:where(:not([data-slot]))[data-tone='working'], .board-state:where(:not([data-slot]))[data-running='true'] { --tone: var(--tone-working); }
-.board-state:where(:not([data-slot]))[data-tone='waiting'] { --tone: var(--tone-waiting); }
-.board-state:where(:not([data-slot]))[data-tone='good'] { --tone: var(--tone-good); }
-.board-state:where(:not([data-slot]))[data-tone='bad'] { --tone: var(--tone-bad); }
 @keyframes board-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: no-preference) { .board-state:where(:not([data-slot])):is([data-tone='working'], [data-running='true'])::before { animation: board-breathe 2.4s ease-in-out infinite; } }
 
 /* ── Structure ────────────────────────────────────────────────────────────────────────────────────────────── */
 .board-section > h3, .board-placement dt, .board-choice-label, .board-field > span {
@@ -185,19 +173,7 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); margin-top: var(--bk-3); }
 .board-line:first-child { margin-top: 0; }
 .board-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); }
-/* A control written by hand (`className="board-action"`): the look of ./ui/button.tsx, which the kit's Action wears, said
-   again for markup that is not the kit's. gallery/kit.tsx measures that the two are one look. */
-.board-action:where(:not([data-slot])) { font-size: var(--bk-sm); line-height: 1.4; border: 1px solid var(--surface-edge); border-radius: var(--radius-control); padding: var(--bk-15) var(--bk-25); color: var(--foreground); background: transparent; text-align: left; }
-.board-action:where(:not([data-slot])):hover:enabled { border-color: color-mix(in srgb, var(--foreground) 30%, transparent); background: var(--wash); }
 .board-action:focus-visible, .board-seg button:focus-visible, .board-menu:focus-visible, .board-menu-list button:focus-visible, .board-input:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
-.board-action:where(:not([data-slot])):disabled { opacity: .4; }
-.board-action:where(:not([data-slot]))[aria-pressed='true'] { border-color: var(--foreground); font-weight: 500; }
-.board-action:where(:not([data-slot]))[data-kind='primary'] { background: var(--foreground); border-color: var(--foreground); color: var(--canvas-center); font-weight: 500; }
-.board-action:where(:not([data-slot]))[data-kind='primary']:hover:enabled { background: color-mix(in srgb, var(--foreground) 86%, var(--canvas-center)); }
-.board-action:where(:not([data-slot]))[data-kind='quiet'] { border-color: transparent; color: var(--muted-foreground); padding-inline: var(--bk-2); }
-.board-action:where(:not([data-slot]))[data-kind='quiet']:hover:enabled { color: var(--foreground); border-color: transparent; }
-.board-action:where(:not([data-slot]))[data-kind='danger'] { color: var(--tone-bad); border-color: color-mix(in srgb, var(--tone-bad) 45%, transparent); }
-.board-action:where(:not([data-slot]))[data-kind='danger']:hover:enabled { border-color: var(--tone-bad); background: color-mix(in srgb, var(--tone-bad) 9%, transparent); }
 /* The keyboard's ring on a control of the kit's (./ui): the page's own sheet clears every outline (../pair/screen.css), so it is said here once. */
 .board-placement :is([data-slot='button'], [data-slot='input'], [data-slot='textarea'], [data-slot='toggle-group-item'], [data-slot='select-trigger']):focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
 /* The page's focus cue lays a wash of the control's own ink over it (../pair/screen.css); a filled control keeps its fill. */
@@ -218,12 +194,6 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 
 .board-field { display: grid; gap: var(--bk-1); }
 .board-placement label.board-line > span { min-width: 5.5rem; }
-/* A field written by hand (`className="board-input"`): the look of ./ui/input.tsx and ./ui/textarea.tsx, said again for markup that is not the kit's. */
-.board-input:where(:not([data-slot])) { width: 100%; flex: 1; min-width: 8rem; font: inherit; font-size: var(--bk-md); line-height: 1.45; border: 1px solid var(--surface-edge); border-radius: var(--radius-control); padding: var(--bk-15) var(--bk-25);
-  background: color-mix(in srgb, var(--popover) 70%, transparent); color: var(--foreground); }
-.board-input:where(:not([data-slot]))::placeholder { color: var(--faint); }
-.board-input:where(:not([data-slot])):hover:enabled { border-color: color-mix(in srgb, var(--foreground) 22%, transparent); }
-textarea.board-input:where(:not([data-slot])) { display: block; resize: vertical; min-height: 3.6em; field-sizing: content; }
 .board-form { display: grid; gap: var(--bk-3); }
 
 .board-choice { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-1) var(--bk-3); }
@@ -253,13 +223,8 @@ textarea.board-input:where(:not([data-slot])) { display: block; resize: vertical
 @media (prefers-reduced-motion: no-preference) { .board-meter i { transition: width .6s var(--ease-settle); } }
 
 /* A chip: a reference that places its brick. A mark, its words, a hairline round them. */
-/* (A chip written by hand, as the folded row writes its own: the look of ./ui/badge.tsx's `outline`, said again for markup that is not the kit's.) */
-.board-chip:where(:not([data-slot])) { display: inline-flex; align-items: center; gap: var(--bk-15); padding: 0 var(--bk-2); border: 1px solid var(--surface-edge); border-radius: var(--radius-pill);
-  font-size: var(--bk-sm); line-height: 1.5; color: var(--foreground); background: color-mix(in srgb, var(--popover) 75%, transparent); max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 /* A chip's words wrap like any label's; over two lines its ends are still round. */
-.board-chip:where(:not([data-slot])) { border-radius: min(var(--radius-pill), .8rem); }
 .boards-folded .board-chip { white-space: nowrap; max-width: none; }
-.board-chip:where(:not([data-slot])):is(:hover, :focus-visible) { border-color: var(--ring); }
 .board-chip:focus-visible { outline: 0; }
 .board-chip i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--board-accent); }
 .board-chip[data-flagged='true'] { border-color: var(--flag); }

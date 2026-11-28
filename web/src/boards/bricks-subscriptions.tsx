@@ -12,7 +12,7 @@ import { useDeadline } from '../pieces/comms/use-deadline';
 import { accountServices, loginCounts, loginLine, loginState, modelGroups, runtimeAccountsQuery, serviceLevel, serviceNeedsSignIn, subscriptionSetupQuery, subscriptionWords, usagePercent, usageReadStale, weeklyNote, weeklyUsageQuery, windowName,
   type AccountLogin, type RuntimeAccountDetail, type RuntimeAccountsData, type SubscriptionSetup, type WeeklyAccount, type WeeklyDimension } from '../pieces/runtime/model-query';
 import { isMember, isRef } from './admin-data';
-import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, Meter, More, Note, Opened, Opens, Row, Rows, Section, Segmented, State, Time, Unavailable, count, useOwnFlag, type Act, type BodyProps, type Tone } from './brick-kit';
+import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, Meter, More, Note, Opened, Opens, Row, Rows, Section, Segmented, State, Time, Unavailable, count, useOwnFlag, type Act, type BodyProps, type Tone, Input } from './brick-kit';
 
 const share = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
 const dimensions: { value: WeeklyDimension; label: string }[] = [{ value: 'agents', label: 'Agent' }, { value: 'triggers', label: 'Trigger' }, { value: 'conversations', label: 'Conversation' }];
@@ -143,7 +143,7 @@ function Add({ setup, act }: { setup: SubscriptionSetup; act: Act }) {
     <form className="board-form" aria-label="Add a subscription" onSubmit={(event) => void submit(event)}>
       <Facts><Fact label="Owner">{setup.member}</Fact></Facts>
       <Segmented<string> label="Service" value={provider} options={setup.providers.map((p) => ({ value: p, label: p }))} onChange={setProvider} disabled={busy} />
-      <label className="board-field"><span>Label</span><input className="board-input" required maxLength={200} value={label} disabled={busy} onChange={(e) => setLabel(e.target.value)} /></label>
+      <label className="board-field"><span>Label</span><Input required maxLength={200} value={label} disabled={busy} onChange={(e) => setLabel(e.target.value)} /></label>
       {!!setup.machines.length && (
         <div className="board-choice" role="group" aria-label="Machines to sign in on">
           <span className="board-choice-label">Machines to sign in on</span>
@@ -181,7 +181,7 @@ export function Subscriptions({ form, act, raise }: BodyProps) {
       <Lead>{summary}</Lead>
       {primary && rows.length > 0 && (
         <div className="board-pick" role="search">
-          <input className="board-input" type="search" aria-label="Search subscriptions" placeholder="Search subscriptions…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <Input type="search" aria-label="Search subscriptions" placeholder="Search subscriptions…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <Action kind="quiet" pressed={attentionOnly} onClick={() => setAttentionOnly(!attentionOnly)}>Needs attention</Action>
         </div>
       )}

@@ -1,0 +1,34 @@
+/* The look the kit's controls had as plain elements under the kit's names, before they stood on shadcn (development
+   only; ./kit-before.tsx wears it, inside a drawing marked `before`). These rules were ../board-kit.css's own until
+   the last hand-written control was written with a kit word; they are kept here as the measure the kit sheet draws
+   the kit against. It is read before ../board-kit.css, so that sheet's rules for where a control stands still win, as they did. Nothing here ships. */
+:where([data-impl='before']) .board-state { display: inline-flex; align-items: baseline; gap: var(--bk-15); padding: 0; border-radius: 0; background: none;
+  font-size: var(--bk-sm); line-height: 1.4; color: var(--foreground); white-space: nowrap; }
+:where([data-impl='before']) .board-state::before { content: ''; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--tone, var(--tone-neutral)); }
+:where([data-impl='before']) .board-state[data-tone='neutral'] { --tone: var(--tone-neutral); }
+:where([data-impl='before']) .board-state[data-tone='muted'] { --tone: transparent; color: var(--muted-foreground); }
+:where([data-impl='before']) .board-state[data-tone='muted']::before { box-shadow: inset 0 0 0 1px var(--faint); }
+:where([data-impl='before']) .board-state[data-tone='working'], :where([data-impl='before']) .board-state[data-running='true'] { --tone: var(--tone-working); }
+:where([data-impl='before']) .board-state[data-tone='waiting'] { --tone: var(--tone-waiting); }
+:where([data-impl='before']) .board-state[data-tone='good'] { --tone: var(--tone-good); }
+:where([data-impl='before']) .board-state[data-tone='bad'] { --tone: var(--tone-bad); }
+@media (prefers-reduced-motion: no-preference) { :where([data-impl='before']) .board-state:is([data-tone='working'], [data-running='true'])::before { animation: board-breathe 2.4s ease-in-out infinite; } }
+:where([data-impl='before']) .board-action { font-size: var(--bk-sm); line-height: 1.4; border: 1px solid var(--surface-edge); border-radius: var(--radius-control); padding: var(--bk-15) var(--bk-25); color: var(--foreground); background: transparent; text-align: left; }
+:where([data-impl='before']) .board-action:hover:enabled { border-color: color-mix(in srgb, var(--foreground) 30%, transparent); background: var(--wash); }
+:where([data-impl='before']) .board-action:disabled { opacity: .4; }
+:where([data-impl='before']) .board-action[aria-pressed='true'] { border-color: var(--foreground); font-weight: 500; }
+:where([data-impl='before']) .board-action[data-kind='primary'] { background: var(--foreground); border-color: var(--foreground); color: var(--canvas-center); font-weight: 500; }
+:where([data-impl='before']) .board-action[data-kind='primary']:hover:enabled { background: color-mix(in srgb, var(--foreground) 86%, var(--canvas-center)); }
+:where([data-impl='before']) .board-action[data-kind='quiet'] { border-color: transparent; color: var(--muted-foreground); padding-inline: var(--bk-2); }
+:where([data-impl='before']) .board-action[data-kind='quiet']:hover:enabled { color: var(--foreground); border-color: transparent; }
+:where([data-impl='before']) .board-action[data-kind='danger'] { color: var(--tone-bad); border-color: color-mix(in srgb, var(--tone-bad) 45%, transparent); }
+:where([data-impl='before']) .board-action[data-kind='danger']:hover:enabled { border-color: var(--tone-bad); background: color-mix(in srgb, var(--tone-bad) 9%, transparent); }
+:where([data-impl='before']) .board-input { width: 100%; flex: 1; min-width: 8rem; font: inherit; font-size: var(--bk-md); line-height: 1.45; border: 1px solid var(--surface-edge); border-radius: var(--radius-control); padding: var(--bk-15) var(--bk-25);
+  background: color-mix(in srgb, var(--popover) 70%, transparent); color: var(--foreground); }
+:where([data-impl='before']) .board-input::placeholder { color: var(--faint); }
+:where([data-impl='before']) .board-input:hover:enabled { border-color: color-mix(in srgb, var(--foreground) 22%, transparent); }
+:where([data-impl='before']) textarea.board-input { display: block; resize: vertical; min-height: 3.6em; field-sizing: content; }
+:where([data-impl='before']) .board-chip { display: inline-flex; align-items: center; gap: var(--bk-15); padding: 0 var(--bk-2); border: 1px solid var(--surface-edge); border-radius: var(--radius-pill);
+  font-size: var(--bk-sm); line-height: 1.5; color: var(--foreground); background: color-mix(in srgb, var(--popover) 75%, transparent); max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+:where([data-impl='before']) .board-chip { border-radius: min(var(--radius-pill), .8rem); }
+:where([data-impl='before']) .board-chip:is(:hover, :where([data-impl='before']) :focus-visible) { border-color: var(--ring); }

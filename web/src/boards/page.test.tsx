@@ -124,7 +124,9 @@ async function draw(boards: unknown[], at: { path?: string; area?: { w: number; 
 }
 const articles = () => tree!.root.findAllByType('article');
 const forms = () => articles().map((a) => a.props['data-form']);
-const chips = () => tree!.root.findAll((n) => n.props.className === 'boards-folded')[0].findAll((n) => n.props.className === 'board-chip');
+const chips = () => tree!.root.findAll((n) => n.props.className === 'boards-folded')[0]
+  // A folded chip is shadcn's Badge (./ui/badge.tsx): the element it draws wears that component's classes and the page's own name among them.
+  .findAll((n) => typeof n.type === 'string' && String(n.props.className).split(' ').includes('board-chip'));
 const called = (name: string) => f.op.mock.calls.filter(([op]) => op === name).map(([, input]) => input);
 async function click(found: Record<string, unknown>, keys: object = {}) {
   const event = { target: new f.Element(found), metaKey: false, ctrlKey: false, preventDefault: vi.fn(), ...keys };

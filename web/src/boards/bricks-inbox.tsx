@@ -11,7 +11,7 @@ import { memberOperation } from '../data/operation';
 import { inboxPageSize, inboxSelection, retainedInboxItem, useInboxItemWords, useInboxSelection } from '../pieces/attention/inbox-query';
 import { useDeadline } from '../pieces/comms/use-deadline';
 import { currentNotices, errorsFolder, folderWords, from, noticeFolder, rows, stateWord, volumeWords, type InboxItem } from '../pieces/inbox-view/model';
-import { Action, Actions, Chip, Excerpt, Few, Lead, More, Loading, Note, Problem, Row, Rows, State, Time, Unavailable, useOwnFlag, words, type Act, type Params, type Raise, type Tone } from './brick-kit';
+import { Action, Actions, Chip, Excerpt, Few, Lead, More, Loading, Note, Problem, Row, Rows, State, Time, Unavailable, useOwnFlag, words, type Act, type Params, type Raise, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
 
 const folders: readonly (readonly [string, string])[] = [...folderWords, errorsFolder];
@@ -84,7 +84,7 @@ export function Inbox({ params, form, act, raise }: { params: Params; form: Form
       <p className="board-meta">{folders.map(([id, name]) => <span key={id} data-on={id === folder || undefined}>{name} {count(id)}</span>)}</p>
       {folder !== errorsFolder[0] && (
         <div className="board-pick">
-          <input type="search" className="board-input" aria-label="Search asks" placeholder="Search asks" value={typed} onChange={(e) => { setTyped(e.target.value); setOffset(0); }} />
+          <Input type="search" aria-label="Search asks" placeholder="Search asks" value={typed} onChange={(e) => { setTyped(e.target.value); setOffset(0); }} />
           {reading.settling && <span role="status" className="board-note">Searching…</span>}
         </div>
       )}

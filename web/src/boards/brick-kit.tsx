@@ -1,7 +1,7 @@
 /** What every brick's module shares (docs/specs/boards.md, "The first bricks"): the types of a brick's body, the two
  * one-line states, the chip that places another brick, and the watch a brick keeps on its own record. A brick's
  * module imports this file and never another brick's module, so each brick is loaded alone (./bricks.tsx). */
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, type ComponentProps, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { briefTime, fullTime } from '../kit/time';
 import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { LIVE_RELAXED_MS } from '../../../src/core/data/live-pace';
@@ -9,8 +9,8 @@ import type { Form } from './layout';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../pair/ui/collapsible';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
-import { Input } from './ui/input';
-import { Textarea } from './ui/textarea';
+import { Input as UiInput } from './ui/input';
+import { Textarea as UiTextarea } from './ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group';
 
 export type Params = Record<string, string | number | undefined>;
@@ -180,12 +180,16 @@ export const RowTools = ({ children, label }: { children: ReactNode; label: stri
 
 /** The controls of a brick, in one row that wraps. */
 export const Actions = ({ children, label }: { children: ReactNode; label?: string }) => <div className="board-actions" role={label ? 'group' : undefined} aria-label={label}>{children}</div>;
-type ActionProps = { kind?: 'primary' | 'plain' | 'quiet' | 'danger'; children: ReactNode; disabled?: boolean; onClick?(): void; submit?: boolean; pressed?: boolean; label?: string };
+type ActionProps = { kind?: 'primary' | 'plain' | 'quiet' | 'danger'; children: ReactNode; disabled?: boolean; onClick?(): void; submit?: boolean; pressed?: boolean; /** It opens a part of the brick, and says whether that part is open. */ expanded?: boolean; label?: string };
 /** One control. `primary` is the one thing the brick is for; `quiet` steps back; `danger` cannot be undone. It is
  * shadcn's Button (./ui/button.tsx): default, outline, ghost and destructive. */
 const variants = { primary: 'default', plain: 'outline', quiet: 'ghost', danger: 'destructive' } as const;
-export const Action = ({ kind = 'plain', children, disabled, onClick, submit, pressed, label }: ActionProps) => (
-  <Button type={submit ? 'submit' : 'button'} variant={variants[kind]} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-label={label} onClick={onClick}>{children}</Button>
+export const Action = ({ kind = 'plain', children, disabled, onClick, submit, pressed, expanded, label }: ActionProps) => (
+  <Button type={submit ? 'submit' : 'button'} variant={variants[kind]} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-expanded={expanded} aria-label={label} onClick={onClick}>{children}</Button>
+);
+/** A way out of the board that looks like a control: a link to another page of loom (a conversation), worn as an `Action`. */
+export const ActionLink = ({ kind = 'plain', href, children }: { kind?: ActionProps['kind']; href: string; children: ReactNode }) => (
+  <Button asChild variant={variants[kind]} className="board-action" data-kind={kind}><a href={href}>{children}</a></Button>
 );
 /** The question a brick asks before it acts: what will happen, the act in full, and the way back. `Confirm` opens
  * one; a brick that keeps its own asking (one question standing in place of several controls, or steps that are not
@@ -264,13 +268,19 @@ export const Fetching = () => <p role="status" className="board-note">Getting th
 /** A few fields of a long form that belong together, under one small heading. */
 export const Group = ({ title, children }: { title: string; children: ReactNode }) => <fieldset className="board-group"><legend>{title}</legend>{children}</fieldset>;
 
+/** A field alone, where a brick's line holds one that is no labelled `Field` (a search, a number among others, a field
+ * a form reads by its ref): shadcn's Input and Textarea in the kit's look, taking whatever an `input` or a `textarea`
+ * takes. It says its own name (`aria-label`) or stands inside a `label`. */
+export const Input = ({ className, ...props }: ComponentProps<typeof UiInput>) => <UiInput className={className ? `board-input ${className}` : 'board-input'} {...props} />;
+export const Textarea = ({ className, ...props }: ComponentProps<typeof UiTextarea>) => <UiTextarea className={className ? `board-input ${className}` : 'board-input'} {...props} />;
+
 /** A field of words under its label: shadcn's Input, or its Textarea where the words are `long` (./ui). */
 export function Field({ label, value, onChange, long, disabled, placeholder, type, autoFocus }: { label: string; value: string; onChange(value: string): void; long?: boolean; disabled?: boolean; placeholder?: string; type?: string; autoFocus?: boolean }) {
   const shared = { className: 'board-input', 'aria-label': label, value, disabled, placeholder, autoFocus };
   return (
     <label className="board-field">
       <span>{label}</span>
-      {long ? <Textarea {...shared} rows={2} onChange={(e) => onChange(e.target.value)} /> : <Input {...shared} type={type} onChange={(e) => onChange(e.target.value)} />}
+      {long ? <UiTextarea {...shared} rows={2} onChange={(e) => onChange(e.target.value)} /> : <UiInput {...shared} type={type} onChange={(e) => onChange(e.target.value)} />}
     </label>
   );
 }
