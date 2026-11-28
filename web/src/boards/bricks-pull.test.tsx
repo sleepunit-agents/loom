@@ -21,7 +21,8 @@ afterEach(async () => { await act(async () => tree?.unmount()); tree = undefined
 
 const said = (node: Node): string => node.children.map((child) => (typeof child === 'string' ? child : said(child))).join('');
 const change = { id: 'github:acme/app#12', repository: 'acme/app', number: 12, url: 'https://github.com/acme/app/pull/12', title: 'Read the pump twice', state: 'open',
-  draft: false, authorLogin: 'art-bot', project: 'pond', agent: 'art', branch: 'art/pump', headCommit: 'a'.repeat(40), baseBranch: 'next', checks: 'running', review: 'required', mergeable: 'unknown', waitingOn: 'ci' };
+  draft: false, authorLogin: 'art-bot', project: 'pond', agent: 'art', branch: 'art/pump', headCommit: 'a'.repeat(40), baseBranch: 'next', checks: 'running', review: 'required', mergeable: 'unknown', waitingOn: 'ci',
+  openedAt: '2026-11-26T15:00:00Z', updatedAt: '2026-11-27T16:30:00Z', closedAt: null };
 const read = (over: object = {}, more: object = {}) => ({ changes: [{ ...change, ...over }], changeChecks: [], changePeople: [], changeTasks: [], ...more });
 const answer = (data: unknown) => feed.mockImplementation(() => ({ status: 'live', data }));
 async function draw(form: Form, params: Params = { change: change.id }) {
@@ -37,6 +38,21 @@ it('links the pull request to its page on GitHub, in a new tab, in the side and 
   }
   await draw('compact');
   expect(links()).toEqual([]);
+});
+
+it('says when it was opened, and when it was merged or closed, or else last changed, in the primary form', async () => {
+  answer(read());
+  await draw('primary');
+  expect(feed.mock.calls[0][0]).toContain('openedAt updatedAt closedAt');
+  const when = () => tree!.root.findAll((n) => n.props.label === 'When')[0];
+  expect(said(when())).toMatch(/^WhenOpened .+, last changed .+$/);
+  expect(when().findAllByType('time').map((t) => t.props.dateTime)).toEqual(['2026-11-26T15:00:00.000Z', '2026-11-27T16:30:00.000Z']);
+  answer(read({ state: 'merged', closedAt: '2026-11-28T20:42:27Z' }));
+  await draw('primary');
+  expect(said(when())).toMatch(/^WhenOpened .+, merged .+$/);
+  answer(read({ state: 'closed', closedAt: '2026-11-28T20:42:27Z' }));
+  await draw('primary');
+  expect(said(when())).toMatch(/, closed /);
 });
 
 it('draws no link when the stored address is not a GitHub page', async () => {
