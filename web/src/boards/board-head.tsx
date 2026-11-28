@@ -75,7 +75,7 @@ export function subjectCuts(room: Room, shown: number, more: boolean): (number |
 
 /** A subject cut to `cap`: as many of its first characters as fit with the ellipsis, spaces at the cut dropped
  * ("Session…", never "Session …"), so the chip ends where its words do. Without measured prefixes, nothing: the
- * subject is then cut by its CSS (an ellipsis at `cap`). */
+ * subject is then cut by its CSS at `cap`, fading at its end. */
 export function cutSubject(subject: string, size: ChipSize, ellipsis: number, cap: number): string | undefined {
   const at = size.prefixes;
   if (!at || at.length !== subject.length + 1) return undefined;
@@ -94,7 +94,7 @@ const flagOf = (a: Attention) => ` · ${a.flag.charAt(0).toLowerCase()}${a.flag.
 export const attentionWords = (a: Attention) => subjectOf(a) + flagOf(a);
 
 /** A chip's insides: the mark, the subject (which is what shortens, with an ellipsis), and the flag word, whole. */
-/** A chip's cut, if it has one: the subject's words cut where a character ends, or (unmeasured) its CSS width. */
+/** A chip's cut, if it has one: the subject's words cut where a character ends, or (unmeasured) its CSS width, where it fades. */
 type Cut = { words: string } | { width: number };
 const ChipWords = ({ a, cut, subject }: { a: Attention; cut?: Cut; subject?: (el: HTMLSpanElement | null) => void }) => <>
   <i aria-hidden="true" />

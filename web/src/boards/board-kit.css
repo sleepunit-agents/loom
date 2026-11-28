@@ -585,7 +585,10 @@ button.boards-notice-words { text-decoration: underline dotted; text-underline-o
 .boards-head .boards-head-chip { flex: none; max-width: none; }
 .boards-head-panel .boards-head-chip { max-width: 100%; }
 .boards-chip-words { display: flex; min-width: 0; }
-.boards-chip-subject { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The row cuts a subject itself, where a character ends; only where it could not read the layout is a subject cut by
+   its width, and then it fades at its end as the row's other words do (no CSS ellipsis: src/ui/label-wrap.test.ts). */
+.boards-chip-subject { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.boards-chip-subject[style*='max-width'] { mask-image: linear-gradient(90deg, black calc(100% - 1rem), transparent); }
 .boards-chip-flag { flex: none; white-space: pre; }
 .boards-head-ruler { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .boards-head-ruler > div { display: flex; width: max-content; }
