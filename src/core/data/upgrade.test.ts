@@ -101,8 +101,8 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
-  it('gives every board and blueprint kept before schema 56 the focus layout, and holds the layout to the fixed list', () => {
-    const old = household(55);
+  it('gives every board and blueprint kept before schema 57 the focus layout, and holds the layout to the fixed list', () => {
+    const old = household(56);
     old.function('loom_now', () => at);
     old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
       INSERT INTO members(id,role,joined_at) VALUES ('m-1','owner','${at}');
@@ -110,12 +110,30 @@ describe('upgrading a household database', () => {
       INSERT INTO threads(id,conversation,title,titled_by,pinned,opened_at,last_at,read_seq,working,stop_requested) VALUES ('th-1','cv-1','Boards','member',0,'${at}','${at}',0,0,0);
       INSERT INTO blueprints(id,agent,member,name,description,parameters,design,created_at) VALUES ('bp-1','art','m-1','Weekly','','[]','[]','${at}');
       INSERT INTO boards(id,thread,title,blueprint,revision,agent_seen,opened_at,trail_at,changed_at) VALUES ('bd-1','th-1','Old','bp-1',3,2,'${at}','${at}','${at}')`);
-    applyUpgrades(old, 55, () => at, 56);
+    applyUpgrades(old, 56, () => at, 57);
     expect(old.prepare('SELECT id,title,blueprint,revision,agent_seen,layout FROM boards').all()).toEqual([{ id: 'bd-1', title: 'Old', blueprint: 'bp-1', revision: 3, agent_seen: 2, layout: 'focus' }]);
     expect(old.prepare('SELECT id,name,layout FROM blueprints').all()).toEqual([{ id: 'bp-1', name: 'Weekly', layout: 'focus' }]);
     old.exec(`UPDATE boards SET layout='compare'`);
     expect(() => old.exec(`UPDATE boards SET layout='gallery'`)).toThrow(/CHECK/);
     expect(() => old.exec(`UPDATE blueprints SET layout='gallery'`)).toThrow(/CHECK/);
+    const pinned = open(); pinned.exec(shipped(57));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
+  it('adds an empty frozen review record at schema 56 that holds a filed verdict only with its answer erased', () => {
+    const old = household(55);
+    old.function('loom_now', () => at);
+    applyUpgrades(old, 55, () => at, 56);
+    expect(old.prepare('SELECT * FROM frozen_review_results').all()).toEqual([]);
+    old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO jobs(id,agent,title,state,brief,model,started_by_kind,started_by,house_repository,house_file,house_branch,queued_at)
+        VALUES ('job-review','art','Review','running','','m','agent','art','r','Housefile','next','${at}');
+      INSERT INTO frozen_review_results(job,answer,answered_at,tree) VALUES ('job-review',x'00','${at}','same')`);
+    // Filed while its answer is still held: refused. Filed with the answer erased: kept.
+    expect(() => old.exec(`UPDATE frozen_review_results SET verdict='CLEAR',filed_at='${at}'`)).toThrow(/CHECK/);
+    old.exec(`UPDATE frozen_review_results SET verdict='CLEAR',filed_at='${at}',answer=NULL`);
+    expect(() => old.exec(`UPDATE frozen_review_results SET tree='other'`)).toThrow(/CHECK/);
     const pinned = open(); pinned.exec(shipped(56));
     expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
     expect(old.pragma('foreign_key_check')).toEqual([]);

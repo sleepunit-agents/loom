@@ -1402,7 +1402,6 @@ CREATE TABLE `blueprints` (
 	`description` text NOT NULL,
 	`parameters` text NOT NULL,
 	`design` text NOT NULL,
-	`layout` text DEFAULT 'focus' NOT NULL,
 	`created_at` text NOT NULL,
 	`used_at` text,
 	`uses` integer DEFAULT 0 NOT NULL,
@@ -1413,8 +1412,7 @@ CREATE TABLE `blueprints` (
 	CONSTRAINT "blueprints_name_length" CHECK(length("blueprints"."name") between 1 and 80),
 	CONSTRAINT "blueprints_description_length" CHECK(length("blueprints"."description") <= 300),
 	CONSTRAINT "blueprints_parameters_json" CHECK(json_valid("blueprints"."parameters")),
-	CONSTRAINT "blueprints_design_json" CHECK(json_valid("blueprints"."design")),
-	CONSTRAINT "blueprints_layout_choice" CHECK("blueprints"."layout" in ('focus', 'compare'))
+	CONSTRAINT "blueprints_design_json" CHECK(json_valid("blueprints"."design"))
 );
 
 CREATE UNIQUE INDEX `blueprints_agent_member_name` ON `blueprints` (`agent`,`member`,`name`);
@@ -1437,7 +1435,6 @@ CREATE TABLE `boards` (
 	`changed_at` text NOT NULL,
 	`closed_at` text,
 	`shown_at` text,
-	`layout` text DEFAULT 'focus' NOT NULL,
 	FOREIGN KEY (`thread`) REFERENCES `threads`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`blueprint`) REFERENCES `blueprints`(`id`) ON UPDATE no action ON DELETE set null,
 	CONSTRAINT "boards_opened_at_utc" CHECK("boards"."opened_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."opened_at") = "boards"."opened_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."opened_at") = "boards"."opened_at", 0)),
@@ -1446,7 +1443,6 @@ CREATE TABLE `boards` (
 	CONSTRAINT "boards_changed_at_utc" CHECK("boards"."changed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."changed_at") = "boards"."changed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."changed_at") = "boards"."changed_at", 0)),
 	CONSTRAINT "boards_closed_at_utc" CHECK("boards"."closed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."closed_at") = "boards"."closed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."closed_at") = "boards"."closed_at", 0)),
 	CONSTRAINT "boards_title_length" CHECK(length("boards"."title") <= 80),
-	CONSTRAINT "boards_layout_choice" CHECK("boards"."layout" in ('focus', 'compare')),
 	CONSTRAINT "boards_revision_range" CHECK("boards"."revision" >= 1 and "boards"."agent_seen" between 0 and "boards"."revision")
 );
 
@@ -1745,6 +1741,21 @@ CREATE TABLE `change_review_rounds` (
 );
 
 CREATE INDEX `change_review_rounds_history` ON `change_review_rounds` (`change`,`head_commit`,`requested_at`);
+CREATE TABLE `frozen_review_results` (
+	`job` text PRIMARY KEY NOT NULL,
+	`answer` blob,
+	`model` text,
+	`answered_at` text,
+	`tree` text,
+	`verdict` text,
+	`filed_at` text,
+	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "frozen_review_results_answered_utc" CHECK("frozen_review_results"."answered_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "frozen_review_results"."answered_at") = "frozen_review_results"."answered_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "frozen_review_results"."answered_at") = "frozen_review_results"."answered_at", 0)),
+	CONSTRAINT "frozen_review_results_filed_utc" CHECK("frozen_review_results"."filed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "frozen_review_results"."filed_at") = "frozen_review_results"."filed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "frozen_review_results"."filed_at") = "frozen_review_results"."filed_at", 0)),
+	CONSTRAINT "frozen_review_results_tree_choice" CHECK("frozen_review_results"."tree" is null or "frozen_review_results"."tree" in ('same','changed','unreported')),
+	CONSTRAINT "frozen_review_results_filed" CHECK(("frozen_review_results"."filed_at" is null and "frozen_review_results"."verdict" is null) or ("frozen_review_results"."filed_at" is not null and "frozen_review_results"."verdict" in ('CLEAR','BLOCKING','NONE') and "frozen_review_results"."answer" is null))
+);
+
 CREATE TABLE `imported_task_sequence` (
 	`singleton` integer PRIMARY KEY NOT NULL,
 	`last_issued` integer NOT NULL,
