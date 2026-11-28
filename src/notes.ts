@@ -296,8 +296,8 @@ export class Notes {
   }
 }
 
-/** How much of a note's file is read at once when it is checked or streamed: 64 KiB. */
-export const FILE_CHUNK_BYTES = 64 * 1024;
+/** How much of a note's file is read at once when it is checked or streamed: 32 KiB. */
+export const FILE_CHUNK_BYTES = 32 * 1024;
 /** A note's file, checked and open (`Notes.fileOpen`). */
 export interface NoteFileOpen {
   /** The type stored with it, the agent's own words; null when none was. */

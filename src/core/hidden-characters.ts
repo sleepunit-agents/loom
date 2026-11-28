@@ -5,11 +5,12 @@
  * This module has NO imports, so the boards page and the server load the same file and nothing else with it; the
  * page's bundle guard checks that it stays so (web/boards-guard.ts).
  *
- * The list: bidi controls (U+061C, U+200E–200F, U+202A–202E, U+2066–2069); zero-width and invisible characters
- * (U+00AD soft hyphen, U+034F combining grapheme joiner, U+180E Mongolian vowel separator, U+200B–200D, U+2060–2064,
- * U+FEFF); the line and paragraph separators (U+2028–2029); interlinear annotation marks (U+FFF9–FFFB); and the tag
- * characters (U+E0000–E007F). One class, matched a character at a time: it cannot backtrack. */
-export const HIDDEN_CHARACTERS = /[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
+ * The list: every control and format character (Unicode Cc and Cf, the classes a single clean line refuses,
+ * core/line-name.ts: bidi controls, zero-width characters, the soft hyphen, the Mongolian vowel separator, a byte
+ * order mark, interlinear annotation marks, the tag characters in use), the line and paragraph separators
+ * (U+2028-2029), the combining grapheme joiner (U+034F, which is not Cf) and the whole tag block (U+E0000-E007F,
+ * unassigned ones included). One class, matched a character at a time: it cannot backtrack. */
+export const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\u034f\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 
 /** `text` with every hidden character shown as a visible mark, `[U+202E]` (`[U+E0041]` past the first plane). */
 export const markHidden = (text: string) =>

@@ -21,7 +21,7 @@ import { FILE_CHUNK_BYTES, MAX_FILE_BYTES, type NoteFileOpen } from '../../notes
 import { GITHUB_AT_ONCE, GITHUB_WAITING_MAX, LISTING_KEEP_BYTES, LISTING_KEEP_PAGES, PATCH_ANSWER_MS, UNAVAILABLE_KEEP_MS, limitedRead, limiter, tooMany, type GitHubLimit } from '../changes/file-patch.js';
 import { REPOSITORY_FILE_MAX, type RepositoryFile, type RepositoryFileReader } from '../changes/github-file.js';
 import { COMMIT } from '../../apps/merge-target.js';
-import { markHidden } from '../../core/boards/hidden-characters.js';
+import { markHidden } from '../../core/hidden-characters.js';
 import { decide, excerpt, TEXT_DRAWN_MAX, type FileDrawing } from './drawing.js';
 import { fileName, fileSource, type FileSource } from './source.js';
 
@@ -213,7 +213,7 @@ export async function guardFileAddress(c: HonoContext, next: () => Promise<void>
   c.res = answer;
 }
 /** A file's name as a download's: its hidden characters marked as the page marks them (`[U+202E]`,
- * core/boards/hidden-characters.ts), then the safe letters as they are and anything else `_`, and the whole marked
+ * core/hidden-characters.ts), then the safe letters as they are and anything else `_`, and the whole marked
  * name encoded beside it, every byte outside RFC 8187's `attr-char` percent-encoded (`encodeURIComponent` leaves
  * `'()*!` as they are). */
 export const dispositionName = (raw: string) => { const name = markHidden(raw); return `attachment; filename="${name.replace(/[^A-Za-z0-9._ -]/g, '_') || 'file'}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*!]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`; };

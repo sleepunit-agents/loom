@@ -18,7 +18,7 @@ import { useDataOnce } from '../data/graphql';
 import { Reply } from '../pair/reply';
 import { ActionLink, Excerpt, Fact, Facts, Lead, Loading, Note, words, type BodyProps } from './brick-kit';
 import { FILE_KEYS, fileAddress, type FileSourceParams } from './file-address';
-import { markHidden } from '../../../src/core/boards/hidden-characters';
+import { markHidden } from '../../../src/core/hidden-characters';
 
 type BoardFile = {
   state: 'file' | 'unavailable';
@@ -71,7 +71,7 @@ export function sizeWords(bytes: number | null): string {
   return `${n < 10 ? Math.round(n * 10) / 10 : Math.round(n)} ${unit}`;
 }
 /** A name as drawn: every character that would reorder or hide it shown as a visible mark, `[U+202E]`, so a name can
- * never look like another. The list is the server's too (src/core/boards/hidden-characters.ts): a download is saved
+ * never look like another. The list is the server's too (src/core/hidden-characters.ts): a download is saved
  * under the same marked name. */
 export const visibleName = markHidden;
 /** A type as drawn: its hidden characters marked first, then at most `TYPE_DRAWN_MAX` characters of that, marks

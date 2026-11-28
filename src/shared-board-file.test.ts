@@ -20,6 +20,8 @@ import { githubListingReader } from './pieces/changes/github.js';
 import { githubFileReader, REPOSITORY_FILE_MAX } from './pieces/changes/github-file.js';
 import { boardFileFields, boardFileRoute, boardFiles, BUSY_WORDS, dispositionName, FILE_ANSWERS_MAX, FILE_ANSWERS_PER_MEMBER, FILE_GUARD_HEADERS, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
 import { fileSource } from './pieces/files/source.js';
+import { markHidden } from './core/hidden-characters.js';
+import { isCleanLine } from './core/line-name.js';
 import { decide, EXCERPT_BYTES, EXCERPT_LINES, IMAGE_DRAWN_MAX, looksSvg, SVG_SNIFF_BYTES, TEXT_DRAWN_MAX, TYPE_MAX } from './pieces/files/drawing.js';
 
 const clean: (() => unknown)[] = [];
@@ -146,7 +148,8 @@ it('serves an image as its own type and a download as attached bytes, never as a
   }
   // Only an image drawn as one is served as an image.
   for (const name of ['page.html', 'drawing.svg', 'readme.md']) expect((await f.get({ ...note(name), as: 'image' }, alice)).status, name).toBe(404);
-  expect(dispositionName('pump "v2"\r\n.png')).toBe(`attachment; filename="pump _v2___.png"; filename*=UTF-8''pump%20%22v2%22%0D%0A.png`);
+  // A control character is marked as the page would mark it, and the marks themselves made safe.
+  expect(dispositionName('pump "v2"\r\n.png')).toBe(`attachment; filename="pump _v2__U_000D__U_000A_.png"; filename*=UTF-8''pump%20%22v2%22%5BU%2B000D%5D%5BU%2B000A%5D.png`);
 });
 
 it('draws an image only when its bytes are the type it is said to be, and never an SVG', async () => {
@@ -417,6 +420,17 @@ it('saves a download under its name with every hidden character marked, as the p
   expect(dispositionName('invoice‮fdp.exe')).toBe(`attachment; filename="invoice_U_202E_fdp.exe"; filename*=UTF-8''invoice%5BU%2B202E%5Dfdp.exe`);
   expect(dispositionName('a​b­c\u{E0041}d.txt')).toBe(`attachment; filename="a_U_200B_b_U_00AD_c_U_E0041_d.txt"; filename*=UTF-8''a%5BU%2B200B%5Db%5BU%2B00AD%5Dc%5BU%2BE0041%5Dd.txt`);
   expect(dispositionName('plain.md')).toBe(`attachment; filename="plain.md"; filename*=UTF-8''plain.md`);
+  // The list holds every character a single clean line refuses (core/line-name.ts), and the review's others besides.
+  const missed: string[] = [];
+  for (let point = 0; point <= 0xe007f; point = point === 0xffff ? 0xe0000 : point + 1) {
+    const c = String.fromCodePoint(point);
+    if (point >= 0xd800 && point <= 0xdfff) continue;
+    if (!isCleanLine(c) && markHidden(c) === c) missed.push(point.toString(16));
+  }
+  expect(missed).toEqual([]);
+  for (const c of ['\u00ad', '\u034f', '\u180e', '\u2028', '\u2029', '\ufff9', '\ufffb', '\u{e0000}', '\u{e0041}', '\u{e007f}', '\t', '\u0085'])
+    expect(markHidden(c), c.codePointAt(0)!.toString(16)).toMatch(/^\[U\+[0-9A-F]{4,5}\]$/);
+  for (const c of ['a', 'é', '中', '\u{1f600}', ' ']) expect(markHidden(c)).toBe(c);
 });
 
 it('puts the file address\'s guard headers on loom\'s own answers too: a program token\'s 403, an error\'s 503 and the 503 while closing', async () => {

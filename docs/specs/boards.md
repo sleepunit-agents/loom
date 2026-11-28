@@ -1689,7 +1689,7 @@ and its bytes:
 |---|---|---|
 | An image | 5 MiB (`IMAGE_DRAWN_MAX`) | a download (`large`) |
 | Markdown or text | 500 KiB of UTF-8 (`TEXT_DRAWN_MAX`), the whole of it sent to the primary form; the side form is sent the excerpt only. The page draws at most 5,000 lines and 200 KiB of markdown as markdown | a download (`large`) |
-| A note's file, as a download | 10 MiB: what the note store takes (`MAX_FILE_BYTES`), so every note's file is a download. It is never held whole: checked against its manifest a 64 KiB chunk at a time (`FILE_CHUNK_BYTES`, `Notes.fileOpen`), only its first 500 KiB kept for the decision, then streamed from the same open file a chunk at a time | — |
+| A note's file, as a download | 10 MiB: what the note store takes (`MAX_FILE_BYTES`), so every note's file is a download. It is never held whole: checked against its manifest a 32 KiB chunk at a time (`FILE_CHUNK_BYTES`, `Notes.fileOpen`), only its first 500 KiB kept for the decision, then streamed from the same open file a chunk at a time | — |
 | A pull request's file, as a download | 8 MiB: what one read of GitHub takes (`REPOSITORY_FILE_MAX`, as a page of the files list); the read stops at the bound. Served from the kept bytes as views onto them, never copied; nothing clears them | not brought: its name and "over 8 MB", and "Open on GitHub" (the pull request's files) |
 
 **The forms.** Primary: the file's name as the lead, the drawing, and a foot with its type, its size and Download.
@@ -1698,9 +1698,10 @@ faded as an `Excerpt`. Compact: its name, from its own parameters; loom is asked
 once it is on screen (an `IntersectionObserver`; `loading="lazy"`, `decoding="async"`), and the one `img` stays as fit
 and full size switch, so switching asks nothing again. Download is a link that saves (`download`, and a new tab where
 a browser does not save), so a failed answer never takes the board away. A name (and a path's last segment) is drawn
-with its hidden characters as visible marks (`[U+202E]`, `[U+E0041]`): bidi controls, zero-width and invisible
-characters, the line and paragraph separators, annotation marks and the tag characters, one list for the page and a
-download's name (`src/core/boards/hidden-characters.ts`). A type is drawn with the same marks and then cut, so it is at
+with its hidden characters as visible marks (`[U+202E]`, `[U+E0041]`): every control and format character (Unicode
+Cc and Cf, the classes a single clean line refuses: bidi controls, zero-width characters, the soft hyphen, annotation
+marks), the line and paragraph separators, the combining grapheme joiner and the whole tag block, one list for the
+page and a download's name (`src/core/hidden-characters.ts`). A type is drawn with the same marks and then cut, so it is at
 most 80 characters, marks included; a stored type of more than 255 characters, its parameters included, is no type. Where it lives (the note, or the pull request) is the heading's small line. A file that is not there and one the member may not read: "There is no file here to show.", in
 every form. Could not be read: "This file could not be read just now. Close the board and open it again to try
 again." Not drawn: its type and size, why, and Download as the form's primary control.

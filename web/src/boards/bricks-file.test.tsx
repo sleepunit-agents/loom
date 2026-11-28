@@ -9,7 +9,7 @@ const feed = vi.hoisted(() => vi.fn());
 const once = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed, useDataOnce: once }));
 import { brickView, loadBricks, type Params } from './bricks';
-import { markHidden } from '../../../src/core/boards/hidden-characters';
+import { markHidden } from '../../../src/core/hidden-characters';
 import { firstLines, githubHref, LINES_DRAWN, linesCutWords, markdownAsTextWords, MARKDOWN_DRAWN_MAX, missingWords, notServedWords, sizeWords, typeWords, unavailableWords, visibleName, whyWords } from './bricks-file';
 import type { Form } from './layout';
 
