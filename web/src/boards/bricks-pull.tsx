@@ -27,7 +27,7 @@ type Read = {
 };
 /** The fields of the desktop's ChangesView selection, for one change. */
 export const pullQuery = `query BrickPull($id:String!){
-  changes(where:{id:{eq:$id}},limit:1){id repository number url title state draft authorLogin project agent branch headCommit baseBranch checks review mergeable waitingOn}
+  changes(where:{id:{eq:$id}},limit:1){id repository number url title state draft authorLogin project agent branch headCommit baseBranch checks review mergeable waitingOn openedAt updatedAt closedAt}
   changeChecks(where:{change:{eq:$id}}){change name state}
   changePeople(where:{change:{eq:$id}}){change login role}
   changeTasks(where:{change:{eq:$id}}){change task taskRow{id title status}}
@@ -176,6 +176,7 @@ export function Pull({ params, form, act, raise }: { params: Params; form: Form;
         <>
           <Facts>
             <Fact label="Branch"><span><span className="font-mono">{c.branch}</span> into <span className="font-mono">{c.baseBranch}</span>, opened by {c.authorLogin}</span></Fact>
+            <Fact label="When"><span>Opened <Time at={c.openedAt} />{c.closedAt ? <>{c.state === 'merged' ? ', merged ' : ', closed '}<Time at={c.closedAt} /></> : <>, last changed <Time at={c.updatedAt} /></>}</span></Fact>
             <Fact label="Checks"><span className="board-pull-list"><span>{checksWord[c.checks] ?? c.checks}</span>{checks.map((k) => <State key={k.name} tone={checkTone(k.state)}>{checkWord[k.state] ?? k.state}: {k.name}</State>)}</span></Fact>
             <Fact label="Review">{reviewWord[c.review] ?? c.review}</Fact>
             <Fact label="Can be merged">{mergeableWord[c.mergeable] ?? c.mergeable}</Fact>
