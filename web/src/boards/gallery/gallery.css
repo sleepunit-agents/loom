@@ -15,3 +15,12 @@ html, body { margin: 0; }
 .gallery-sheet[data-sheet='primary'] { column-width: 700px; }
 .gallery-sheet[data-sheet='phone'] { column-width: 362px; }
 .gallery .gallery-talk { position: relative; height: auto; border: 1px solid var(--surface-edge); background: color-mix(in srgb, var(--card) 55%, transparent); }
+/* The kit sheet (./kit.tsx): a placement as tall as what it holds, with the room a brick's body has round it. */
+.gallery .kit-box > .board-placement { width: 100%; }
+.gallery .kit-box > .board-placement > div { padding-top: var(--bk-3); overflow: visible; animation: none; }
+.gallery .kit-box > .board-placement[data-form='primary'] > div { padding-top: var(--bk-4); }
+.kit-row > h2 { font-size: .8rem; line-height: 20px; height: 20px; font-weight: 500; color: var(--muted-foreground); margin: 0 0 4px; }
+.kit-row figcaption { line-height: 20px; height: 20px; margin-bottom: 4px; }
+.kit-piece > h1 small { font-size: .8rem; font-weight: 400; color: var(--faint); }
+/* One flat ground under each drawing, so the same control drawn twice is the same pixels wherever it stands on the sheet; and no caret, which blinks. */
+.gallery .kit-box { background: var(--canvas-center); padding: 6px; caret-color: transparent; }
