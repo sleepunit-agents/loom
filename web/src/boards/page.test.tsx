@@ -110,7 +110,7 @@ const feed = (change: Partial<typeof f>) => act(async () => { Object.assign(f, c
 async function draw(boards: unknown[], at: { path?: string; area?: { w: number; h: number }; thread?: string; member?: string } = {}) {
   f.boards = boards; f.area = at.area ?? { w: 1200, h: 800 };
   location.pathname = at.path ?? '/app/boards';
-  await act(async () => { tree = create(h(Page, { member: at.member ?? 'sam', thread: at.thread ?? thread, agent: 'art' }), { createNodeMock: () => ({ get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; } }) }); });
+  await act(async () => { tree = create(h(Page, { member: at.member ?? 'sam', thread: at.thread ?? thread, agent: 'art' }), { createNodeMock: () => ({ get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; }, /* What a Radix part asks of the element it is drawn on (the household brick's Segmented). */ addEventListener() {}, removeEventListener() {} }) }); });
   return tree!.root;
 }
 const articles = () => tree!.root.findAllByType('article');

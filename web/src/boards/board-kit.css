@@ -196,9 +196,9 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-action:where(:not([data-slot]))[data-kind='danger'] { color: var(--tone-bad); border-color: color-mix(in srgb, var(--tone-bad) 45%, transparent); }
 .board-action:where(:not([data-slot]))[data-kind='danger']:hover:enabled { border-color: var(--tone-bad); background: color-mix(in srgb, var(--tone-bad) 9%, transparent); }
 /* The keyboard's ring on a control of the kit's (./ui): the page's own sheet clears every outline (../pair/screen.css), so it is said here once. */
-.board-placement :is([data-slot='button'], [data-slot='input'], [data-slot='textarea']):focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+.board-placement :is([data-slot='button'], [data-slot='input'], [data-slot='textarea'], [data-slot='toggle-group-item']):focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
 /* The page's focus cue lays a wash of the control's own ink over it (../pair/screen.css); a filled control keeps its fill. */
-.board-placement [data-slot='button'][data-variant='default']:focus-visible { background-image: none; }
+.board-placement :is([data-slot='button'][data-variant='default'], [data-slot='toggle-group-item'][data-state='on']):focus-visible { background-image: none; }
 /* Under a finger every control is at least 40 px tall. What sits in a line of words (a chip, a title that opens)
    keeps its look and grows its touch area instead. */
 @media (pointer: coarse) {
@@ -225,11 +225,12 @@ textarea.board-input:where(:not([data-slot])) { display: block; resize: vertical
 
 .board-choice { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-1) var(--bk-3); }
 .board-choice-label { flex: none; min-width: 4.5rem; }
-.board-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--radius-inner); background: var(--wash); }
-.board-seg button { font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-1) var(--bk-25); border-radius: var(--radius-small); color: var(--muted-foreground); text-align: left; }
-.board-seg button:hover:enabled { color: var(--foreground); }
-.board-seg button[aria-pressed='true'] { background: var(--popover); color: var(--foreground); box-shadow: var(--shadow-raised); }
-.board-seg button:disabled { opacity: .45; }
+/* Choices written by hand (`className="board-seg"`, where several may be pressed at once): the look of ./ui/toggle-group.tsx, said again for markup that is not the kit's. */
+.board-seg:where(:not([data-slot])) { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--radius-inner); background: var(--wash); }
+.board-seg:where(:not([data-slot])) button { font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-1) var(--bk-25); border-radius: var(--radius-small); color: var(--muted-foreground); text-align: left; }
+.board-seg:where(:not([data-slot])) button:hover:enabled { color: var(--foreground); }
+.board-seg:where(:not([data-slot])) button[aria-pressed='true'] { background: var(--popover); color: var(--foreground); box-shadow: var(--shadow-raised); }
+.board-seg:where(:not([data-slot])) button:disabled { opacity: .45; }
 .board-menu { display: inline-flex; align-items: center; gap: var(--bk-15); font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2) var(--bk-15) var(--bk-25); border: 1px solid var(--surface-edge); border-radius: var(--radius-control); color: var(--foreground); text-align: left; }
 .board-menu:hover:enabled { background: var(--wash); }
 .board-menu svg { flex: none; width: .8rem; height: .8rem; fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }

@@ -10,6 +10,7 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
+import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group';
 
 export type Params = Record<string, string | number | undefined>;
 export type Place = { brick: string; params: Params };
@@ -265,16 +266,17 @@ export function Field({ label, value, onChange, long, disabled, placeholder, typ
 }
 
 type Option<T> = { value: T; label: string };
-/** One of a few fixed choices, all in view: a segmented row. For more than a handful, `Menu`. */
+/** One of a few fixed choices, all in view: a segmented row. For more than a handful, `Menu`. It is shadcn's
+ * ToggleGroup holding one choice (./ui/toggle-group.tsx): a radio group, one stop for Tab, the arrow keys between its choices. */
 export function Segmented<T extends string | number>({ label, value, options, onChange, disabled, bare }: { label: string; value: T; options: readonly Option<T>[]; onChange(value: T): void; disabled?: boolean; /** Draw no label: the group is still named. */ bare?: boolean }) {
+  // One choice is always held: pressing the chosen one again (Radix would let it go) changes nothing.
+  const choose = (next: string) => { const option = options.find((o) => String(o.value) === next); if (option && option.value !== value) onChange(option.value); };
   return (
     <div className="board-choice" role="group" aria-label={label}>
       {!bare && <span className="board-choice-label">{label}</span>}
-      <span className="board-seg">
-        {options.map((option) => (
-          <button type="button" key={String(option.value)} aria-pressed={option.value === value} disabled={disabled} onClick={() => onChange(option.value)}>{option.label}</button>
-        ))}
-      </span>
+      <ToggleGroup type="single" className="board-seg" value={String(value)} onValueChange={choose} disabled={disabled}>
+        {options.map((option) => <ToggleGroupItem key={String(option.value)} value={String(option.value)}>{option.label}</ToggleGroupItem>)}
+      </ToggleGroup>
     </div>
   );
 }
