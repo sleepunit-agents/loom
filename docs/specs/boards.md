@@ -1534,8 +1534,9 @@ dark and light, and writes one sheet a piece with the pixels that differ, counte
 and those a person would see (a channel off by more than 24 of 255). Measured 2026-11-28: `Action` (42 drawings),
 `Field` (24) and `State` (8) have no pixel a person would see differ from before; a pointed-at `Chip` differs in
 20 to 33 corner pixels of its edge; and every brick's contact sheet, in every form and both schemes, differs from
-the build before only in the clock times its fixtures print. Stock shadcn differs from the kit in 40% to 99% of
-a drawing's pixels: taller controls, a larger type size, filled destructive buttons, boxes round alerts.
+the build before only in the clock times its fixtures print. Stock shadcn, at each piece's worst drawing, differs from the kit
+visibly in a tenth (`Loading`) to two thirds (`Asking`) of the pixels: taller controls, a larger type size, filled
+destructive buttons, boxes round alerts and questions.
 
 **A side form is a glance (design pass 2, 2026-11-27).** It holds the few facts that say where the record stands and
 at most its main action, and it fits its height without scrolling for ordinary content; everything else is in the
