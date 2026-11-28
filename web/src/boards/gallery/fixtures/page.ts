@@ -7,7 +7,7 @@ import { open, thread, threadsData } from './attention';
 import { ago } from './time';
 
 /** The board's header row as a scene draws it (../../board-head.tsx): how many chips, and which notices. */
-export interface HeadScene { /** A list the scene opens once drawn: the chips' +N or count, or the notices. */ open?: 'more' | 'notices'; chips: number; tokens?: TokenNotice[]; stale?: boolean; lost?: number; getting?: boolean; heading?: string; closed?: boolean }
+export interface HeadScene { /** A list the scene opens once drawn: the chips' +N or count, or the notices. */ open?: 'more' | 'notices'; chips: number; tokens?: TokenNotice[]; stale?: boolean; lost?: number; getting?: boolean; heading?: string; closed?: boolean; /** The board's width on a desktop, if not 880. */ width?: number; /** Chips of the scene's own, in place of the first `chips` of `attention`. */ items?: Attention[] }
 /** What a page scene draws: the conversation's header, the board's header row, or a placement that lost its body. */
 export interface PageScene extends Scene { part: 'header' | 'board-head' | 'fetching' | 'lost'; /** The header's room, tall enough for what opens under it. */ height?: number; head?: HeadScene }
 const id = 'th:beds';
@@ -56,4 +56,16 @@ export const headScenes: PageScene[] = [
   headScene('head-everything', { chips: 9, tokens: [token('pump-laptop', 'unknown')], stale: true, lost: 1, getting: true }),
   headScene('head-long-title', { chips: 2, heading: 'Watering the raised beds before the frost, and the pump that keeps tripping' }),
   headScene('head-closed', { chips: 0, closed: true }),
+  // How many chips really fit, by the board's width (t-2428): a narrow board beside a wide conversation, the usual
+  // one, and a wide one; and chips whose subjects must shorten, their flag words whole.
+  headScene('head-two-w560', { chips: 2, width: 560 }),
+  headScene('head-nine-w560', { chips: 9, width: 560 }),
+  headScene('head-nine-w1180', { chips: 9, width: 1180 }),
+  headScene('head-nine-w1500', { chips: 9, width: 1500 }),
+  headScene('head-everything-w1180', { chips: 9, width: 1180, tokens: [token('pump-laptop', 'unknown')], stale: true, lost: 1, getting: true }),
+  headScene('head-long-subjects', { chips: 3, width: 720, items: [
+    { id: 'q-1', title: 'Pull request', sub: 'sleepunit-agents/loom#2361', flag: 'Look here' },
+    { id: 'q-2', title: 'Question', sub: 'which pump should the raised beds use', flag: 'Waiting on you' },
+    { id: 'q-3', title: 'Checks', sub: 'loom#2390 unit and browser', flag: 'Failed' },
+  ] }),
 ];

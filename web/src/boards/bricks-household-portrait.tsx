@@ -17,7 +17,7 @@ import type { portraitOutcomes } from '../../../src/core/boards/bricks/household
 import { MemberOperationError, memberOperation } from '../data/operation';
 import { newId } from '../data/id';
 import { METADATA_LIMIT_WORDS, SHEET_LIMIT_WORDS, portraitRefusal, readPortraitFiles, type PortraitInput } from '../pieces/household/portrait-request';
-import { Action, Actions, Note, Opened, Opens, Problem, Row, type Act } from './brick-kit';
+import { Action, Actions, Note, Opened, Opens, Problem, Row, type Act, Input } from './brick-kit';
 
 type Request = { id: string; input: PortraitInput };
 type Outcome = (typeof portraitOutcomes)[number];
@@ -31,7 +31,7 @@ function FileField({ label, accept, disabled, choose }: { label: string; accept:
   return (
     <label className="board-field">
       <span>{label}</span>
-      <input className="board-input" type="file" aria-label={label} accept={accept} disabled={disabled} onChange={(event) => choose(event.target.files?.[0] ?? null)} />
+      <Input type="file" aria-label={label} accept={accept} disabled={disabled} onChange={(event) => choose(event.target.files?.[0] ?? null)} />
     </label>
   );
 }

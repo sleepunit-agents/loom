@@ -10,7 +10,7 @@ import { memberOperation } from '../data/operation';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { freshWord, shownPages, type PageRow } from '../pieces/knowledge/model';
-import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Section, State, Time, Unavailable, count, freshTone, pageChip, words, type Act, type Params } from './brick-kit';
+import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Section, State, Time, Unavailable, count, freshTone, pageChip, words, type Act, type Params, Input, Textarea } from './brick-kit';
 import type { Form } from './layout';
 
 type Match = { slug: string; title: string; domain: string; updated: string; verified_at: string | null };
@@ -46,8 +46,8 @@ function AddPage({ act, topic }: { act: Act; topic: string }) {
       {(['title', 'domain', 'body', 'source'] as const).map((field) => (
         <label key={field} className="board-field"><span>{label[field]}</span>
           {field === 'body'
-            ? <textarea className="board-input" rows={3} required value={draft.body} disabled={busy} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
-            : <input className="board-input" type={field === 'source' ? 'url' : 'text'} required={field !== 'source'} maxLength={field === 'source' ? 4000 : 200} value={draft[field]} disabled={busy}
+            ? <Textarea rows={3} required value={draft.body} disabled={busy} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+            : <Input type={field === 'source' ? 'url' : 'text'} required={field !== 'source'} maxLength={field === 'source' ? 4000 : 200} value={draft[field]} disabled={busy}
                 onChange={(e) => setDraft({ ...draft, [field]: e.target.value })} />}
         </label>
       ))}
@@ -93,7 +93,7 @@ export function Knowledge({ params, form, act }: { params: Params; form: Form; a
       </div>
       {big && (
         <form className="board-search" role="search" onSubmit={submit}>
-          <input className="board-input" type="search" aria-label="Search knowledge" placeholder="Search knowledge…" maxLength={400} value={typed} onChange={(e) => { setTyped(e.target.value); if (!e.target.value.trim()) setAsked(''); }} />
+          <Input type="search" aria-label="Search knowledge" placeholder="Search knowledge…" maxLength={400} value={typed} onChange={(e) => { setTyped(e.target.value); if (!e.target.value.trim()) setAsked(''); }} />
           <Action submit disabled={!typed.trim()}>Search</Action>
           {asked && <Action kind="quiet" onClick={() => { setTyped(''); setAsked(''); }}>Show the list</Action>}
         </form>

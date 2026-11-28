@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
 import { Reply } from '../pair/reply';
-import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, State, Time, Unavailable, actorChip, count, useOwnFlag, words, type BodyProps, type Tone } from './brick-kit';
+import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, State, Time, Unavailable, actorChip, count, useOwnFlag, words, type BodyProps, type Tone, Input } from './brick-kit';
 import { useTicketMore } from './bricks-ticket-edit';
 import type { Form } from './layout';
 import { useTicketAction } from './ticket-action';
@@ -86,7 +86,7 @@ export function Ticket({ params, form, act, raise }: BodyProps) {
       {big && controls}
       {closing && (
         <form className="board-form" onSubmit={(e) => void close(e)}>
-          <input className="board-input" aria-label="Why it is closed" placeholder="Why is it closed?" value={reason} autoFocus onChange={(e) => setReason(e.target.value)} />
+          <Input aria-label="Why it is closed" placeholder="Why is it closed?" value={reason} autoFocus onChange={(e) => setReason(e.target.value)} />
           <Actions><Action submit kind="primary" disabled={busy || !reason.trim()}>Close ticket</Action><Action kind="quiet" onClick={() => setClosing(false)}>Cancel</Action></Actions>
         </form>
       )}

@@ -10,7 +10,7 @@ import { memoryQueries, type KnowledgePage as Page } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { Reply } from '../pair/reply';
 import { freshWord } from '../pieces/knowledge/model';
-import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, Segmented, State, Time, Unavailable, freshTone, pageChip, words, type Act, type Params } from './brick-kit';
+import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, Segmented, State, Time, Unavailable, freshTone, pageChip, words, type Act, type Params, Input } from './brick-kit';
 import type { Form } from './layout';
 
 type Kind = (typeof knowledgeAnnotations)[number];
@@ -113,7 +113,7 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
             <form className="board-form" aria-label="Annotate page" onSubmit={(e) => void annotate(e)}>
               <Segmented<Kind> bare label="Annotation type" value={kind} options={kinds} onChange={setKind} disabled={busy} />
               <div className="board-knowledge-add">
-                <input className="board-input" aria-label="Annotation" placeholder="Add an annotation…" maxLength={4000} value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} />
+                <Input aria-label="Annotation" placeholder="Add an annotation…" maxLength={4000} value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} />
                 <Action submit disabled={busy || !draft.trim()}>Save annotation</Action>
               </div>
             </form>

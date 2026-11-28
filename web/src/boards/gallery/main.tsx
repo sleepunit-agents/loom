@@ -6,6 +6,7 @@
  *   ?sheet=side|compact|primary|phone   one contact sheet: every brick's `default` scene in that form
  *   ?brick=<name>            only that brick's scenes (`page`: the parts of the page that are no brick)
  *   ?tall                    a primary form as tall as what it holds, so a shot shows the whole of a long one
+ *   ?kit, ?kit=action,field  the kit sheet (./kit.tsx): the kit's pieces beside what they were and beside shadcn's own
  * With no `sheet`, every scene of every brick is drawn in all its forms. Each drawing is a <figure data-shot>, which
  * is what web/scripts/gallery-shots.mjs photographs. */
 import { Suspense, useEffect, useRef, type ReactNode } from 'react';
@@ -16,14 +17,17 @@ import type { Form } from '../layout';
 import { PlacementFrame } from '../placement';
 import { BridgeReceipt, ThreadHead, ThreadStop, ThreadSwitch } from '../threads';
 import { SceneContext } from './fake-graphql';
+import { KitSheet } from './kit';
 import { all, groups } from './fixtures';
 import { attention, headScenes, pageScenes, type PageScene } from './fixtures/page';
 import { BoardHead } from '../board-head';
 import type { Scene } from './scenes';
 import '../../pair/screen.css';
 import '../board.css';
+import './kit-before.css';
 import '../board-kit.css';
 import './gallery.css';
+import './gallery-utilities.css';
 
 const query = new URLSearchParams(location.search);
 const scheme = query.get('scheme');
@@ -96,7 +100,7 @@ function Shot({ brick, scene, form }: { brick: string; scene: Scene; form: Drawn
  * under it for the list it opens, which lies over the board. */
 function HeadShot({ scene }: { scene: PageScene }) {
   const head = scene.head!, box = useRef<HTMLElement>(null);
-  const phone = innerWidth < 640, width = phone ? innerWidth : 880;
+  const phone = innerWidth < 640, width = phone ? innerWidth : head.width ?? 880;
   useEffect(() => {
     if (!head.open) return;
     const press = setTimeout(() => box.current?.querySelector<HTMLButtonElement>(head.open === 'more' ? '.boards-head-more' : '.boards-notice-fold')?.click(), 100);
@@ -106,7 +110,7 @@ function HeadShot({ scene }: { scene: PageScene }) {
     <figure data-shot={`page.${scene.name}.${phone ? 'phone' : 'desktop'}`}>
       <figcaption><b>page</b> {scene.name} · {phone ? 'phone' : 'desktop'}</figcaption>
       <section ref={box} className="boards-board gallery-board" aria-label="Board" style={{ width, height: scene.height ?? 200 }}>
-        <BoardHead heading={head.heading ?? 'Garden'} attention={attention.slice(0, head.chips)} onJump={() => {}} notices stale={!!head.stale} reload={() => {}}
+        <BoardHead heading={head.heading ?? 'Garden'} attention={head.items ?? attention.slice(0, head.chips)} onJump={() => {}} notices stale={!!head.stale} reload={() => {}}
           lost={head.lost ?? 0} onTryAll={() => {}} getting={!!head.getting} closed={!!head.closed} onClose={() => {}} onReopen={() => {}} tokenNotices={head.tokens ?? []} />
         <div className="boards-field gallery-field" />
       </section>
@@ -148,6 +152,7 @@ function PageShot({ scene }: { scene: PageScene }) {
 
 function Gallery() {
   const sheet = query.get('sheet') as Drawn | null, only = query.get('brick');
+  if (query.has('kit')) return <KitSheet only={(query.get('kit') ?? '').split(',').filter(Boolean)} />;
   const missing = Object.keys(bricks).filter((name) => !all.some((b) => b.brick === name));
   if (sheet) {
     return (

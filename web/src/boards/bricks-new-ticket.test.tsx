@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `new-ticket` brick (docs/specs/boards.md, "The first bricks"): the desktop's Create task form for one
  * project. What is sent is tasks.command `create` with that form's input; the board hears `create` and no words. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { bench } from './bricks-work.test.helper';
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
 await loadBricks();
 
-const b = bench(feed);
+const b = bench(feed, 'document');
 beforeEach(b.before);
 afterEach(b.after);
 
@@ -28,7 +29,7 @@ it('draws its three forms: the whole form big, the three needed fields small, an
   expect(b.fields().map((f) => f.props['aria-label'])).toEqual(['Title', 'Goal', 'Why', 'Done when', 'Description', 'Parent ticket']);
   // Priority, type and owner are fixed choices. The owner is the household, a member or an agent in use.
   expect(b.labels()).toEqual(['P0 · most urgent', 'P1', 'P2', 'P3', 'P4 · least urgent', 'Task', 'Bug', 'Feature', 'Epic', 'Household', 'Sam', 'Kim', 'Art', 'File ticket']);
-  expect(b.root().findAll((n) => n.props['aria-pressed'] === true).map(b.said)).toEqual(['P2', 'Task', 'Household']);
+  expect(b.root().findAll((n) => n.props['aria-checked'] === true).map(b.said)).toEqual(['P2', 'Task', 'Household']);
   expect(b.root().findAllByType('select')).toEqual([]);
   await b.draw('new-ticket', { project: 'garden' }, 'side');
   expect(b.fields().map((f) => f.props['aria-label'])).toEqual(['Title', 'Goal', 'Why']);
@@ -89,7 +90,7 @@ it('files a ticket from the big form with every field, and tells the board nothi
   expect(b.sent.mock.calls).toEqual([['/api/tasks/command', { action: 'create', input: { title: 'Mend the gate', goal: 'A gate that shuts.', why: 'It swings.', doneWhen: 'It latches.',
     description: 'The top hinge is loose.', priority: 0, project: 'garden', type: 'bug', owner: { kind: 'agent', id: 'art' }, parent: 't-1' } }]]);
   expect(b.reported.mock.calls).toEqual([['create', {}]]);
-  expect(b.root().findAll((n) => n.props['aria-pressed'] === true).map(b.said)).toEqual(['P2', 'Task', 'Household']);
+  expect(b.root().findAll((n) => n.props['aria-checked'] === true).map(b.said)).toEqual(['P2', 'Task', 'Household']);
   expect(b.field('Parent ticket')!.props.value).toBe('');
   // A member as owner is sent as that member.
   b.sent.mockReset();
