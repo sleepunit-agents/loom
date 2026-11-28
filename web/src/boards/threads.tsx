@@ -11,7 +11,7 @@ import { threadRows, type CommsThread } from '../pieces/comms-view/model';
 import { SHORTCUTS, keysOf, onMac, shortcutEngine } from '../shell/shortcuts';
 import { threadPath, useAgentNames, useThreads, type ThreadsReading } from './agents-data';
 import { bridgeReceiptQuery, type BridgeReceiptData } from '../pieces/comms/conversation-query';
-import { Action, Asking, Time } from './brick-kit';
+import { Action, Asking, Input, State, Time } from './brick-kit';
 
 /** Comms' own search of the member's threads in one folder (`commsThreads(search:)`, as the desktop's Comms asks
  * it), with `unread`. It is asked once each time a search is submitted, by one request (`useDataOnce`), never as a
@@ -33,7 +33,7 @@ export function ThreadSearch({ asked, ask }: { asked: string; ask(words: string)
   const submit = (e: FormEvent) => { e.preventDefault(); ask(searchWords(typed)); };
   return (
     <form className="board-search" role="search" onSubmit={submit}>
-      <input className="board-input" type="search" aria-label="Search conversations" placeholder="Search conversations…" maxLength={200} value={typed}
+      <Input type="search" aria-label="Search conversations" placeholder="Search conversations…" maxLength={200} value={typed}
         onChange={(e) => { setTyped(e.target.value); if (!e.target.value.trim()) ask(''); }} />
       <Action submit disabled={!searchWords(typed)}>Search</Action>
       {asked && <Action kind="quiet" onClick={() => { setTyped(''); ask(''); }}>Show the list</Action>}
@@ -144,8 +144,8 @@ export function ThreadLine({ thread, name }: { thread: CommsThread; name(id: str
     <>
       <span>{thread.title}</span>
       <small> {name(thread.agent)}</small>
-      {thread.working && <span className="board-state" data-running="true">Working</span>}
-      {thread.unread && <span className="board-state" data-unread="true">Unread</span>}
+      {thread.working && <State tone="working">Working</State>}
+      {thread.unread && <State tone="waiting">Unread</State>}
     </>
   );
 }
@@ -174,23 +174,23 @@ export function ThreadHead({ thread, member, visit }: { thread: string; member: 
     <div className="boards-thread">
       <div className="board-line">
         <strong className="boards-thread-title">{t.title}</strong>
-        {t.archivedAt && <span className="board-state" data-tone="muted">Archived</span>}
+        {t.archivedAt && <State tone="muted">Archived</State>}
         {t.member === member && !mode && (
           <>
-            <button type="button" className="board-action" data-kind="quiet" disabled={busy} onClick={() => { setTitle(t.title); setMode('rename'); }}>Rename</button>
-            <button type="button" className="board-action" data-kind="quiet" disabled={busy} onClick={() => void run(changeFor(t.pinned ? 'unpin' : 'pin'))}>{t.pinned ? 'Unpin' : 'Pin'}</button>
+            <Action kind="quiet" disabled={busy} onClick={() => { setTitle(t.title); setMode('rename'); }}>Rename</Action>
+            <Action kind="quiet" disabled={busy} onClick={() => void run(changeFor(t.pinned ? 'unpin' : 'pin'))}>{t.pinned ? 'Unpin' : 'Pin'}</Action>
             {t.archivedAt
-              ? <button type="button" className="board-action" data-kind="quiet" disabled={busy} onClick={() => void run({ change: 'archive', archived: false })}>Restore</button>
-              : <button type="button" className="board-action" data-kind="quiet" disabled={busy} onClick={() => setMode('archive')}>Archive…</button>}
-            <button type="button" className="board-action" data-kind="quiet" disabled={busy} onClick={() => setMode('delete')}>Delete…</button>
+              ? <Action kind="quiet" disabled={busy} onClick={() => void run({ change: 'archive', archived: false })}>Restore</Action>
+              : <Action kind="quiet" disabled={busy} onClick={() => setMode('archive')}>Archive…</Action>}
+            <Action kind="quiet" disabled={busy} onClick={() => setMode('delete')}>Delete…</Action>
           </>
         )}
       </div>
       {mode === 'rename' && (
         <form className="board-line" aria-label="Rename conversation" onSubmit={rename}>
-          <input className="board-input" aria-label="Conversation title" value={title} maxLength={120} autoFocus onChange={(e) => setTitle(e.target.value)} />
-          <button type="submit" className="board-action" data-kind="primary" disabled={busy || !fits}>Save title</button>
-          <button type="button" className="board-action" data-kind="quiet" disabled={busy} onClick={() => setMode(null)}>Cancel</button>
+          <Input aria-label="Conversation title" value={title} maxLength={120} autoFocus onChange={(e) => setTitle(e.target.value)} />
+          <Action submit kind="primary" disabled={busy || !fits}>Save title</Action>
+          <Action kind="quiet" disabled={busy} onClick={() => setMode(null)}>Cancel</Action>
         </form>
       )}
       {mode === 'archive' && (

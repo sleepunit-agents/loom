@@ -13,7 +13,7 @@ import { useDeskWaitingCounts } from '../pieces/attention/waiting-counts';
 import { AgentFace, FACE } from './agent-face';
 import { agentMood, agentTone, threadPath, useAgentNames } from './agents-data';
 import { Assigned } from './assigned';
-import { Action, Actions, Confirm, Excerpt, Few, Loading, More, Note, Opened, Opens, plain, Problem, Row, Rows, Section, State, ticketChip, Time, Unavailable, useOwnFlag, words, type Act, type Params, type Raise, type Tone } from './brick-kit';
+import { Action, ActionLink, Actions, Confirm, Excerpt, Few, Loading, More, Note, Opened, Opens, plain, Problem, Row, Rows, Section, State, ticketChip, Time, Unavailable, useOwnFlag, words, type Act, type Params, type Raise, type Tone } from './brick-kit';
 import type { Form } from './layout';
 
 type Job = { id: string; title: string; state: string; conversation: string | null; queuedAt: string; endedAt: string | null };
@@ -94,7 +94,7 @@ export function Agent({ params, form, act, raise }: { params: Params; form: Form
       {primary && comms.reading?.agents.includes(id) && (
         <Section title="Conversation">
           {thread
-            ? <div className="board-actions"><a className="board-action" href={threadPath(thread.thread)}>{summary?.first ? 'Open the conversation with an unread reply' : 'Open the latest conversation'}</a>{summary && summary.unread > 0 && <span className="board-note">{summary.unread} unread</span>}</div>
+            ? <div className="board-actions"><ActionLink href={threadPath(thread.thread)}>{summary?.first ? 'Open the conversation with an unread reply' : 'Open the latest conversation'}</ActionLink>{summary && summary.unread > 0 && <span className="board-note">{summary.unread} unread</span>}</div>
             : <Note>None yet. Start one from the list of conversations.</Note>}
         </Section>
       )}

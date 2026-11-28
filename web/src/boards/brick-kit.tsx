@@ -1,11 +1,17 @@
 /** What every brick's module shares (docs/specs/boards.md, "The first bricks"): the types of a brick's body, the two
  * one-line states, the chip that places another brick, and the watch a brick keeps on its own record. A brick's
  * module imports this file and never another brick's module, so each brick is loaded alone (./bricks.tsx). */
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, type ComponentProps, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { briefTime, fullTime } from '../kit/time';
 import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { LIVE_RELAXED_MS } from '../../../src/core/data/live-pace';
 import type { Form } from './layout';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../pair/ui/collapsible';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { Input as UiInput } from './ui/input';
+import { Textarea as UiTextarea } from './ui/textarea';
+import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group';
 
 export type Params = Record<string, string | number | undefined>;
 export type Place = { brick: string; params: Params };
@@ -116,9 +122,10 @@ export const Problem = ({ children }: { children: ReactNode }) => (children ? <p
 
 /** The fixed tones of a state. A record's own states are mapped onto these and onto nothing else. */
 export type Tone = 'neutral' | 'working' | 'waiting' | 'good' | 'bad' | 'muted';
-/** Where a record stands: a mark and its word, in the state's own words (underscores read as spaces). */
+/** Where a record stands: a mark and its word, in the state's own words (underscores read as spaces). It is shadcn's
+ * Badge in the kit's `dot` variant (./ui/badge.tsx). */
 export const State = ({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) => (
-  <span className="board-state" data-tone={tone}>{typeof children === 'string' ? children.replaceAll('_', ' ') : children}</span>
+  <Badge variant="dot" tone={tone} className="board-state" data-tone={tone}>{typeof children === 'string' ? children.replaceAll('_', ' ') : children}</Badge>
 );
 
 /** How fresh a knowledge page is, as a tone: the page and the list of pages say it the same way. */
@@ -130,9 +137,18 @@ export function Section({ title, count: n, children }: { title: string; count?: 
 }
 
 /** A part of a brick that is read only once it is opened: its heading is the control, and says whether it is open.
- * One name for the part, whichever way it stands; what it holds is drawn under it like any section's. */
+ * One name for the part, whichever way it stands; what it holds is drawn under it like any section's. It is shadcn's
+ * Collapsible (../pair/ui/collapsible.tsx, the chat's own copy: Radix): the heading says which way it stands and which part
+ * it opens (`aria-expanded`, `aria-controls`), and what it holds is not drawn while it is closed. */
 export function Fold({ title, open, onToggle, children }: { title: string; open: boolean; onToggle(): void; children?: ReactNode }) {
-  return <section className="board-section"><h3><button type="button" className="board-fold" aria-expanded={open} onClick={onToggle}>{title}</button></h3>{open && children}</section>;
+  return (
+    <Collapsible asChild open={open} onOpenChange={onToggle}>
+      <section className="board-section">
+        <h3><CollapsibleTrigger asChild><button type="button" className="board-fold">{title}</button></CollapsibleTrigger></h3>
+        <CollapsibleContent>{children}</CollapsibleContent>
+      </section>
+    </Collapsible>
+  );
 }
 
 /** Label and value pairs. A short value sits beside its label; a `wide` one (prose) sits under it. */
@@ -164,10 +180,16 @@ export const RowTools = ({ children, label }: { children: ReactNode; label: stri
 
 /** The controls of a brick, in one row that wraps. */
 export const Actions = ({ children, label }: { children: ReactNode; label?: string }) => <div className="board-actions" role={label ? 'group' : undefined} aria-label={label}>{children}</div>;
-type ActionProps = { kind?: 'primary' | 'plain' | 'quiet' | 'danger'; children: ReactNode; disabled?: boolean; onClick?(): void; submit?: boolean; pressed?: boolean; label?: string };
-/** One control. `primary` is the one thing the brick is for; `quiet` steps back; `danger` cannot be undone. */
-export const Action = ({ kind = 'plain', children, disabled, onClick, submit, pressed, label }: ActionProps) => (
-  <button type={submit ? 'submit' : 'button'} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-label={label} onClick={onClick}>{children}</button>
+type ActionProps = { kind?: 'primary' | 'plain' | 'quiet' | 'danger'; children: ReactNode; disabled?: boolean; onClick?(): void; submit?: boolean; pressed?: boolean; /** It opens a part of the brick, and says whether that part is open. */ expanded?: boolean; label?: string };
+/** One control. `primary` is the one thing the brick is for; `quiet` steps back; `danger` cannot be undone. It is
+ * shadcn's Button (./ui/button.tsx): default, outline, ghost and destructive. */
+const variants = { primary: 'default', plain: 'outline', quiet: 'ghost', danger: 'destructive' } as const;
+export const Action = ({ kind = 'plain', children, disabled, onClick, submit, pressed, expanded, label }: ActionProps) => (
+  <Button type={submit ? 'submit' : 'button'} variant={variants[kind]} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-expanded={expanded} aria-label={label} onClick={onClick}>{children}</Button>
+);
+/** A way out of the board that looks like a control: a link to another page of loom (a conversation), worn as an `Action`. */
+export const ActionLink = ({ kind = 'plain', href, children }: { kind?: ActionProps['kind']; href: string; children: ReactNode }) => (
+  <Button asChild variant={variants[kind]} className="board-action" data-kind={kind}><a href={href}>{children}</a></Button>
 );
 /** The question a brick asks before it acts: what will happen, the act in full, and the way back. `Confirm` opens
  * one; a brick that keeps its own asking (one question standing in place of several controls, or steps that are not
@@ -246,34 +268,62 @@ export const Fetching = () => <p role="status" className="board-note">Getting th
 /** A few fields of a long form that belong together, under one small heading. */
 export const Group = ({ title, children }: { title: string; children: ReactNode }) => <fieldset className="board-group"><legend>{title}</legend>{children}</fieldset>;
 
-/** A field of words under its label. */
+/** A field alone, where a brick's line holds one that is no labelled `Field` (a search, a number among others, a field
+ * a form reads by its ref): shadcn's Input and Textarea in the kit's look, taking whatever an `input` or a `textarea`
+ * takes. It says its own name (`aria-label`) or stands inside a `label`. */
+export const Input = ({ className, ...props }: ComponentProps<typeof UiInput>) => <UiInput className={className ? `board-input ${className}` : 'board-input'} {...props} />;
+export const Textarea = ({ className, ...props }: ComponentProps<typeof UiTextarea>) => <UiTextarea className={className ? `board-input ${className}` : 'board-input'} {...props} />;
+
+/** A field of words under its label: shadcn's Input, or its Textarea where the words are `long` (./ui). */
 export function Field({ label, value, onChange, long, disabled, placeholder, type, autoFocus }: { label: string; value: string; onChange(value: string): void; long?: boolean; disabled?: boolean; placeholder?: string; type?: string; autoFocus?: boolean }) {
-  const Control = long ? 'textarea' : 'input';
+  const shared = { className: 'board-input', 'aria-label': label, value, disabled, placeholder, autoFocus };
   return (
     <label className="board-field">
       <span>{label}</span>
-      <Control className="board-input" aria-label={label} value={value} disabled={disabled} placeholder={placeholder} autoFocus={autoFocus} {...(long ? { rows: 2 } : { type })} onChange={(e) => onChange(e.target.value)} />
+      {long ? <UiTextarea {...shared} rows={2} onChange={(e) => onChange(e.target.value)} /> : <UiInput {...shared} type={type} onChange={(e) => onChange(e.target.value)} />}
     </label>
   );
 }
 
 type Option<T> = { value: T; label: string };
-/** One of a few fixed choices, all in view: a segmented row. For more than a handful, `Menu`. */
+/** One of a few fixed choices, all in view: a segmented row. For more than a handful, `Menu`. It is shadcn's
+ * ToggleGroup holding one choice (./ui/toggle-group.tsx): a radio group, one stop for Tab, the arrow keys between its choices. */
 export function Segmented<T extends string | number>({ label, value, options, onChange, disabled, bare }: { label: string; value: T; options: readonly Option<T>[]; onChange(value: T): void; disabled?: boolean; /** Draw no label: the group is still named. */ bare?: boolean }) {
+  // One choice is always held: pressing the chosen one again (Radix would let it go) changes nothing.
+  const choose = (next: string) => { const option = options.find((o) => String(o.value) === next); if (option && option.value !== value) onChange(option.value); };
   return (
     <div className="board-choice" role="group" aria-label={label}>
       {!bare && <span className="board-choice-label">{label}</span>}
-      <span className="board-seg">
-        {options.map((option) => (
-          <button type="button" key={String(option.value)} aria-pressed={option.value === value} disabled={disabled} onClick={() => onChange(option.value)}>{option.label}</button>
-        ))}
-      </span>
+      <ToggleGroup type="single" className="board-seg" value={String(value)} onValueChange={choose} disabled={disabled}>
+        {options.map((option) => <ToggleGroupItem key={String(option.value)} value={String(option.value)}>{option.label}</ToggleGroupItem>)}
+      </ToggleGroup>
     </div>
   );
 }
-/** One of many choices: the chosen one in view, the rest in a list that opens in place under it. The page has no
- * native picker (src/ui/label-wrap.test.ts): every choice here is a button whose words wrap. */
-export function Menu<T extends string | number>({ label, value, options, onChange, disabled }: { label: string; value: T; options: readonly Option<T>[]; onChange(value: T): void; disabled?: boolean }) {
+export type MenuProps<T> = { label: string; value: T; options: readonly Option<T>[]; onChange(value: T): void; disabled?: boolean };
+/** One of many choices: the chosen one in view, the rest in a list that floats over the page beside it, so opening it
+ * moves nothing. It is shadcn's Select (./ui/select.tsx): a combobox and its listbox, the arrow keys and typing a
+ * choice's first letters move through it, Escape closes it. The page has no native picker (src/ui/label-wrap.test.ts):
+ * every choice's words wrap. `inPlace` is the list as it was before: opened under its control, pushing down what
+ * follows (kept until the owner has chosen between the two; docs/specs/boards.md, "The design kit"). */
+export function Menu<T extends string | number>({ inPlace, ...props }: MenuProps<T> & { inPlace?: boolean }) {
+  const [, again] = useState(0);
+  useEffect(() => {
+    if (Floating) return;
+    const tell = () => again((n) => n + 1);
+    waiting.add(tell); void loadMenu();
+    return () => { waiting.delete(tell); };
+  }, []);
+  return inPlace || !Floating ? <MenuInPlace {...props} /> : <Floating {...props} />;
+}
+/* The floating list is Radix's Select and what that stands on (a popper, a focus scope, a layer that closes on a press
+ * outside: about 70 kB), and three bricks draw one. It is fetched when the first Menu is drawn, not with the page
+ * (./menu-floating.tsx); for the instant before it arrives a Menu is its list in place, which works. The suites
+ * fetch it with the bricks (./bricks.tsx, loadBricks). */
+let Floating: (<T extends string | number>(props: MenuProps<T>) => ReactNode) | undefined;
+const waiting = new Set<() => void>();
+export const loadMenu = () => import('./menu-floating').then((module) => { Floating = module.MenuFloating; for (const tell of waiting) tell(); });
+function MenuInPlace<T extends string | number>({ label, value, options, onChange, disabled }: MenuProps<T>) {
   const [open, setOpen] = useState(false), list = useId();
   const chosen = options.find((option) => option.value === value);
   return (
@@ -320,13 +370,16 @@ export function asOf(at: number, now: number = Date.now()): string {
 export const Time = ({ at, clock, zone }: { at: string | number | null | undefined; clock?: boolean; zone?: string }) => (at === null || at === undefined || !when(at) ? null
   : <time className="board-time" dateTime={new Date(at).toISOString()} title={fullTime(at)}>{clock ? new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: '2-digit', minute: '2-digit' }).format(new Date(at)) : when(at)}</time>);
 
-/** A reference to another brick's record. Clicking it places that brick, at once, with no job. */
+/** A reference to another brick's record. Clicking it places that brick, at once, with no job. It is shadcn's Badge,
+ * `outline`, as a button (./ui/badge.tsx). */
 export function Chip({ place, children }: { place: Place; children: ReactNode }) {
   return (
-    <button type="button" className="board-chip" data-place={JSON.stringify(place)}>
-      <i aria-hidden="true" />
-      {children}
-    </button>
+    <Badge asChild variant="outline" className="board-chip">
+      <button type="button" data-place={JSON.stringify(place)}>
+        <i aria-hidden="true" />
+        {children}
+      </button>
+    </Badge>
   );
 }
 export const ticketChip = (id: string) => <Chip place={{ brick: 'ticket', params: { ticket: id } }}><span className="font-mono">{id}</span></Chip>;

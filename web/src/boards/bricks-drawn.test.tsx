@@ -1,8 +1,11 @@
+// @vitest-environment happy-dom
 /** The bricks drawn from loom's own records: pull, repository, question, approval (its answer is in
  * bricks-approval.test.tsx) and a person who is a contact
  * (docs/specs/boards.md, "The first bricks"). The data hook is a fake; the member's operations go to a fake fetch,
  * so what is checked is the request loom would receive. */
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';
 // @ts-expect-error Renderer does not ship declarations.
@@ -263,7 +266,7 @@ it('shows an answered question with its answer and no controls, and offers none 
 
 // The approval brick's own suite is bricks-approval.test.tsx.
 it('keeps every way of answering a merge out of the pull request brick', () => {
-  const pull = readFileSync(new URL('./bricks-pull.tsx', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  const pull = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'bricks-pull.tsx'), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
   for (const way of ['memberOperation', 'sendWorkAnswer', 'sendWorkAlways', 'work-answer', 'work-always', 'changes.answer', 'fetch(', 'data/operation', '<button']) expect(pull, way).not.toContain(way);
   // Its one write is the desktop's Refresh of Changes, which answers nothing.
   expect(pull.match(/onClick=/g)).toEqual(['onClick=']);

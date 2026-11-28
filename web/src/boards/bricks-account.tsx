@@ -17,7 +17,7 @@ import { accountQuery, type Account as AccountRead } from '../pieces/account/que
 import { memberOperation } from '../data/operation';
 import { DEVICE_LINK_WORDS, requestSigninLink } from '../signin/device-link';
 import { sessionChange } from '../signin/session-change';
-import { Action, Actions, AskRow, Asks, Fact, Facts, Lead, Loading, Note, Problem, Rows, Section, State, Time, Unavailable, type Act, type BodyProps } from './brick-kit';
+import { Action, Actions, AskRow, Asks, Fact, Facts, Lead, Loading, Note, Problem, Rows, Section, State, Time, Unavailable, type Act, type BodyProps, Input } from './brick-kit';
 import { useDeviceNotifications } from './notify-device';
 
 const some = (n: number, one: string, many = one + 's') => `${n || 'No'} ${n === 1 ? one : many}`;
@@ -138,7 +138,7 @@ function AddPasskey({ enabled }: { enabled: boolean }) {
     <form className="board-form" aria-label="Add a passkey" onSubmit={(event) => void submit(event)}>
       <label className="board-field"><span>Passkey name</span>
         <span className="board-pick">
-          <input className="board-input" aria-label="Passkey name" required maxLength={60} value={label} disabled={!enabled || busy} onChange={(e) => setLabel(e.target.value)} />
+          <Input aria-label="Passkey name" required maxLength={60} value={label} disabled={!enabled || busy} onChange={(e) => setLabel(e.target.value)} />
           <Action submit disabled={!enabled || busy}>{busy ? 'Waiting for device…' : 'Add a passkey'}</Action>
         </span>
       </label>

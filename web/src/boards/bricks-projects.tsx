@@ -8,7 +8,7 @@
  * the rows loom already sent, never a parameter, never told to the board and never sent anywhere. */
 import { useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
-import { Action, Few, Lead, Loading, More, Note, Row, Rows, State, Unavailable, count, plain, type BodyProps, type Tone } from './brick-kit';
+import { Action, Few, Lead, Loading, More, Note, Row, Rows, State, Unavailable, count, plain, type BodyProps, type Tone, Input } from './brick-kit';
 
 /** At most this many are listed; one more is asked for, to know there are more. */
 export const PROJECTS_SHOWN = 200;
@@ -43,7 +43,7 @@ export function Projects({ form }: BodyProps) {
       <Lead>{summary}</Lead>
       {big && (
         <form className="board-search" role="search" aria-label="Search projects" onSubmit={submit}>
-          <input className="board-input" type="search" aria-label="Search projects" placeholder="Search projects…" maxLength={400} value={typed}
+          <Input type="search" aria-label="Search projects" placeholder="Search projects…" maxLength={400} value={typed}
             onChange={(e) => { setTyped(e.target.value); if (!e.target.value.trim()) setAsked(''); }} />
           <Action submit disabled={!typed.trim()}>Search</Action>
           {asked && <Action kind="quiet" onClick={() => { setTyped(''); setAsked(''); }}>Show every project</Action>}

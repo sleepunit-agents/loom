@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `ticket` brick's history (./bricks-ticket-history.tsx): its pull requests as `pull` chips, where it was
  * filed from, and its reviews and story, each read only once the member opens it, a page at a time, and never as a
  * live read. The data hooks are fakes: the live one answers by query name, and the one-shot one answers the same way

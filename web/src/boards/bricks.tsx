@@ -11,7 +11,7 @@
  * (src/core/boards/bricks.ts) and hold no list of their own (src/core/boards/catalogue.test.ts). */
 import { lazy, type ComponentType } from 'react';
 import type { Fits } from './layout';
-import { words, type BodyProps, type Params } from './brick-kit';
+import { loadMenu, words, type BodyProps, type Params } from './brick-kit';
 
 export type { Act, BodyProps, Params, Place, Raise } from './brick-kit';
 type Body = ComponentType<BodyProps>;
@@ -98,5 +98,5 @@ export const bricks: Record<string, BrickView> = {
 };
 export const brickView = (name: string): BrickView => (Object.hasOwn(bricks, name) ? bricks[name] : unknown(name));
 /** Fetches every brick's body. The suites call it before they draw, so a body draws at once as it does on a page
- * that has shown the brick before. */
-export const loadBricks = () => Promise.all(Object.values(bricks).map((b) => b.load()));
+ * that has shown the brick before; and the kit's floating Menu, which is fetched apart from the page as they are. */
+export const loadBricks = () => Promise.all([...Object.values(bricks).map((b) => b.load()), loadMenu()]);

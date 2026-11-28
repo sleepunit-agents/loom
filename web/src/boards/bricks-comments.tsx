@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
 import { Reply } from '../pair/reply';
-import { Action, Excerpt, Few, Lead, More, Loading, Note, Problem, Time, Unavailable, useOwnFlag, words, type BodyProps } from './brick-kit';
+import { Action, Excerpt, Few, Lead, More, Loading, Note, Problem, Time, Unavailable, useOwnFlag, words, type BodyProps, Input } from './brick-kit';
 import { useTicketAction } from './ticket-action';
 
 type Comment = { seq: number; text: string; actor: string; at: string };
@@ -25,7 +25,7 @@ export function Comments({ params, form, act, raise }: BodyProps) {
     <>
       {big ? <Lead>{t.title}</Lead> : <Excerpt lines={1}><Note>{t.title}</Note></Excerpt>}
       <form className="board-pick" onSubmit={(e) => void add(e)}>
-        <input className="board-input" aria-label="Add a comment" placeholder="Add a comment…" value={text} onChange={(e) => setText(e.target.value)} />
+        <Input aria-label="Add a comment" placeholder="Add a comment…" value={text} onChange={(e) => setText(e.target.value)} />
         <Action submit disabled={busy || !text.trim()}>Add</Action>
       </form>
       <Problem>{error}</Problem>
