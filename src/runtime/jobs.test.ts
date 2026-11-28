@@ -3,9 +3,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { eq, notInArray, sql } from 'drizzle-orm';
 import { createDataSchema } from '../core/data/database.js';
 import { Conversations } from '../core/conversations/index.js';
-import { agents, members, projects, triggers, boxes, agentModels, agentRunSettings, conversations, inbox, jobNeeds, jobs, threads as threadRows } from '../core/data/schema.js';
+import { agents, members, projects, triggers, boxes, agentModels, agentRunSettings, conversations, inbox, jobNeeds, jobs, modelAccounts, modelAccountWindows, threads as threadRows } from '../core/data/schema.js';
 import { Jobs, QUEUE_DEADLINE_MS, agentMailAdmission } from './jobs.js';
 import { BODY_EXIT, LOOM_EXIT, exitStage } from './job-exit.js';
+import { LIMIT_HOLD_MAX_MS, RATE_LIMIT_HOLD_MS, USAGE_LIMIT_HOLD_MS } from './limit-hold.js';
 import { FakeClock } from '../core/clock.js';
 import { SettledInbox } from '../core/tempo/settle.js';
 import { defaultTimings } from '../core/tempo/volume.js';
@@ -609,16 +610,36 @@ it.each(['context-too-large', 'max-turns', 'output-limit'] as const)('does not t
   expect(f.runtime.admit(f.conversation.id)).toBeUndefined();
   f.send(); expect(f.runtime.admit(f.conversation.id)).toMatchObject({ state: 'queued', retryOf: null });
 });
-it('waits for a limit\'s known reset time before the next attempt, never past the queue deadline, and otherwise retries as before', () => {
+it('tries a limit again at the normal backoff and holds the attempt\'s account until its reset instead (limit-hold.ts)', () => {
   const start = Date.parse('2026-11-14T20:00:00.000Z'), iso = (ms: number) => new Date(start + ms).toISOString();
-  const f = fixture(), limited = failedRun(f, { reason: 'usage-limit', resetsAt: iso(3 * 3_600_000) });
-  expect(limited.retry).toMatchObject({ state: 'queued', retryOf: limited.job.id, retryAt: iso(3 * 3_600_000) });
-  // Not claimable before then, and not swept as unplaced while it waits.
-  f.tick(3_600_000); expect(f.runtime.claim(limited.retry!.id, 'worker')).toBeUndefined(); expect(f.runtime.sweep()).toEqual([]);
-  f.tick(2 * 3_600_000 + 1); expect(f.runtime.claim(limited.retry!.id, 'worker')?.state).toBe('starting');
-  expect(failedRun(fixture(), { reason: 'rate-limited', status: 429, resetsAt: iso(60_000) }).retry?.retryAt).toBe(iso(60_000));
-  expect(failedRun(fixture(), { reason: 'usage-limit', resetsAt: iso(30 * 24 * 3_600_000) }).retry?.retryAt).toBe(iso(QUEUE_DEADLINE_MS));
-  // A reset time already past, a limit with none, and every other reason: the usual first wait.
-  for (const failure of [{ reason: 'usage-limit', resetsAt: iso(-60_000) }, { reason: 'usage-limit' }, { reason: 'overloaded', status: 529 }, { reason: 'sign-in-needed', status: 401 }, { reason: 'killed', signal: 'SIGKILL' }, { reason: 'unknown' }, undefined])
-    expect(failedRun(fixture(), failure).retry?.retryAt).toBe(iso(5_000));
+  const onAccount = (failure: unknown, windows: { usage: number; resetsAt: string }[] = []) => {
+    const f = fixture();
+    f.db.insert(modelAccounts).values({ id: 'acct', owner: 'owner', provider: 'anthropic', label: 'Claude', hasRoom: true }).run();
+    windows.forEach((window, index) => f.db.insert(modelAccountWindows).values({ account: 'acct', window: `w${index}`, usage: window.usage,
+      usageReadAt: f.now(), resetsAt: window.resetsAt, durationMs: 7 * 24 * 3_600_000 }).run());
+    f.send(); const job = f.runtime.admit(f.conversation.id)!;
+    f.runtime.claim(job.id, 'worker'); f.db.update(jobs).set({ account: 'acct' }).where(eq(jobs.id, job.id)).run();
+    f.runtime.started(job.id, 'worker', 'image'); f.comms.take(f.conversation.id, job.id);
+    return { f, ...f.runtime.finish(job.id, 'worker', BODY_EXIT.harness, '', 'body', failure as never) };
+  };
+  // The harness's reset time holds the account; the next attempt waits only the usual first backoff.
+  const limited = onAccount({ reason: 'usage-limit', resetsAt: iso(3 * 3_600_000) });
+  expect(limited.job).toMatchObject({ failedReason: 'usage-limit', limitedUntil: iso(3 * 3_600_000) });
+  expect(limited.retry).toMatchObject({ state: 'queued', retryOf: limited.job.id, retryAt: iso(5_000), limitedUntil: null, account: null });
+  limited.f.tick(5_001); expect(limited.f.runtime.claim(limited.retry!.id, 'worker')?.state).toBe('starting');
+  expect(onAccount({ reason: 'rate-limited', status: 429, resetsAt: iso(60_000) })).toMatchObject({ job: { limitedUntil: iso(60_000) }, retry: { retryAt: iso(5_000) } });
+  // No reset time from the harness: a used-up limit holds until its fullest window resets, as the readings estimate it now.
+  expect(onAccount({ reason: 'usage-limit' }, [{ usage: 0.4, resetsAt: iso(3_600_000) }, { usage: 0.9, resetsAt: iso(50 * 3_600_000) }]).job.limitedUntil).toBe(iso(50 * 3_600_000));
+  // With no reading either, a fixed hour; a bare 429 a quarter of an hour; a reset already past is no reset time; never past a week.
+  expect(onAccount({ reason: 'usage-limit' }).job.limitedUntil).toBe(iso(USAGE_LIMIT_HOLD_MS));
+  expect(onAccount({ reason: 'rate-limited', status: 429 }).job.limitedUntil).toBe(iso(RATE_LIMIT_HOLD_MS));
+  expect(onAccount({ reason: 'usage-limit', resetsAt: iso(-60_000) }).job.limitedUntil).toBe(iso(USAGE_LIMIT_HOLD_MS));
+  expect(onAccount({ reason: 'usage-limit', resetsAt: iso(30 * 24 * 3_600_000) }).job.limitedUntil).toBe(iso(LIMIT_HOLD_MAX_MS));
+  // Every other reason holds nothing and retries as before.
+  for (const failure of [{ reason: 'overloaded', status: 529 }, { reason: 'sign-in-needed', status: 401 }, { reason: 'killed', signal: 'SIGKILL' }, { reason: 'unknown' }, undefined]) {
+    const other = onAccount(failure);
+    expect(other.job.limitedUntil).toBeNull(); expect(other.retry?.retryAt).toBe(iso(5_000));
+  }
+  // A job with no account (never placed on one) holds nothing.
+  expect(failedRun(fixture(), { reason: 'usage-limit', resetsAt: iso(60_000) }).job.limitedUntil).toBeNull();
 });

@@ -6,15 +6,15 @@ import { eq, lte } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
 import { accountCalendarReadings, accountWeekReadings, modelAccounts, modelAccountWindows } from '../core/data/schema.js';
 import { accountUsageUnavailable } from './account-usage.js';
-import { accountCapacity, type QuotaWindow } from './quota.js';
+import { accountCapacity, windowsFor, type QuotaWindow } from './quota.js';
 
 type Identity = { account: string; owner: string; provider: string };
 export type UsageProvider = (identity: Readonly<Identity>) => Promise<readonly QuotaWindow[]>;
 
-type WindowReading = Pick<typeof modelAccountWindows.$inferSelect, 'window' | 'usage' | 'usageReadAt' | 'resetsAt' | 'durationMs' | 'reserve'>;
+type WindowReading = Pick<typeof modelAccountWindows.$inferSelect, 'window' | 'usage' | 'usageReadAt' | 'resetsAt' | 'durationMs' | 'reserve'> & { scope?: string | null };
 function quotaWindow(row: WindowReading): QuotaWindow {
   return { name: row.window, usage: row.usage, readAt: row.usageReadAt,
-    resetsAt: row.resetsAt, durationMs: row.durationMs, reserve: row.reserve };
+    resetsAt: row.resetsAt, durationMs: row.durationMs, reserve: row.reserve, scope: row.scope ?? null };
 }
 
 function windowRows(db: DataDatabase, account: string) {
@@ -33,6 +33,8 @@ export function readAccountWindows(db: DataDatabase, account: string): QuotaWind
 function recordSummary(db: DataDatabase, input: {
   account: string; owner: string; provider: string; windows: readonly QuotaWindow[]; now: string;
 }) {
+  // The summary is the whole account's: a window scoped to one model counts only when that model is placed.
+  input = { ...input, windows: windowsFor(input.windows) };
   const capacity = accountCapacity(input.windows, input.now);
   const readings = input.windows.map(window => window.readAt).filter((at): at is string => at !== null);
   const oldest = readings.length === input.windows.length && readings.length
@@ -87,8 +89,9 @@ export function recordAccountWindows(db: DataDatabase, identity: Identity, windo
     const result = recordSummary(db, { ...identity, windows, now });
     if (!result.recorded) return false;
     // Include the last installed reading when upgrading a household midweek.
-    recordWeekReadings(db, identity.account, [...before, ...windows], now);
-    for (const row of windows) {
+    // Usage history is the account's own windows'; a model's scoped window is read for placement only.
+    recordWeekReadings(db, identity.account, windowsFor([...before, ...windows]), now);
+    for (const row of windowsFor(windows)) {
       if ((row.durationMs !== 18_000_000 && row.durationMs !== 7 * DAY_MS) || row.usage === null || !row.readAt) continue;
       const read = Date.parse(row.readAt);
       if (!Number.isFinite(read) || read > Date.parse(now)) continue;
@@ -103,7 +106,7 @@ export function recordAccountWindows(db: DataDatabase, identity: Identity, windo
     for (const row of windows) db.insert(modelAccountWindows).values({ account: identity.account,
       window: row.name, usage: row.usage, usageReadAt: row.readAt === null ? null : new Date(row.readAt).toISOString(),
       resetsAt: row.resetsAt === null ? null : new Date(row.resetsAt).toISOString(),
-      durationMs: row.durationMs, reserve: row.reserve ?? 0.05 }).run();
+      durationMs: row.durationMs, reserve: row.reserve ?? 0.05, scope: row.scope ?? null }).run();
     return true;
   }, { behavior: 'immediate' });
   if (recorded && !db.$client.inTransaction) accountObservationCommitted(db, identity.account);
@@ -119,9 +122,11 @@ export function currentAccountCapacity(db: DataDatabase, account: string, now: s
   } catch { return accountCapacity([], now); }
 }
 
-export function reportedAccountCapacity(hasRoom: boolean, readings: readonly WindowReading[], now: string) {
+/** `model`: the model work would run on, whose scoped windows then count too (quota.ts, windowsFor). Without
+ * one, only the account's own windows. */
+export function reportedAccountCapacity(hasRoom: boolean, readings: readonly WindowReading[], now: string, model?: { model: string; series?: string }) {
   try {
-    const capacity = accountCapacity(readings.map(quotaWindow), now);
+    const capacity = accountCapacity(windowsFor(readings, model).map(quotaWindow), now);
     return { ...capacity, hasRoom: hasRoom && capacity.hasRoom };
   } catch { return accountCapacity([], now); }
 }

@@ -22,7 +22,8 @@ import { BODY_EXIT, LOOM_EXIT, type WorkerExitBy } from './job-exit.js';
 import { claimedJobStates, jobUnended, unendedJobStates } from '../core/data/job-states.js';
 import { CONTACT_PROBE_MS, REPORT_MS, SILENCE_MS, WORKER_FAILURE_OBSERVATION_MS } from './silence.js';
 import { LOG_TAIL_MAX } from './log-tail.js';
-import { failsAgain, jobFailure, retryNotBefore, type JobFailure } from './job-failure.js';
+import { failsAgain, jobFailure, type JobFailure } from './job-failure.js';
+import { limitHold } from './limit-hold.js';
 
 export type Job = typeof jobs.$inferSelect;
 /** Join condition: this job is the one working in the conversation row, that is, its one job that has not ended. */
@@ -382,8 +383,9 @@ export class Jobs {
    *
    * `failure` is why a failed job failed, as loom's body program or the worker said it (job-failure.ts): kept on
    * the row whatever the conversation, since it holds no words, and never for a machine's own runner. It also
-   * decides the next attempt (retry): none for a reason the same job would fail on again, and none before a
-   * limit's known reset time. */
+   * decides the next attempt (retry): none for a reason the same job would fail on again. A limit (usage-limit,
+   * rate-limited) is tried again at the normal backoff, and holds this attempt's account to have no room until
+   * it resets (limit-hold.ts), so that placement moves the next attempt to another account. */
   finish(id: string, box: string, exitCode: number, logTail = '', exitBy?: WorkerExitBy, failure?: JobFailure): { job: Job; retry?: Job } {
     return this.db.transaction(() => {
       const before = this.assigned(id, box, claimedJobStates);
@@ -403,11 +405,11 @@ export class Jobs {
       const { reason, ...detail } = said ?? { reason: null };
       const job = this.end(before, failed ? 'failed' : 'done',
         { exitCode, exitBy: exitBy ?? null, logTail: this.keepText(before) ? logTail.slice(-LOG_TAIL_MAX) : null, endedAt: at, ...(unsettled ? { endedNote: UNSETTLED_NOTE } : {}),
-          failedReason: reason, failedDetail: reason && Object.keys(detail).length ? detail : null });
+          failedReason: reason, failedDetail: reason && Object.keys(detail).length ? detail : null, limitedUntil: limitHold(this.db, said, before.account, at) ?? null });
       if (progressed) { this.db.update(inbox).set({ job: null }).where(and(eq(inbox.job, id), eq(inbox.state, 'waiting'))).run(); return { job }; }
       // The same job would fail the same way: its mail stays with it, as when a chain runs out of attempts.
-      // A limit with a known reset time is not tried before then, nor later than a queued job may wait at all.
-      const retry = failsAgain(said) ? undefined : this.retry(before, at, Math.min(retryNotBefore(said) ?? -Infinity, Date.parse(at) + QUEUE_DEADLINE_MS));
+      // A limit is tried again at the normal backoff: its account is held (limitedUntil, above), not the job.
+      const retry = failsAgain(said) ? undefined : this.retry(before, at);
       // Out of attempts: what this body left was not delivered, and says so like a failure's.
       if (unsettled && !retry) this.delivery(id, 'failed');
       return retry ? { job, retry } : { job };
@@ -432,7 +434,7 @@ export class Jobs {
     const retryAt = new Date(Math.max(earliest, Date.parse(at) + backoff)).toISOString();
     const retry = this.db.insert(jobs).values({ ...snapshot, brief: this.keepText(before) ? before.brief : '', id: `job-${randomUUID()}`, state: 'queued', box: null, account: null, harness: null,
       placementDecision: null, signInBlocked: false, retryOf: before.id, retryAt, queuedAt: at,
-      claimedAt: null, heardAt: null, endedAt: null, build: null, exitCode: null, exitBy: null, logTail: null, endedNote: null, failedReason: null, failedDetail: null,
+      claimedAt: null, heardAt: null, endedAt: null, build: null, exitCode: null, exitBy: null, logTail: null, endedNote: null, failedReason: null, failedDetail: null, limitedUntil: null,
     }).returning().get();
     for (const need of this.db.select().from(jobNeeds).where(eq(jobNeeds.job, before.id)).all()) this.db.insert(jobNeeds).values({ job: retry.id, need: need.need }).run();
     this.db.update(inbox).set({ job: retry.id, changedAt: at }).where(unconfirmed).run();

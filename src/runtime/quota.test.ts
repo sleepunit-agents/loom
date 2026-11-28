@@ -73,3 +73,32 @@ it('does not lend reserve when an exact full-window forecast rounds below one', 
     hasRoom: false, windows: [{ reserveLent: false }],
   });
 });
+
+it('scores availability as room left over the window left, the worst window deciding, with its edges guarded', async () => {
+  const { availability, windowsFor, AVAILABILITY_MAX } = await import('./quota.js');
+  // Half the window gone, 30% used: 0.7 room over 0.5 left.
+  expect(availability([window(0.3)], at(5))).toMatchObject({ score: 1.4, window: 'ten-hour' });
+  // On pace scores 1; ahead of pace below it.
+  expect(availability([window(0.5)], at(5)).score).toBeCloseTo(1);
+  expect(availability([window(0.8)], at(5)).score).toBeCloseTo(0.4);
+  // The worst window decides.
+  expect(availability([window(0.1), { ...window(0.45), name: 'week' }], at(5))).toMatchObject({ window: 'week' });
+  // Used up or over: 0, never below.
+  expect(availability([{ ...window(1, 5), reserve: 0 }], at(5)).score).toBe(0);
+  // About to reset: capped, not divided by nearly nothing.
+  expect(availability([window(0.5, 9.9999)], at(9.9999)).score).toBe(50);
+  expect(availability([window(0, 9.9999)], at(9.9999)).score).toBe(AVAILABILITY_MAX);
+  // At or past its reset, a stale reading, or none: no score (no room, as accountCapacity says).
+  expect(availability([window(0.1, 9)], at(10)).score).toBeNull();
+  expect(availability([window(0.1, 1, 48)], at(26)).score).toBeNull();
+  expect(availability([{ ...window(0.1), usage: null, readAt: null }], at(5)).score).toBeNull();
+  expect(availability([], at(5))).toMatchObject({ score: null, window: null });
+  // The projection is accountCapacity's: an aging reading of 30% at hour 2 is 75% by hour 5.
+  expect(availability([window(0.3, 2)], at(5)).score).toBeCloseTo(0.5);
+  // Scoped windows bind only their model or series.
+  const scoped = [window(0.1), { ...window(0.9), name: 'opus-week', scope: 'opus' }];
+  expect(windowsFor(scoped).map(w => w.name)).toEqual(['ten-hour']);
+  expect(windowsFor(scoped, { model: 'opus-5', series: 'opus' }).map(w => w.name)).toEqual(['ten-hour', 'opus-week']);
+  expect(windowsFor(scoped, { model: 'opus', series: 'other' }).map(w => w.name)).toEqual(['ten-hour', 'opus-week']);
+  expect(windowsFor(scoped, { model: 'sonnet-5', series: 'sonnet' }).map(w => w.name)).toEqual(['ten-hour']);
+});

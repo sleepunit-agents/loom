@@ -171,9 +171,6 @@ export function failureLines() {
  * account share one sign-in directory"). A sign-in that is truly gone spends the chain's attempts, as before. */
 export const failsAgain = (failure: JobFailure | undefined): boolean =>
   !!failure && (failure.reason === 'context-too-large' || failure.reason === 'max-turns' || failure.reason === 'output-limit');
-/** For a limit with a known reset time: when the next attempt may first run. Undefined for anything else. */
-export const retryNotBefore = (failure: JobFailure | undefined): number | undefined =>
-  failure && (failure.reason === 'usage-limit' || failure.reason === 'rate-limited') && failure.resetsAt ? Date.parse(failure.resetsAt) : undefined;
 
 function clock(at: string, zone: string): string {
   try {

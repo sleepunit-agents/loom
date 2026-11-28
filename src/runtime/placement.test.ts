@@ -196,12 +196,15 @@ it('passes over a machine whose houses were last found signed out of the account
   db.insert(modelAccountLogins).values({ ...login, place: 'host' }).run();
   expect(selectPlacement(db, input)?.box).toBe('local');
   db.insert(modelAccountLogins).values({ ...login, place: 'containers' }).run();
-  // Another harness on the same machine keeps its own sign-in, so the machine still takes work it can run.
-  expect(selectPlacement(db, input)).toMatchObject({ box: 'local', model: 'backup', harness: 'other' });
+  // Another harness on the same machine keeps its own sign-in, so the machine still takes work it can run. (Given a
+  // choice, the agent's first model on the other machine goes first: the same account, equally available.)
+  expect(selectPlacement(db, { ...input, eligibleBoxes: new Set(['local']) })).toMatchObject({ box: 'local', model: 'backup', harness: 'other' });
+  expect(selectPlacement(db, input)).toMatchObject({ box: 'remote', model: 'preferred' });
   db.insert(modelAccountLogins).values({ ...login, place: 'containers', harness: 'other' }).run();
   const decided = decidePlacement(db, input);
   expect(decided.placement).toMatchObject({ box: 'remote', account: 'shared' });
-  expect(decided.decision.find(row => row.box === 'local')).toEqual({ box: 'local', outcome: 'passed', reason: 'An account for an allowed model is signed out on this machine.' });
+  expect(decided.decision.find(row => row.box === 'local')).toEqual({ box: 'local', outcome: 'passed', reason: 'An account for an allowed model is signed out on this machine.',
+    options: [{ model: 'preferred', account: 'shared', score: null, window: null, out: 'Signed out.' }, { model: 'backup', account: 'shared', score: null, window: null, out: 'Signed out.' }] });
   db.update(modelAccountLogins).set({ state: 'signed-in' }).run();
   expect(selectPlacement(db, input)?.box).toBe('local');
 });
@@ -246,7 +249,7 @@ it('explains quota only for an eligible container sign-in and a usable window re
   expect(quotaLimited()).toBe(false);
   db.insert(modelAccountLogins).values({...login,place:'containers'}).run();
   expect(quotaLimited()).toBe(true);
-  expect(decidePlacement(db,input).decision[0]).toEqual({box:'local',outcome:'passed',reason:QUOTA_WAIT_REASON});
+  expect(decidePlacement(db,input).decision[0]).toMatchObject({box:'local',outcome:'passed',reason:QUOTA_WAIT_REASON,options:[{model:'preferred',account:'shared',score:null,window:'week',out:'Window too full.'},{model:'backup',out:'Window too full.'}]});
   expect(decidePlacement(db,input).decision[1].reason).not.toBe(QUOTA_WAIT_REASON);
   // A second subscription with room but signed out on this worker doesn't hide the signed-in route's quota diagnosis.
   db.insert(modelAccounts).values({id:'second',owner:'owner',provider:'provider',label:'Second',hasRoom:true}).run();
