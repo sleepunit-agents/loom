@@ -5,6 +5,8 @@
  * The search is the desktop's own rule for "Search tasks" (pieces/tasks/shared-view.tsx): every word typed is
  * somewhere in the ticket, in any case. It runs over the tickets the caller has read (the member's readable
  * tickets, by id and title); loom has no ticket search read of its own. */
+import { Input } from './brick-kit';
+
 export type Pickable = { id: string; title: string };
 export const pickerResults = 6;
 export function ticketMatches<T extends Pickable>(tickets: readonly T[], typed: string): T[] {
@@ -19,7 +21,7 @@ export function TicketPicker({ label, value, onChange, tickets, disabled }: { la
   const found = chosen ? [] : ticketMatches(tickets, typed);
   return (
     <>
-      <input className="board-input" aria-label={label} placeholder="Search tickets, or t-…" value={value} disabled={disabled}
+      <Input aria-label={label} placeholder="Search tickets, or t-…" value={value} disabled={disabled}
         onChange={(e) => { const raw = e.target.value, exact = raw.trim(); onChange(tickets.some((t) => t.id === exact) ? exact : raw); }} />
       {chosen && <span className="board-note">{chosen.title}</span>}
       {found.length > 0 && (

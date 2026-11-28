@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `project` brick (docs/specs/boards.md, "The first bricks"): goal, lifecycle, the members and agents on it
  * and the repositories its agents' cards name. It reads and has no action. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

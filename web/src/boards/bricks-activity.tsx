@@ -121,7 +121,7 @@ export function Activity({ params, form }: { params: Params; form: Form }) {
       <Lead>{total}</Lead>
       {big && all.length > 0 && (
         <Actions>
-          <button type="button" className="board-action" data-kind="quiet" aria-expanded={filtering} onClick={() => setFiltering(!filtering)}>Filter activity</button>
+          <Action kind="quiet" expanded={filtering} onClick={() => setFiltering(!filtering)}>Filter activity</Action>
           {on && <Action kind="quiet" onClick={() => setFilters(none)}>Show everything</Action>}
           {/* Its days and times are the household's: the zone is said once, quietly. */}
           <small className="board-zone" title="Days and times are on the household’s clock">{zone}</small>

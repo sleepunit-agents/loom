@@ -18,7 +18,7 @@ import { displayName } from '../kit/words';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryRecord } from '../memory/query';
 import { Reply } from '../pair/reply';
-import { Action, Chip, Excerpt, Fact, Facts, Few, Fold, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, plain, repositoryKey, words, type Params, type Tone } from './brick-kit';
+import { Action, Chip, Excerpt, Fact, Facts, Few, Fold, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, plain, repositoryKey, words, type Params, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
 
 type Contribution = { id: string; agent: string; name: string; goal: string | null; summary: string | null };
@@ -93,7 +93,7 @@ function NotesFound({ cards }: { cards: string[] }) {
   return (
     <>
       <form className="board-search" role="search" aria-label="Search the agents' notes" onSubmit={submit}>
-        <input className="board-input" type="search" aria-label="Search the agents' notes" placeholder="Search the agents' notes…" maxLength={400} value={typed}
+        <Input type="search" aria-label="Search the agents' notes" placeholder="Search the agents' notes…" maxLength={400} value={typed}
           onChange={(e) => { setTyped(e.target.value); if (!e.target.value.trim()) setAsked(''); }} />
         <Action submit disabled={!typed.trim()}>Search</Action>
         {asked && <Action kind="quiet" onClick={() => { setTyped(''); setAsked(''); }}>Show every note</Action>}

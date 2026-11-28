@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `household` brick's tokens and signed-in browsers (docs/specs/boards.md, "The first bricks"): the live ones
  * first, the rest folded behind one heading with its count and drawn thirty at a time once opened, a search over
  * what loom already sent whose words go nowhere, and Make a token at the top of the tokens. The data hook and

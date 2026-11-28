@@ -14,7 +14,7 @@ import { hostingWord, listedAgents } from '../pieces/runtime/machine-hosting-mod
 import { conditionLine, readingAge, readingLine, readingsOf, type Reading } from '../pieces/runtime/machine-readings';
 import { machinesInventoryQuery, ownerMachinesQuery, signInWarnings, type Machine, type MachineReadEntry, type MachinesInventory, type OwnerMachinesData, type ReaderCard } from '../pieces/runtime/machines-query';
 import { isMember, isRef, useHouseholdOwner } from './admin-data';
-import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, type Act, type BodyProps } from './brick-kit';
+import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, type Act, type BodyProps, Input } from './brick-kit';
 
 export const machineFactsQuery = `query BrickMachineFacts { boxes { id sameMachineAsLoom lastSeenAt slots } ${alertLinesSelection} }`;
 type MachineFacts = { boxes: { id: string; sameMachineAsLoom: boolean; lastSeenAt: string | null; slots: number | null }[]; boxAlertSettings: AlertLines[] };
@@ -149,7 +149,7 @@ function AlertLinesForm({ lines, owner, act }: { lines: AlertLines; owner: boole
       <div className="board-machines-lines">
         {alertControls.map(({ key, label, min, max }) => (
           <label className="board-field" key={key}><span>{label}</span>
-            <input className="board-input" type="number" min={min} max={max} step={1} required disabled={busy} value={draft[key] ?? String(lines[key])} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} />
+            <Input type="number" min={min} max={max} step={1} required disabled={busy} value={draft[key] ?? String(lines[key])} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} />
           </label>
         ))}
       </div>

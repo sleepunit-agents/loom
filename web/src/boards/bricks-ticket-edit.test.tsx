@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `ticket` brick's facts and its Edit and Links forms (docs/specs/boards.md, "The first bricks"): what is
  * sent is the desktop's tasks.command for each, and the board hears the action and, for a link, its kind. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { bench } from './bricks-work.test.helper';
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
 await loadBricks();
 
-const b = bench(feed);
+const b = bench(feed, 'document');
 beforeEach(b.before);
 afterEach(b.after);
 
@@ -65,9 +66,9 @@ it('edits a ticket through tasks.command as the desktop form does, and tells the
   await b.press('Edit…');
   expect(Object.fromEntries(b.fields().map((f) => [f.props['aria-label'], f.props.value]))).toEqual(
     { Title: 'Mend the gate', Goal: 'A gate that shuts.', Why: 'It swings.', 'Done when': 'It latches.', Description: 'The top hinge is loose.' });
-  expect(b.root().findAll((n) => n.props['aria-pressed'] === true).map(b.said)).toEqual(['P2']);
-  // The project is one of many: a menu that shows the chosen one and opens the rest in place (brick-kit.tsx, Menu).
-  expect(b.root().findAll((n) => n.props['aria-haspopup'] === 'listbox').map(b.said)).toEqual(['Garden']);
+  expect(b.root().findAll((n) => n.props['aria-checked'] === true).map(b.said)).toEqual(['P2']);
+  // The project is one of many: a menu that shows the chosen one and floats the rest over the page (brick-kit.tsx, Menu: a Select).
+  expect(b.root().findAll((n) => n.props.role === 'combobox').map(b.said)).toEqual(['Garden']);
   await b.type('Title', '  Mend the gate properly  ');
   await b.type('Done when', 'It latches in wind.');
   await b.press('P1');

@@ -18,6 +18,7 @@ import { Fetching, Here, Loading, Lost } from './brick-kit';
 import { BoardHead, type Attention } from './board-head';
 import { hasSmallPlace, isDetour, layout, type Slot } from './layout';
 import { PlacementFrame } from './placement';
+import { Badge } from './ui/badge';
 import { buildChanged } from './build';
 import { AgentFace, FACE } from './agent-face';
 import { useAgentNames } from './agents-data';
@@ -190,9 +191,9 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
         {/* How many did not fit, said once, then each by its name and reference. */}
         {folded.length > 0 && <span className="boards-folded-count">{folded.length} more</span>}
         {folded.map((p) => { const sub = p.view.sub(p.values), words = <><i aria-hidden="true" />{p.view.title(p.values)}{sub && <> <small>{sub}</small></>}</>; return p.canBeBig && !board.closed
-          ? <button key={p.id} ref={anchor(p.id)} type="button" className="board-chip" data-flagged={p.flagged || !!own[p.id]} title="Make this the big one"
-              onPointerEnter={() => looked(p)} onClick={() => onMaximize(p.id)}>{words}</button>
-          : <span key={p.id} ref={anchor(p.id)} tabIndex={-1} className="board-chip" data-flagged={p.flagged || !!own[p.id]} onPointerEnter={() => looked(p)}>{words}</span>; })}
+          ? <Badge key={p.id} asChild variant="outline" className="board-chip"><button ref={anchor(p.id)} type="button" data-flagged={p.flagged || !!own[p.id]} title="Make this the big one"
+              onPointerEnter={() => looked(p)} onClick={() => onMaximize(p.id)}>{words}</button></Badge>
+          : <Badge key={p.id} asChild variant="outline" className="board-chip"><span ref={anchor(p.id)} tabIndex={-1} data-flagged={p.flagged || !!own[p.id]} onPointerEnter={() => looked(p)}>{words}</span></Badge>; })}
       </div>}
     </section>
   );

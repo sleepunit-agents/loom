@@ -26,7 +26,7 @@ import { SECRET_VALUE_WORDS, looksLikeSecretValue } from '../../../src/core/boar
 import { settingsCommand, submitSecret } from '../pieces/settings/commands';
 import { settingsQuery, settingsSnapshot, type SettingsData } from '../pieces/settings/data';
 import { ANSWER_WORDS, USE_WORDS, WRITE_ONLY_WORDS, resultText } from '../pieces/settings/words';
-import { Action, Actions, Asking, Chip, Fact, Facts, Few, Lead, Loading, More, Note, Problem, Row, Rows, Section, State, Time, Unavailable, useOwnFlag, useSettling, type BodyProps, type Tone } from './brick-kit';
+import { Action, Actions, Asking, Chip, Fact, Facts, Few, Lead, Loading, More, Note, Problem, Row, Rows, Section, State, Time, Unavailable, useOwnFlag, useSettling, type BodyProps, type Tone, Input } from './brick-kit';
 
 const agentRef = /^[A-Za-z0-9][A-Za-z0-9:._\/@-]{0,119}$/;
 /** An agent as a chip that places its brick, or its id alone when the id is not one a board can hold. */
@@ -180,9 +180,9 @@ function ValueForm({ name, description = '', busy, run, cancel }: { name?: strin
   };
   return (
     <form className="board-form" aria-label={name ? `Replace ${name}` : 'Add a secret'} autoComplete="off" onSubmit={save}>
-      {!name && <label className="board-field"><span>Name</span><input ref={named} className="board-input font-mono" aria-label="Name" required maxLength={64} pattern={NAME_SHAPE} autoComplete="off" onInput={() => setProblem('')} /></label>}
-      <label className="board-field"><span>Description</span><input ref={about} className="board-input" aria-label="Description" defaultValue={description} maxLength={4000} autoComplete="off" /></label>
-      <label className="board-field"><span>Value</span><input ref={value} className="board-input" aria-label="Value" type="password" required autoComplete="new-password" spellCheck={false} /></label>
+      {!name && <label className="board-field"><span>Name</span><Input ref={named} className="font-mono" aria-label="Name" required maxLength={64} pattern={NAME_SHAPE} autoComplete="off" onInput={() => setProblem('')} /></label>}
+      <label className="board-field"><span>Description</span><Input ref={about} aria-label="Description" defaultValue={description} maxLength={4000} autoComplete="off" /></label>
+      <label className="board-field"><span>Value</span><Input ref={value} aria-label="Value" type="password" required autoComplete="new-password" spellCheck={false} /></label>
       <Note>{WRITE_ONLY_WORDS}</Note>
       <Problem>{problem}</Problem>
       <Actions>

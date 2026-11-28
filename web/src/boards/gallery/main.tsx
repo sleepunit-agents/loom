@@ -6,6 +6,7 @@
  *   ?sheet=side|compact|primary|phone   one contact sheet: every brick's `default` scene in that form
  *   ?brick=<name>            only that brick's scenes (`page`: the parts of the page that are no brick)
  *   ?tall                    a primary form as tall as what it holds, so a shot shows the whole of a long one
+ *   ?kit, ?kit=action,field  the kit sheet (./kit.tsx): the kit's pieces beside what they were and beside shadcn's own
  * With no `sheet`, every scene of every brick is drawn in all its forms. Each drawing is a <figure data-shot>, which
  * is what web/scripts/gallery-shots.mjs photographs. */
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -16,6 +17,7 @@ import { layout, type Form } from '../layout';
 import { PlacementFrame } from '../placement';
 import { BridgeReceipt, ThreadHead, ThreadStop, ThreadSwitch } from '../threads';
 import { SceneContext } from './fake-graphql';
+import { KitSheet } from './kit';
 import { all, groups } from './fixtures';
 import { attention, headScenes, pageScenes, type PageScene } from './fixtures/page';
 import { compareScenes, type CompareScene } from './fixtures/compare';
@@ -23,8 +25,10 @@ import { BoardHead } from '../board-head';
 import type { Scene } from './scenes';
 import '../../pair/screen.css';
 import '../board.css';
+import './kit-before.css';
 import '../board-kit.css';
 import './gallery.css';
+import './gallery-utilities.css';
 
 const query = new URLSearchParams(location.search);
 const scheme = query.get('scheme');
@@ -184,6 +188,7 @@ function PageShot({ scene }: { scene: PageScene }) {
 
 function Gallery() {
   const sheet = query.get('sheet') as Drawn | null, only = query.get('brick');
+  if (query.has('kit')) return <KitSheet only={(query.get('kit') ?? '').split(',').filter(Boolean)} />;
   const missing = Object.keys(bricks).filter((name) => !all.some((b) => b.brick === name));
   if (sheet) {
     return (

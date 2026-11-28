@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `household` brick's Make a token (docs/specs/boards.md, "The first bricks"): a token made by the desktop's
  * sign-in door, its value drawn once in the brick, and the board told its label and kind and nothing else. The data
  * hook, `fetch` and the clipboard are fakes; what is checked is what loom would receive, what is drawn and when it is
@@ -5,7 +6,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';
 // @ts-expect-error Renderer does not ship declarations.
-import { act, create } from 'react-test-renderer';
+import { act, create } from './dom.test.helper';
 
 const feed = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed }));
@@ -75,7 +76,8 @@ const redraw = (form: Form) => act(async () => tree!.update(element(form)));
 const said = (node: Node | string): string => (typeof node === 'string' ? node : node.children.map(said).join(''));
 const shown = () => said(tree!.root);
 const json = () => JSON.stringify(tree!.toJSON());
-const button = (words: string) => tree!.root.findAllByType('button').find((b) => !b.props['data-place'] && (said(b) === words || b.props['aria-label'] === words));
+// A button, or a choice in the list the form's Menu floats open (a Select's option).
+const button = (words: string) => tree!.root.findAll((n) => n.type === 'button' || n.props.role === 'option').find((b) => !b.props['data-place'] && (said(b) === words || b.props['aria-label'] === words));
 const press = (words: string) => act(async () => { await button(words)!.props.onClick(); });
 const type = (label: string, value: string) => act(async () => { tree!.root.findAll((n) => n.type === 'input' && n.props['aria-label'] === label)[0].props.onChange({ target: { value } }); });
 const submit = () => act(async () => { tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Make a token')[0].props.onSubmit({ preventDefault() {} }); });

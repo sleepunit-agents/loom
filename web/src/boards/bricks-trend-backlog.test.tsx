@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /** The `trend` brick's backlog history (./bricks-trend.tsx; docs/specs/boards.md, "The first bricks"): in the big form
  * only, closed until the member opens it, read once each time it is opened and each time a group is picked, for the
  * window the chart shows, and forgotten when the brick leaves its big form or its project or days change. Its chart
@@ -11,7 +12,7 @@ import { since } from './trend';
 
 await loadBricks();
 
-const b = bench(feed);
+const b = bench(feed, 'document');
 const now = new Date(2026, 10, 27, 12).getTime();
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now); b.before(); once.mockReset(); });
 afterEach(async () => { await b.after(); vi.useRealTimers(); });
