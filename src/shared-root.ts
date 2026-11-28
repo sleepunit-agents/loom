@@ -35,7 +35,7 @@ import { modelCatalog } from './runtime/model-catalog.js';
 import {registerSharedBodyEnrollment} from './shared-body-enrollment.js';
 import { SecretPrivateInputs } from './pieces/secrets/private-inputs.js';
 import type { SecretValueSource } from './pieces/secrets/role.js';
-import { sharedSecretInputRoutes } from './shared-secret-inputs.js';
+import { sharedSecretInputRoutes, reviewFetchRefusal } from './shared-secret-inputs.js';
 import { recordActionResult } from './shared-action-results.js';
 import {conversationQuestionPolicy} from './shared-conversation-questions.js';
 import { settledNotices } from './core/tempo/notices.js';
@@ -412,7 +412,7 @@ export function sharedRoot(options: {
   if (options.commsKey) registerTerminalSession(operations, db, options.commsKey, credentials.terminalMachine, now);
   registerJobUsage(operations, db, credentials.body, now);
   if(sessions)registerConversationSessions(operations,db,sessions,bodyScope,words=>options.commsKey!.hash(words));
-  if(comms)registerConversationBodyOperations(operations,comms.service,credentials.body,scope=>mayRunPrivateWork(scope,sharedSharing(db)),comms.authorizeQuestion,{...selfHandoff(db,comms.service.threads.conversations,()=>new Date(clock.now()).toISOString()),ownerWork:work=>jobWord(db,work.job).woke==='owners',codexAvailability:agent=>dispatcher.reviewAvailability(agent),workRoles:(agent,id,frozen)=>dispatcher.availableWorkRoles(agent,id,frozen),...(options.changes && 'github' in options.changes?{reviewBase:githubReviewBase(sharedForgeSecrets(options.changes.github),options.changes.github.request)}:options.changes && 'read' in options.changes && options.changes.reviewBase?{reviewBase:options.changes.reviewBase}:{}),reviewBinding:owner=>forgeBindings.has(owner.toLowerCase())},{privateDecision:(work,q)=>privateDecisionAccount(db,work,q),question:(work,question)=>askedOnWord(db,work,question),summary:work=>writtenOnWord(db,work)?.line,quiet:work=>jobHeld(db,work.job),maySendProgress},reply=>{pushes?.reply(reply);});
+  if(comms)registerConversationBodyOperations(operations,comms.service,credentials.body,scope=>mayRunPrivateWork(scope,sharedSharing(db)),comms.authorizeQuestion,{...selfHandoff(db,comms.service.threads.conversations,()=>new Date(clock.now()).toISOString()),ownerWork:work=>jobWord(db,work.job).woke==='owners',codexAvailability:agent=>dispatcher.reviewAvailability(agent),workRoles:(agent,id,frozen)=>dispatcher.availableWorkRoles(agent,id,frozen),...(options.changes && 'github' in options.changes?{reviewBase:githubReviewBase(sharedForgeSecrets(options.changes.github),options.changes.github.request)}:options.changes && 'read' in options.changes && options.changes.reviewBase?{reviewBase:options.changes.reviewBase}:{}),reviewBinding:owner=>forgeBindings.has(owner.toLowerCase()),reviewFetch:(owner,agent)=>{const name=forgeBindings.get(owner.toLowerCase());return name?reviewFetchRefusal(db,name,agent):undefined;}},{privateDecision:(work,q)=>privateDecisionAccount(db,work,q),question:(work,question)=>askedOnWord(db,work,question),summary:work=>writtenOnWord(db,work)?.line,quiet:work=>jobHeld(db,work.job),maySendProgress},reply=>{pushes?.reply(reply);});
   // How machines and agents are set up. Installed code calls these directly, inside a write;
   // anything outside goes through household.propose and a household owner's Allow.
   const recount = () => queueMicrotask(() => { try { tempo?.capacityChanged(); } catch (error) { report(error); } });

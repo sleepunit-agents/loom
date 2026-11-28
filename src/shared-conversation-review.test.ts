@@ -40,6 +40,11 @@ async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:str
  // The pull request belongs to the thread's project, so the owner's body may read it; loom's poll reads it the same.
  db.insert(s.projectRepositories).values({project:'pond',repository:'acme/app'}).run();
  root.services.changes.put(fixtureChange({body:AUTHOR_DESCRIPTION}));
+ // The forge credential the binding names, with a value and a rule that lets this agent's review use it at startup:
+ // what a household owner sets for frozen reviews to work (docs/specs/runtime.md, "Frozen reviews").
+ db.insert(s.secrets).values({name:'github-acme',description:'Fictional forge credential',changedAt:now(),changedBy:'alice'}).run();
+ db.insert(s.secretChanges).values({id:'github-acme-added',secret:'github-acme',action:'add',by:'alice',at:now()}).run();
+ root.writes.run(()=>root.services.secrets.requests.setRule({secret:'github-acme',answer:'auto',minutes:5,agents:[{agent:'art',when:'at_start'}]}));
  const next=async(id:string,frozen:boolean)=>(await (await root.http.request('/api/runtime/next',{method:'POST',headers:{authorization:'Bearer '+bodyCredentials.runner,'content-type':'application/json'},
   body:JSON.stringify({id,input:{execution:'container',reviewResults:true,...(frozen&&{frozenReviews:true}),slots:3}})})).json()).value;
  const runtime=(name:string,input:unknown,id:string)=>root.http.request('/api/runtime/'+name,{method:'POST',headers:{authorization:'Bearer '+bodyCredentials.runner,'content-type':'application/json'},body:JSON.stringify({id,input})});
@@ -367,4 +372,29 @@ it('keeps a frozen review\'s words and reasoning out of its session\'s trace, so
  const tool=await card({clientId:'tool-1',words:'cat /review/change.diff',tool:'Terminal'},'tool');
  expect(tool.status,await tool.clone().text()).toBe(200);
  expect(f.db.select({kind:s.jobTrace.kind}).from(s.jobTrace).where(eq(s.jobTrace.conversation,created.conversation)).all()).toEqual([{kind:'tool'}]);
+});
+
+it.each(['no value','no rule','a rule for another agent','a rule only on request','Never allow'] as const)('refuses a frozen review whose bound forge credential its worker could not be handed, saying why, before anything is spent on it (%s)',async mode=>{
+ const f=await fixture();
+ const requests=f.root.services.secrets.requests;
+ if(mode==='no value')f.db.insert(s.secretChanges).values({id:'github-acme-removed',secret:'github-acme',action:'removed',by:'alice',at:f.now()}).run();
+ else{
+  f.db.delete(s.secretRuleAgents).run();f.db.delete(s.secretRules).run();
+  if(mode==='a rule for another agent'){f.db.insert(s.agents).values({id:'other',about:'',markBg:'',markFg:'',faceShape:'pebble',faceEyes:'dot'}).run();f.root.writes.run(()=>requests.setRule({secret:'github-acme',answer:'auto',minutes:5,agents:[{agent:'other',when:'at_start'}]}));}
+  if(mode==='a rule only on request')f.root.writes.run(()=>requests.setRule({secret:'github-acme',answer:'auto',minutes:5,agents:[{agent:'art',when:'on_request'}]}));
+  if(mode==='Never allow')f.root.writes.run(()=>requests.setRule({secret:'github-acme',answer:'never',minutes:5,agents:[{agent:'art',when:'at_start'}]}));
+ }
+ const jobs=f.db.select().from(s.jobs).all().length,conversations=f.db.select().from(s.conversations).all().length;
+ const refused=await f.call('review',request,'refused');
+ expect(refused.status).toBe(503);
+ const message=JSON.stringify(await refused.json());
+ // Why, in words the asker can act on: which secret, never its value, and what a household owner sets.
+ expect(message).toContain('the secret github-acme');expect(message).toContain('was not started');
+ expect(message).toContain(mode==='no value'?'sets its value in Settings, under Secrets':'a rule naming art at startup, answered Allow automatically or Ask each time');
+ // Nothing spent: GitHub was not asked, and no conversation, job or round was made.
+ expect(f.asked).toEqual([]);
+ expect(f.db.select().from(s.conversations).all()).toHaveLength(conversations);expect(f.db.select().from(s.jobs).all()).toHaveLength(jobs);
+ expect(f.db.select().from(s.changeReviewRounds).all()).toEqual([]);
+ // Ask each time is a rule that lets it: an owner is asked when the worker fetches.
+ if(mode==='Never allow'){f.root.writes.run(()=>requests.setRule({secret:'github-acme',answer:'ask',minutes:5,agents:[{agent:'art',when:'at_start'}]}));await launch(f,request,'asked');}
 });

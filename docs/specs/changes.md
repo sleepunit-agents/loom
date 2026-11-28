@@ -265,6 +265,35 @@ The tasks piece shows a task's changes on its own page when Changes is installed
 cited-by <task id> --json` (`[{id, title, state words, page}]`, from the snapshot). That is the tasks piece's change,
 in its own repo.
 
+### Frozen reviews: what a household owner sets
+
+A frozen review (`conversation.review`, `docs/runtime/worker.md`, "Frozen reviews") fetches its copy of the reviewed
+repository from GitHub with one credential, and loom refuses a review up front, with words that say why, when that
+credential could not be handed to its worker. Nothing is spent on such a review: GitHub is not asked for the base, and
+no conversation, job or round is made (`reviewFetchRefusal`, `src/shared-secret-inputs.ts`). For a review of
+`owner/name` by an agent to run, a household owner sets all of these:
+
+1. **A forge binding for the repository's owner.** `githubBindings` in loom's private `program.json` maps the GitHub
+   owner (`acme`, compared without case) to the name of a secret, the same bindings the changes poll reads GitHub with
+   (`docs/shared-github-reader.md`; restart after changing them). None for the owner: "Loom holds no forge credential
+   for this repository's owner, so it runs no review of it."
+2. **That secret, with a value.** Written in Settings, under Secrets. A secret with no value, or one whose value was
+   removed: "Loom's forge credential for this repository's owner (the secret NAME) has no value, so the review could
+   not fetch its copy and was not started. A household owner sets its value in Settings, under Secrets."
+3. **A rule on that secret naming the reviewing agent at startup.** In Settings, under Secrets, the secret's rule lists
+   the agent with "At startup" (`secret_rule_agents.when` = `at_start`) and its answer is "Allow automatically" (handed
+   to the worker with no prompt) or "Ask each time" (an owner is asked when the worker fetches the copy, and the
+   worker waits for the answer). No rule, a rule naming only other agents, a rule naming the agent only "When asked",
+   or "Never allow": "No rule lets AGENT's review use the forge credential for this repository's owner (the secret
+   NAME), so the review could not fetch its copy and was not started. A household owner gives that secret a rule naming
+   AGENT at startup, answered Allow automatically or Ask each time, in Settings, under Secrets."
+
+Both checks are made when the review is prepared and again in the write that starts it. Two things a review also needs
+are not owner settings of the secret and are said elsewhere: a worker that gives frozen reviews their copy, and the
+agent's work role (`docs/runtime/worker.md`). And the agent's house is fetched for a review as for every job of the
+agent: when its run settings name a repository secret, that secret needs its own at-startup rule, which this check does
+not ask (a house whose fetch is refused fails the review's build, and the round is filed with no verdict).
+
 ## Standing rules (the approvals piece)
 
 ### The rule store

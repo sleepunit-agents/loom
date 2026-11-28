@@ -53,6 +53,9 @@ export interface HandoffToSelf{
   * credential for this owner on GitHub. A frozen review's copy is fetched with that credential and no other
   * (shared-secret-inputs.ts, `review`), so an owner with none has no review. Left out, none is bound. */
  reviewBinding?(owner:string):boolean;
+ /** Why `agent`'s frozen review could not be handed the credential bound to `owner` at the secret door, when it could
+  * not (shared-secret-inputs.ts, reviewFetchRefusal): asked before anything is spent on the review. */
+ reviewFetch?(owner:string,agent:string):string|undefined;
 }
 /** The work role conversation.review runs in unless it names another. */
 export const REVIEW_ROLE='review';
@@ -266,7 +269,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  }));
  /** A frozen review (docs/runtime/worker.md, "Frozen reviews"): a handed-off session in a work role, on one exact commit
   * and its diff, which the worker gives the body as a read-only copy, with no credential that can push, and a brief loom
-  * writes itself (review-brief.ts). Its answer is relayed like any handoff's, and its verdict filed on the round. */
+  * writes itself (review-brief.ts). Its answer is held until its job has ended, then filed and relayed once, and its verdict filed on the round. */
  /** The one answer for a commit loom will not look at: one in a repository that does not exist, or one the asker has
   * no right to read. They are told apart by nothing, and GitHub is not asked about the second. */
  const unreadable=()=>new OperationError('unavailable','Loom could not read the commit to review against from GitHub.');
@@ -313,6 +316,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    // The copy is fetched with the credential the forge bindings hold for this owner, and no other: none, no review.
    if(self.reviewBinding?.(found.repository.split('/')[0])!==true)
     throw new OperationError('unavailable','Loom holds no forge credential for this repository\'s owner, so it runs no review of it.');
+   // And the door would hand it to this agent's review: no value, or no rule for it, and the review is refused here,
+   // before GitHub, a job or a round is spent on one that could only end with no verdict.
+   const fetchRefused=self.reviewFetch?.(found.repository.split('/')[0],work.cv.agent);
+   if(fetchRefused)throw new OperationError('unavailable',fetchRefused);
    let base:string;
    try{base=await self.reviewBase(found.repository,found.head,found.pull?.baseBranch);}
    catch{throw unreadable();}
@@ -343,6 +350,8 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!role.available)throw new OperationError('unavailable',role.reason??'No worker that gives a frozen review its read-only copy is available for this work role');
    const again=reviewTargetFor(ctx.viewer,cv.agent,input);
    if(again.head!==target.head || again.change!==target.change)throw new OperationError('conflict','The pull request moved while the review was prepared; ask again');
+   const fetchRefused=self?.reviewFetch?.(target.repository.split('/')[0],cv.agent);
+   if(fetchRefused)throw new OperationError('unavailable',fetchRefused);
    const tickets=[...new Set(input.tickets??[])];
    if(tickets.length){
     const readable=new Set(db.select({id:tasks.id}).from(tasks).where(and(inArray(tasks.id,tickets),taskVisibility(ctx.viewer).tasks!(getTableColumns(tasks)))).all().map(row=>row.id));

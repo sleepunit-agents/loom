@@ -22,7 +22,8 @@ import {Hono} from 'hono';
 import {and,eq} from 'drizzle-orm';
 import {z} from 'zod';
 import type {DataDatabase} from './core/data/database.js';
-import {jobs,programFirings,agentHouseSecrets,agentRunSettings,secretRequests} from './core/data/schema.js';
+import {jobs,programFirings,agentHouseSecrets,agentRunSettings,secretRequests,secretRules,secretRuleAgents} from './core/data/schema.js';
+import {secretHasValue} from './pieces/secrets/presence.js';
 import type {sharedCredentials} from './shared-credentials.js';
 import {SecretPrivateInputs,PrivateInputError} from './pieces/secrets/private-inputs.js';
 import {secretName,houseSecretAlias} from './pieces/secrets/input.js';
@@ -39,6 +40,19 @@ const readInput=z.discriminatedUnion('kind',[
 ]);
 const confirmInput=z.object({use:z.string().regex(SECRET_USE_ID),job:z.string().min(1).max(200).optional()}).strict();
 const binding=(row:typeof jobs.$inferSelect)=>JSON.stringify([row.id,row.agent,row.box,row.conversation,row.member,row.project,row.houseRepository,row.houseFile,row.houseBranch]);
+/** Why a frozen review by `agent` could not be handed `secret`, the forge credential bound to its repository's owner, to
+ * fetch its copy: the door's own conditions for `reviewFetch` below, asked before anything is spent on the review
+ * (conversation.review, core/conversations/handoff.ts). The secret has a value in loom's secrets, and a rule names
+ * `agent` at startup with an answer other than Never allow (requests.ts, grantAtStart, files a request only then;
+ * Ask each time asks an owner when the worker fetches). Undefined when it can be handed. The words are the asker's:
+ * they name the secret, never its value, and say what a household owner sets (docs/specs/runtime.md, "Frozen reviews"). */
+export function reviewFetchRefusal(db:DataDatabase,secret:string,agent:string):string|undefined{
+ if(!secretHasValue(db,secret))return `Loom's forge credential for this repository's owner (the secret ${secret}) has no value, so the review could not fetch its copy and was not started. A household owner sets its value in Settings, under Secrets.`;
+ const rule=db.select({answer:secretRules.answer}).from(secretRules).innerJoin(secretRuleAgents,eq(secretRuleAgents.secret,secretRules.secret))
+  .where(and(eq(secretRules.secret,secret),eq(secretRuleAgents.agent,agent),eq(secretRuleAgents.when,'at_start'))).get();
+ if(!rule||rule.answer==='never')return `No rule lets ${agent}'s review use the forge credential for this repository's owner (the secret ${secret}), so the review could not fetch its copy and was not started. A household owner gives that secret a rule naming ${agent} at startup, answered Allow automatically or Ask each time, in Settings, under Secrets.`;
+ return undefined;
+}
 /** `reviewCredential`: the secret the household's forge bindings name for a GitHub owner, the one a frozen review's
  * copy of that owner's repository is fetched with (the bindings the changes poll reads with). None, no review. */
 export function sharedSecretInputRoutes(options:{db:DataDatabase;inputs:SecretPrivateInputs;credentials:Credentials;reviewCredential?:(owner:string)=>string|undefined;
