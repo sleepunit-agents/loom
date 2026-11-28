@@ -6,6 +6,13 @@ and the last one's findings are folded here without a further round. This fixes 
 behaviour. It does not fix the look. What is built, what was only run by hand and what does not exist are said where
 they apply, and gathered at the end of "Checks".*
 
+> **The only page after sign-in, since 2026-11-28 (t-2428).** The desktop was removed (the owner: "toss it. it'll still
+> be in git after all."). This page is the one a member reaches after signing in; every other address of loom's is
+> the sign-in gate ("Sign-in, and the addresses that are not this page's", under "The page"). Where this spec says
+> "the desktop's X" or "as on the desktop", it names where a brick's reads, words and rules were taken from; those
+> files are in git before that day. What it once left to the desktop is gathered under "Not on any page since the
+> desktop went", at the end of "The page".
+
 ## Why
 
 > "does a future OS that's managed by an agent have apps? lain doesn't click email. she asks navi about her messages.
@@ -514,7 +521,7 @@ ids, making it with `comms.open` if it does not exist.
   there is nothing here, and no presence and no input.
 - **The conversation's header (design pass, 2026-11-27).** One quiet line: the agent's face and name, and under the
   name the thread's title as plain words before how the agent stands. One unobtrusive control beside it (three
-  dots; the desktop launcher's keys open it too) opens one panel that holds everything else: the list of
+  dots; the keys of `web/src/shell/shortcuts.ts` open it too) opens one panel that holds everything else: the list of
   conversations, its search and a new one with each agent, this conversation's rename, pin, archive and delete, and
   notifications on this device (a line that opens its state, its on and off, and its two choices). Nothing else is in the header,
   but for Stop while the agent is working (below).
@@ -535,8 +542,8 @@ ids, making it with `comms.open` if it does not exist.
   reply went back ("Your message by Discord 5 min ago · Art took it up 4 min ago · Reply sent"). It is the desktop's
   `latestBridgeReceipt` (the member's own messages only), read only for such a conversation, at the relaxed pace;
   nothing of the bridge is named but which one, and nothing is linked.
-- **Threads (built 2026-11-27).** A control beside the presence, and the desktop launcher's keys (Ctrl+Space, a
-  double tap of Shift), open a list of the member's open threads: Comms' own rows in Comms' order (pinned, then most
+- **Threads (built 2026-11-27).** A control beside the presence, and the keys the desktop's launcher had (Ctrl+Space,
+  a double tap of Shift; `web/src/shell/shortcuts.ts`), open a list of the member's open threads: Comms' own rows in Comms' order (pinned, then most
   recent; its first fifty), each with its title, its agent, "Working" and "Unread". Arrow keys move, Enter chooses,
   Escape closes. Choosing one pushes `/app/t/<thread id>`; back and forward are resolved again, and a board of the
   thread on screen is handed to the page without redrawing the conversation. The list ends with "New conversation
@@ -558,26 +565,27 @@ ids, making it with `comms.open` if it does not exist.
   from the thread's agent after that mark, served as `unread` on a Comms thread row. Nothing about the thread or
   board shown is in a query string, a fragment or storage.
 - **Coming back, and installing (2026-11-27).** The page links its own manifest (`/boards.webmanifest`: id and
-  start `/app/boards`, scope `/`), beside the desktop's, which is unchanged; installed from this page, loom opens
-  at `/app/boards`. The page registers the desktop's service worker (`/sw.js`, scope `/`), which asks the member
-  nothing. Beside the presence is "Notifications": a panel that says what is true of this device (unavailable,
+  start `/app/boards`, scope `/`); installed from this page, loom opens at `/app/boards`. The other manifest
+  (`/manifest.webmanifest`, id `/`), the one the desktop and the phone's app were installed with, keeps its id and
+  now starts at `/app/boards` too (2026-11-28). The page registers loom's service worker (`/sw.js`, scope `/`),
+  which asks the member nothing. Beside the presence is "Notifications": a panel that says what is true of this device (unavailable,
   unsupported by the browser, blocked by the browser, off, on for this device: on means loom lists this browser's
-  own push subscription and the browser allows it) and turns it on and off by the desktop Account's own helper and
+  own push subscription and the browser allows it) and turns it on and off by Account's own helper and
   operations (`notifications.subscribe`, `notifications.removeDevice`; `web/src/pieces/account/notifications.ts`).
   The browser is asked for permission only on the member's press. A push is sent for what it was sent for before
   (an Inbox item that waits on the member at full volume: a question, an approval, a notice) and still carries no
-  words and the desktop's address; when the item belongs to a thread that is the member's own it also carries that
-  thread's boards address (`/app/t/<thread id>`). Which one a click opens is decided on the device: the boards
-  address (or `/app/boards` when the push names no thread) when the member ticked "Open notifications from this
-  device in the boards page", or when the only loom windows open are boards pages; the desktop's otherwise, as
-  before. That choice is the device's and is kept in the browser's cache storage (`loom-device`), where the worker
-  reads it; it is no record of loom's. An open boards page is focused and is not loaded again when the push names
-  no thread or the thread it is already at.
+  words. It names a boards address in `url`: the thread's (`/app/t/<thread id>`) when the item belongs to a thread
+  that is the member's own, and `/app/boards` otherwise; the thread's is in `board` too, as before. A click always
+  opens the boards page (2026-11-28; until then a push named the desktop's address in `url` and the device chose
+  between the two, a choice kept in the browser's cache storage, `loom-device`, which a new worker now deletes): an
+  open boards page first, then any other loom window, taken there, then a new window. A notification shown before,
+  or a push sent before, that names the desktop's address opens the thread its `board` names, or `/app/boards`. An
+  open boards page is focused and is not loaded again when the push names no thread or the thread it is already at.
   **A reply can bring its member back (2026-11-27).** The panel of a device that is on also offers "Also notify
   this device when the agent replies". It is loom's record of that device (`notification_devices.replies`, schema
   51), off until ticked and off for every device enrolled before; it is set by `notifications.subscribe` with an
   optional `replies`, which changes only the device of the browser that calls it. Enrolling again without saying
-  keeps the choice; a browser another person takes over starts off. The desktop's Account does not draw it.
+  keeps the choice; a browser another person takes over starts off.
   When an agent's reply is stored in a loom thread that is one member's own (`conversation.message`, kind `reply`),
   each of that member's devices that chose replies is noted for it (`notification_replies`: one row for a device
   and a thread, holding the reply's number and no words). Nothing is noted for a card, a progress message, the
@@ -586,15 +594,15 @@ ids, making it with `comms.open` if it does not exist.
   pushed. *Looking at it:* the push is sent `REPLY_PUSH_WAIT_MS` (10 seconds,
   `src/core/signin/shared-notifications.ts`) after the reply was stored, and only if the thread's read mark is
   still before the reply then. A page with the conversation on screen in a visible tab marks it read within
-  that time, here or in the desktop's Comms, so it is not pushed; a hidden tab or a closed sheet does not mark it,
+  that time, so it is not pushed; a hidden tab or a closed sheet does not mark it,
   so it is. Loom keeps no record of open pages, and this is the whole rule: a member who left the conversation on
   screen and walked away gets no push, and a page too slow to mark the reply read inside the wait gets one while
   it is being read. *Several replies:* a later reply in the thread takes the device's row over and the wait starts
   again, so replies stored inside one wait are one push; a reply after a push was sent is a new push with the same
   tag, which replaces the earlier notification on the device. A reply is never pushed twice to a device, and a
   body's retry of a reply notes nothing new. *What it says:* the fixed title "loom", an empty body, a tag made
-  from a fingerprint of the thread's id, the thread's desktop address (`/p/comms-preview/thread/<id>`) and its
-  boards address (`/app/t/<thread id>`); the worker opens one or the other as above. No word of the reply, no
+  from a fingerprint of the thread's id, and the thread's boards address (`/app/t/<thread id>`) in both `url` and
+  `board`; the worker opens it as above. No word of the reply, no
   title of the thread and no name of the agent leaves loom: the push service and a locked screen learn that
   something happened in loom, and the device, on a press, which thread. The delivery is the Inbox push's own
   (claimed before it is sent and never sent again, an hour to arrive, a dead endpoint removed) and is rechecked
@@ -603,6 +611,23 @@ ids, making it with `comms.open` if it does not exist.
   progress message becomes the reply is not pushed.
   The tab's title is the thread's title, or "Loom", with "●" in front while the tab is hidden and the thread holds
   an unread reply.
+- **Sign-in, and the addresses that are not this page's (2026-11-28, t-2428).** loom serves the sign-in gate
+  (`web/next.html`, `web/src/shell/main.tsx` and `signin.tsx`, unchanged in look and behaviour from the desktop's)
+  at every address that is not this page's and not an asset or API path (`src/shared-web.ts`): the root, and every
+  address the desktop had (`/p/…`). Signed out, it is the sign-in page. Signed in, it goes on to this page in place
+  of its own address (`web/src/signin/gate-address.ts`): to the boards address it was sent from (`/?to=<address>`,
+  which must be one of this page's or is ignored), to the thread a desktop address for a thread names
+  (`/p/comms-preview/thread/<id>`, which held the id without its `th:`), or to `/app/boards`. This page, signed out,
+  goes to the gate with its own address in `?to=` (none for `/app/boards`), so a member signs in on the gate and
+  comes back where they were; it draws no sign-in of its own. A one-time sign-in link still ends at `/`
+  (`src/core/signin/shared-links.ts`), which is the gate, which comes here.
+- **Not on any page since the desktop went.** What this spec left to the desktop, and so is on no page now: enrolling
+  and revoking a machine (`machines`); held work (`core.effect`, which this server does not serve either); the
+  Appearance choices other than Reduce motion (`appearance`, which keeps them); and each "Not on the brick" item
+  this spec names under a brick (among them Ask a person and Promote to epic on a ticket, "Discuss with <agent>" on
+  an Inbox item, Activity's hour strip and filters by who, where and what, the Tasks board's epic filter and
+  recently finished lane, the household's time zone and the desktop's display names). Each is a brick, or a part of
+  one, to be built when wanted; until then the agent does it, or says it cannot.
 
 ## A restart
 
@@ -634,7 +659,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `trend` | `project`: project id; `days`: 7, 30 or 90, default 30 | none | none |
 | `ticket` | `ticket`: ticket id | `claim {}`, `unclaim {}`, `close {}`, `reopen {}`, each the `tasks.command` action of that name | the ticket id |
 | `comments` | `ticket`: ticket id | `comment {}`, by `tasks.command` | none |
-| `pull` | `change`: change id, `github:owner/repo#number` | `refresh {}`, after `changes.refresh` (`/api/changes/refresh`, the desktop's Refresh of Changes) read GitHub again; a household owner's, as on the desktop. A merge is answered through its approval, on the desktop | the change id |
+| `pull` | `change`: change id, `github:owner/repo#number` | `refresh {}`, after `changes.refresh` (`/api/changes/refresh`, the desktop's Refresh of Changes) read GitHub again; a household owner's, as on the desktop. A merge is answered through its approval (the `approval` brick) | the change id |
 | `repository` | `repository`: `owner/repo`, in any spelling `project_repositories` holds (a leading `github:`, capitals and a trailing `.git` are dropped); `project`: project id, optional | none | the repository id |
 | `person` | `person`: `member:<member id>` or `contact:<contact slug>` | none | the same string |
 | `agent` | `agent`: agent id | `stop {}`, by `runtime.jobStop` on one of its running jobs, after asking | the agent id |
@@ -684,7 +709,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `repository` | yes: each open pull request with its title and where it stands | never |
 | `question` | no | never: being on the board is the flag |
 | `approval` | no: the page has a primary form for it, with the record's history, but the catalogue does not let it be big, so a board draws it side or compact | never: being on the board is the flag |
-| `session` | yes: what it was asked, its state, the tools it has used, how it ended, its report once a handed-off session has one, why it failed ("Why it failed": the plain words loom builds from the failed job's fixed reason, `JobRecord.failedWhy`, docs/runtime/worker.md "Why a job failed"), and its steps as they are reported, the last of which, for a failed session, is the `Harness` step holding what the harness itself last said; "Its steps are no longer kept." once they are past their keep time and deleted | it finishes, it fails, it is stopped by someone else |
+| `session` | yes: its state, the tools it has used, how it ended, and, as a conversation the member was not in (changed 2026-11-28, "A session as a conversation"): what it was asked as the asker's message; the agent's own words as its messages and its readable reasoning folded quietly, between its runs of tool steps, each run folded under one "N steps" line; its report as the last message once a handed-off session has one; and "Why it failed" (the plain words loom builds from the failed job's fixed reason, `JobRecord.failedWhy`, docs/runtime/worker.md "Why a job failed") ending a failed one, whose last run, holding the `Harness` step with what the harness itself last said, starts open; "Its steps are no longer kept." once they are past their keep time and deleted | it finishes, it fails, it is stopped by someone else |
 | `inbox` | yes: every folder's count, and up to fifty of the folder's items newest first, each with its words as a chip that places its `question` brick, who asked, when, its state, read or unread, and Mark read on an unread one; the outcomes of the member's own actions where the Inbox lists them, each with Dismiss; Newer and Older for a longer folder. Small: the folder's count and its first four items as chips. Folded: one line of counts | more waits on the member than before (the count of `needs` goes up) |
 | `approvals` | yes: every pending request oldest first, or every answered one newest first, each with its title as a chip that places its `approval` brick, its state, kind, agent, project, when it was asked, why, what it allows and, once answered, who answered; or every standing rule with what it covers, which kind of request, for whom, its answer and who set it when; or the reported steps newest first, the first fifty, each with the agent, kind, target and when. Small: the count and the first four (as chips where they are requests). Folded: one line of counts | a new request is waiting (the count of pending goes up), in every state |
 | `ticket`, added 2026-11-27 | yes: also its description, its linked tickets with their titles, and the Edit and Links forms; small, its priority, who filed it, why it closed and its links as chips | as above; an edit or a link flags nothing |
@@ -700,7 +725,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `activity` | yes: the range by day, and an entry opened in place | never |
 | `threads` | yes: every row of Comms' first page, with when each was last used, Pin or Unpin and Delete… on each (no Delete on the conversation the page is open on), and Comms' search | never |
 | `agents` | no | never |
-| `tempo` | yes: every trigger of the agent, the day's recorded firings, and New trigger…, which opens the desktop's Create trigger form in their place; small, the first six | a firing of one of the agent's triggers fails (more of them have a failed last firing than before) |
+| `tempo` | yes: every trigger of the agent, the day's recorded firings, and New trigger…, which opens a Create trigger form (the desktop's fields) in their place; small, the first six | a firing of one of the agent's triggers fails (more of them have a failed last firing than before) |
 | `trigger` | yes: also its project, machine needs, requested model, program, lessons and saved state where the member may read them, every recent run and its recent history; small, its source, target, words, three runs and its buttons | it fails, or its newest run fails |
 | `account` | yes: each passkey, signed-in browser and notification device with its state and dates, and every change; small, the three counts and no control | never |
 | `appearance` | yes: every choice of the desktop's Appearance app as a row of buttons, and a press saves it; small, the choices as words and no control | never |
@@ -732,8 +757,9 @@ calls through modules both sides import.
   device is, and none of the desktop's three is it; a saved look is a default (`neon`) for every member with a row,
   so following its light or dark would turn the page dark for anyone who had only ever changed a switch. Higher
   contrast: the page has no higher-contrast styling. Desk background, pixel faces, sound, haptics, one window at a
-  time and zoom: each is a thing of the desktop's shell. The brick says this in one line and lists Reduce motion
-  under "Takes effect on this page" and the rest under "For the desktop".
+  time and zoom: each was a thing of the desktop's shell, and since the desktop went (2026-11-28) no page uses them.
+  The brick says this in one line and lists Reduce motion under "Takes effect on this page" and the rest under
+  "Kept, not used by a page yet".
 - `secrets` (the desktop's Settings): for a household owner, by the server's rule: `secretsReader` answers an owner
   only and the three secrets operations take an owner only; for anyone else the brick is its unavailable line and
   no row or control. Big: the household default; each secret by name with its description, when and by whom it
@@ -768,8 +794,8 @@ calls through modules both sides import.
   change reports nothing, that a typed value reaches no report, flag, data-hook call or drawn prop, that a
   credential-shaped Name sends nothing, and that a stored one is replaced and removed without a report.
   **Not on the brick:** changing the household default or a secret's standing rule. No member operation does
-  either, on the desktop too: Settings drafts a message asking an agent to propose the change and the owner
-  answers the proposal. The brick shows both and says to ask the agent in the conversation.
+  either (nor did the desktop's Settings): a message asks an agent to propose the change and the owner answers the
+  proposal. The brick shows both and says to ask the agent in the conversation.
 | `machines` | yes: a machine can be opened: its owner, hosting, listed agents, slots, the jobs on it now (each a `session` chip where the job has a conversation), and on the member's own machine its read grants, pending requests and read history; below, the household's alert lines, which a household owner can change. Small: each machine with whether it is the loom machine, when it was last seen, its open alerts and readings. Folded: the count of machines and of open alerts | never |
 | `subscriptions` | yes: the search box and "Needs attention", an account opened for its usage windows, weekly usage by agent, trigger or conversation, sign-ins with "Sign in on this machine" where loom allows it, and settings; each agent's models in order; "Add a subscription". Small: each service and account in one line with its windows. Folded: the count, how many are almost full and how many sign-ins are needed | another sign-in is needed (the count of sign-ins needing attention goes up) |
 | `usage` | yes: up to 60 conversations with reported tokens, jobs, retries and peak context, and one picked conversation's jobs, each opened for its measurements. Small: the first six. Folded: tokens, jobs and conversations in the period | never |
@@ -815,14 +841,14 @@ parameter, and `today` is the default because it is the nearest fixed choice to 
 `today` is from the start of the member's day in the device's zone, and `3-days` and `7-days` from the start of the
 day two and six days before it, as `trend` counts its days; the time is worked out when the brick is drawn and when
 its parameter changes, not again at midnight. **Reads:** both are live, relaxed; if the updates fail the changed
-tickets are still shown, with a line saying the updates are unavailable. The project names are links on the desktop
-and `project` chips here; an update's agent is an `agent` chip; a comment's author is its id, in words.
+tickets are still shown, with a line saying the updates are unavailable. The project names are `project`
+chips; an update's agent is an `agent` chip; a comment's author is its id, in words.
 
 `trend`'s backlog history is the desktop's `projectBacklogWindow` (`core/data/backlog-window.ts`, the desktop's
 `pieces/work/backlog-window.tsx`) for the project and the window the chart shows: from the start of the first of its
 `days` to the moment it is opened. It is drawn in the big form only and is closed until the member opens it. **Reads:**
 none live. Each opening is one read of the counts (`useDataOnce`), and each group picked one read of that group's
-first fifty tickets, by title; past fifty it says how many there are and that the desktop lists the rest. Hiding it,
+first fifty tickets, by title; past fifty it says how many there are. Hiding it,
 the brick leaving its big form, or its project or `days` changing forgets what was read. Who may read it is the
 server's rule: a project the member may read, and in it only the tickets the member may open today; any other project
 is no answer, and the section says the history is unavailable. Before loom kept the history (migration 44) it says
@@ -916,7 +942,7 @@ it in the desktop's words.
   and is read with the same rule: seen with its change. Each file's name opens its row in place to that file's patch
   ("The pull brick's file patches", below). A ticket the member may not read is left out. `changes.answer` exists and a
   member the household lets answer may call it, but it is a merge approval's answer and needs the approval that is
-  waiting for that commit; it stays on the desktop with the approval. Added later on 2026-11-27, in the big form only:
+  waiting for that commit; it is answered with the approval, in the `approval` brick. Added later on 2026-11-27, in the big form only:
   - **When loom last read GitHub.** The brick's last quiet line (`board-foot`): "Last read from GitHub" and the time,
     from `changeSync` (`readAt`), and "The last read failed: this is the copy from before it." where `failed` is set;
     "Read GitHub again" stands on the same line.
@@ -1190,14 +1216,42 @@ step as one line. Big: also what it was asked, what it runs on, how it ended, an
 own subagents inside one job are not sessions and loom keeps no record of them for an ordinary job.
 
 **A session's steps.** The body of a job handed off from a member's thread (the worker's assignment says `review`)
-on the owners' word reports each tool call and each result as a card, by the same decoding of the harness's output
+on the owners' word reports each tool call and each result as a card, and (since schema 55) the agent's own words and
+its readable reasoning between them, by the same decoding of the harness's output
 and the same disclosure check as the pairing thread's cards (`src/runtime/body-program.ts`,
 `src/runtime/pair-events.ts`): a tool name or a step's words that say a secret the body holds, one of its own credentials, or a
 token shaped like one are replaced by "Tool" and by "Output withheld."; words past 16,000 characters are cut. Loom keeps each card in `job_trace` under the child conversation (`src/core/conversations/job-trace.ts`),
 not in the thread: the thread's transcript, its turns and its unread state are untouched, and the child's final
 reply is relayed to the thread exactly as before. A retried report writes one row.
 
-The page reads them with `sessionTrace(conversation, job, limit, after, before)`: the latest `limit` steps (100 by default,
+**A step's kind** (`job_trace.kind`, schema 55): `tool` (a tool call or its result, what every step was before; every
+row kept before schema 55 reads as one), `words` (what the agent said between its tool calls, its own message text) or
+`reasoning` (its reasoning, where the harness gives it as readable text). The kind is a column because nothing else
+could carry it: `tool` is the body's name for a tool and Codex names an MCP tool by its bare name, so any value
+reserved there could be a real tool's, and an old row could not be told apart; `card_state` is a state; `client_id`
+is a retry key; and a marker inside the sealed words would have to be opened to draw even the side form, and would
+misread an old step whose output began with it. Loom writes a `words` or `reasoning` step's tool line itself (`Words`,
+`Reasoning`) and its state (`done`), whatever the body sends; a thread's card that names a kind other than `tool` is
+refused, so words and reasoning never enter a thread, a pairing room's included. What each harness gives, read
+2026-11-28 (`src/runtime/pair-events.ts`):
+
+- Claude Code (`stream-json`): each top-level `assistant` event carries one block. `{type:"text",text}` is words.
+  `{type:"thinking",thinking,signature}` is reasoning, but on Claude Code 2.1.326 with Opus 5.5 `thinking` is always
+  empty with a signature only, `--settings {"showThinkingSummaries":true}` included, so no reasoning step comes from it
+  today; `redacted_thinking` is never readable. An empty or redacted block makes no step. A subagent's own words
+  (`parent_tool_use_id` set) are not the session's: its answer is its tool result.
+- Codex (`exec --json`): `item.completed` with `{type:"agent_message",text}` is words, and `{type:"reasoning",text}` is
+  the reasoning summary Codex prints as readable text; it never prints the encrypted reasoning. Read from Codex's event
+  shape and loom's own fixtures, not from a live run.
+
+The body keeps them for a handed-off session only, through the one disclosure check every step passes ("Output
+withheld."), and bounds them (`src/runtime/body-program.ts`): one step's text is cut at 8,000 characters and says
+where it was cut; one job keeps 200,000 characters of words and reasoning in all, and then one `Session` step in
+loom's words says later words and reasoning are not recorded. Tool steps keep their own bound and still count against
+the 2,000 steps of a job. Sealing, keep time, the sweep and who reads them are exactly a tool step's.
+
+The page reads them with `sessionTrace(conversation, job, kind, limit, after, before)` (`kind`, where given, keeps only
+steps of that kind; each step says its `kind`): the latest `limit` steps (100 by default,
 200 at most), oldest first; or, with `after`, the earliest `limit` steps whose `seq` is greater, so a reader that
 has some steps asks only for newer ones and no step is opened twice (a stored step never changes); or, with `before`,
 the latest `limit` steps whose `seq` is smaller, oldest first, which is how the page loads earlier steps. `after` and
@@ -1224,7 +1278,23 @@ one thread (`threads_conversation_unique`), and the reply by `messages_client_id
 The big form draws the report's words under "Report", above "Steps", with the rendering the thread uses for a
 message's words (`web/src/pair/reply.tsx`), and draws nothing for it when there is none.
 
-The big form draws them under "Steps" with the conversation's own work-trace cards (`web/src/pair/work-trace.tsx`):
+**A session as a conversation** (Jonathan, 2026-11-28: "a session should look a lot like a conversation I just wasn't
+involved in that's 90% tool calls"). The big form draws, under "Conversation" (`web/src/boards/session-trace.tsx`),
+in one log that scrolls on its own: the brief the job was given (the job's own `brief`, read by the brick's
+`jobHistory` read as before, not copied into the trace) as the asker's message; then the steps in the order they were
+reported, each of the agent's `words` as its message, each `reasoning` as a quiet "Reasoning" line folded until
+opened, and each run of tool steps between them as one "N steps" line (with "working" and how many failed) that opens
+in place to the steps; then the report (`sessionReport`) as the agent's last message, and, where the job failed, "Why
+it failed" after it. A trailing `words` step whose words are the report is drawn once, as the report. The messages and
+folds are the chat's own parts (`web/src/pair/ui/message.tsx`, `bubble.tsx`, `trace.tsx`, and `pair/reply.tsx`,
+markdown with no raw HTML, so markup in an agent's words is shown as text), composed as the thread's transcript
+composes a message (`pair/transcript.tsx`). The latest run of a working session starts open, and so does a failed
+session's last run; any other run is folded until opened. A session recorded before schema 55 has tool steps only and
+draws as its brief, one run and its report. A session whose venue is not `handoff` reads no trace and draws its brief
+and how it ended. The side form's latest step is asked for among tool steps only (`kind: "tool"`), so it reads as it
+did; the compact form is unchanged.
+
+Inside a run, steps are drawn as the conversation's own work-trace cards read them (`web/src/pair/work-trace.tsx`):
 a call and its result are one card, a subagent's steps sit inside its card, the newest is at the bottom and stays in
 view unless the member has scrolled up. It asks for the trace only when the conversation's venue is `handoff`.
 A step's line is the first line of its command (or its tool) and its state; it opens in place to the whole command,
@@ -1574,7 +1644,7 @@ face made from the agent's colours.
 | `Segmented`, `Menu` | One of a few fixed choices, all in view; or one of many, the chosen one in view and the rest in a list that opens in place. The page has no native picker. |
 | `Meter` | How full something is: a thin bar whose tone turns as it fills. |
 | `Time`, `when` | The one way a brick writes a time: how long ago while it is recent (or how soon), the date after that, in the member's device zone; the whole date and time is its title. |
-| Steps | A session's log (`session-trace.tsx`): one line a step, a mark for where it stands, what ran, and what it said when opened. |
+| Steps | A session's log (`session-trace.tsx`): one line a step, a mark for where it stands, what ran, and what it said when opened. In the big form a run of them is folded under one "N steps" line between the agent's messages (the chat's own `Message`, `Bubble` and `Trace` parts), its reasoning a quiet folded "Reasoning" line. |
 
 The three forms are decided the same way for every brick. The primary form leads with the one thing the brick is
 about, then its meta line, facts, sections and, last, its actions; a form that opens on a press takes the place of
@@ -1638,12 +1708,12 @@ statements and 180 ms. Commits 100 ms or more apart cost what they did.
 
 **What was not built, and why.**
 
-1. *Wake a selection only for writes to what it reads.* This is the real saving: most commits change nothing a
-   given brick shows. It needs the write side to say which tables it wrote (no operation does today, and SQLite
-   is not asked), and every selection to know which tables it reads, including the tables that decide who may
-   see a row: a selection must still be read again when access changes. A wrong answer here is a brick showing
-   old data, or data the member may no longer read, so it is a change to the data layer with its own checks,
-   not a change to boards.
+1. *Wake a selection only for writes to what it reads.* **Built 2026-11-28 (t-2431), on by default: "Scoping"
+   below.** This is the real saving: most commits change nothing a given brick shows. It needs the write side to
+   say which tables it wrote, and every selection to know which tables it reads, including the tables that decide
+   who may see a row: a selection must still be read again when access changes. A wrong answer here is a brick
+   showing old data, or data the member may no longer read, so it is a change to the data layer with its own
+   checks, not a change to boards.
 2. *Stop reading for boards that are off screen.* **Built 2026-11-27, as the owner decided** ("we absolutely treat
    everything not on the current screen as paused"). Only the board on screen mounts its bricks' bodies, so a
    trail of three boards holds the reads of one ("The page", "Off screen"). The board the page slides away from
@@ -1708,7 +1778,7 @@ What is left is the eager ten: about 200 statements a commit, half of what all 2
 every commit as before. They are the conversation and the page's own reads, and making them cheaper is item 1
 above (wake a selection only for what it reads), not a pace.
 
-**Checking item 1 before it acts (t-2431).** `LOOM_LIVE_SCOPE=shadow` (`src/core/data/live-scope.ts`) tracks which
+**Checking item 1 before it acted (t-2431).** `LOOM_LIVE_SCOPE=shadow` (`src/core/data/live-scope.ts`) tracks which
 tables each live reading read and each commit wrote, still reads every selection, and checks each answer against
 what scoping would have done. `npm run test:shadow` runs the whole server suite that way. Passing means no test
 produced a reading scoping would have skipped whose answer changed (a violation throws under vitest, and
@@ -1716,6 +1786,68 @@ produced a reading scoping would have skipped whose answer changed (a violation 
 statements running beside it. A test that counts a connection's statements leaves those out with
 `trackerStatement` (`src/core/data/table-tracker.ts`). It passes only as far as `npm test` does: a test failing in
 both is not a shadow failure.
+
+**Scoping (built 2026-11-28, t-2431; on by default, as the owner decided: "just send it. we're the only users
+right now").** Shadow ran about fourteen hours on the real household with no violation first. `LOOM_LIVE_SCOPE`
+is `on` when unset, and `off` or `shadow` when set so; anything else stops loom at startup.
+
+- *What it does.* Each commit says which tables it wrote (`src/core/data/table-tracker.ts`, from each statement's
+  EXPLAIN program, triggers, cascades, views and indexes included), and each reading of a live selection
+  records which tables it read, the visibility rule's joins included. A commit wakes a selection only when it
+  wrote one of those tables (`wouldSkip`, `src/core/data/live.ts`). A commit during a reading is matched against
+  that reading's tables when it ends: the reading is made again if it read any of them, and is otherwise
+  published as current.
+- *What is always read again, as before.* A selection whose last reading depended on anything a table of the
+  shared connection does not hold: the clock (`clock.now()` in next-data's own fields, `'now'` in SQL,
+  `loom_now()` and any function not marked deterministic), another database file (memory, notes, knowledge,
+  people), a virtual table or `sqlite_schema`, the cache of model accounts shared between selections, and every
+  field the composition is given (`fields` of `nextData`: memory, inbox, kits, programs, accounts, desk time and
+  the rest) that has not been inspected. Inspected so far, and read only by their tables: Comms' own fields
+  (`homeComms`, `commsThread`, `commsMessages`, `commsThreads`, `commsFolders`, `commsRefs`, `sessionReport`) and a
+  session's trace and count; their use of the clock is the words' keeping time, and the conversation lifetime
+  sweep writes each message and step at that time (`src/core/conversations/lifetime.ts`). A session's
+  `sessionTraceExpired` turns on the job's age alone, which nothing writes at, so it stays unscoped. And every
+  commit whose tables are not known: anything run through `exec`, a pragma, DDL, a write to a virtual table,
+  `changed()` called without tables (deadlines, the runtime, tempo, memory signals), a stamp
+  (`metadataChanged`), and any commit after another connection or process wrote the file (SQLite's
+  `data_version` moved).
+- *What cannot be missed.* Only a committed `DataWrites.run` reports its tables; one that throws tells nobody, as
+  before. A savepoint rolled back inside a commit is still reported (over-reporting, never under). A write made
+  outside any `DataWrites.run`, told to nobody or told without tables, is carried into the next commit's tables.
+  A writing statement counts only when SQLite's count of changed rows moved while it ran, which includes what its
+  triggers, cascades and INSTEAD OF triggers wrote: the sweeps that run after every commit and match no row
+  (tempo's inbox volume, expired results) no longer wake every reader of their tables.
+- *What it saves.* The cost harness above, `LOOM_LIVE_SCOPE=off` against `on`, same build, the board of ten
+  (28 selections, 10 eager) as the page is now:
+
+  | Case (two runs each) | off: readings, statements, processor | on: readings, statements, processor |
+  |---|---|---|
+  | One commit to a table no brick reads (a machine's name) | 28, 421, 60 to 134 ms | 8, 184, 37 to 38 ms |
+  | 20 such commits, 300 ms apart | 264, 4,645 to 4,651, 396 to 871 ms | 80, 2,308 to 2,314, 268 to 302 ms |
+  | A session reporting 30 steps over 10 s | 354 to 364, 6,378 to 6,582, 550 to 638 ms | 100, 3,205 to 3,220, 396 to 424 ms |
+  | One click (claim a ticket) and the 6.5 s after it | 56 to 66, 1,341 to 1,514, 129 to 314 ms | 56, 1,401 to 1,404, 146 to 156 ms |
+
+  The processor figures include the writes themselves and vary from run to run; readings and statements are the
+  steady measure. A click costs what it did: what it writes is what the bricks on screen read.
+  The eight still read for an unrelated commit are the unscoped ones: the agent directory (memory), the running
+  session's steps (its expiry flag), the session brick (a virtual table), the desk's doing list (the clock) and
+  four reads of the inbox, whose fields are not yet inspected. Inspecting those is the next saving.
+- *If something looks stale.* Set `LOOM_LIVE_SCOPE=off` in the service's environment and restart loom: every
+  commit reads every open selection again, exactly as before scoping, and no table is tracked.
+  `LOOM_LIVE_SCOPE=shadow` reads everything too and logs `live scope violation: …` for any reading scoping would
+  have skipped whose answer changed, naming the selection, what it read and what was written.
+  `npm run test:live-scope` and `npm run test:live-off` run the suite in either mode.
+
+**The session brick's reads, since it reads as a conversation (2026-11-28).** No read was added. Live, as before:
+the job and conversation (`BrickSession`), the job's detail with its brief (`BrickSessionJob`, big form), the report
+(`BrickSessionReport`, big form of a handoff) and the latest page of steps with their count (`BrickSessionTrace`,
+eager while the job runs, relaxed once it has ended); each step of that page now also carries its `kind`, a column of
+the row it already reads, and the page holds words and reasoning steps among its 100. The side form's latest step
+(`BrickSessionStep`) is asked for with `kind: "tool"`, one more condition on the same indexed read, and opens no words.
+On demand only: earlier steps (`BrickSessionEarlier`, paused until "Load earlier steps" is pressed). Opening a folded
+run or reasoning line reads nothing: their words came with the page. A session that keeps no trace leaves the trace
+read paused. With scoping on (below) the trace's reads stay scoped: a step's kind is a column of `job_trace`, the
+table they already read, so a step of any kind wakes them and nothing else new does.
 
 ## What goes
 
@@ -1876,9 +2008,9 @@ parameters refuse, that no detail takes an id or a word, apart from the househol
 from fake data, the compact form one line with no control, the loading and unavailable lines, the heading, and
 every action: the request loom receives, that it is asked first where it cannot be undone, and that `act` is told
 nothing typed and no id, apart from a new token's label). `admin-queries.test.ts` runs the two selections `machines` wrote for itself against the
-fields loom serves. Not on a board: enrolling or revoking a machine, which stays on the desktop; and whatever the desktop itself does by
-a message to the agent, which a brick says in one line. There is no `held-work` brick: the desktop's Held work view
-reads `core.effect` records over a `/live` socket and calls `core.releaseEffect`, and this server serves none of
+fields loom serves. Not on a board: enrolling or revoking a machine (it was on the desktop, and is on no page since it went); and
+what is done by a message to the agent, which a brick says in one line. There is no `held-work` brick: the
+desktop's Held work view read `core.effect` records over a `/live` socket and called `core.releaseEffect`, and this server serves none of
 the three, so there is nothing to draw or release.
 
 **A token made from the board, 2026-11-27** (the owner's ruling for the secrets brick, in the same shape: the
@@ -2159,16 +2291,19 @@ holds no other placement back, and one that cannot be fetched says so in its own
 a newer build unless something is typed. No suite holds a list
 of the bricks, of those that can be big, or a count of them.
 
-In `web/src/boards/notify.test.tsx`, `notify-target.test.ts`, `title.test.tsx` and
+In `web/src/boards/notify.test.tsx`, `title.test.tsx` and
 `web/src/pieces/account/notifications.test.ts`: the notifications control (beside the presence, closed, nothing asked
 of the browser when the page opens or the panel does; every state it says; turning on asks once and enrols by
 `notifications.subscribe`; a refusal enrols nothing; turning off removes this device's own reference and no other;
-the device's choice of where a notification opens and its failure), and the tab's title and its mark. In
-`src/next-pwa-boards.test.ts` and `src/core/signin/shared-notification-boards.test.ts`: the served worker run with
-faked browser objects (a device that did not choose boards opens the desktop's address as before; only boards
-pages open, or the choice made, opens the thread's boards address or `/app/boards`; an outside or non-boards address
-is dropped; the device's cache survives a new worker), both manifests, and the real root's push payload (unchanged,
-key for key, for an item with no thread; the thread's boards address added only for the member's own thread).
+no choice of where a notification opens, and nothing kept in the browser), and the tab's title and its mark. In
+`src/next-pwa-boards.test.ts`, `src/next-pwa.test.ts` and `src/core/signin/shared-notification-boards.test.ts`: the
+served worker run with faked browser objects (every click opens the boards page: the thread's address from either
+field, or `/app/boards`; an open boards page first, then any other loom window, then a new one; a push or a shown
+notification from before that names the desktop's address lands there too; an outside or non-boards address is
+dropped; a new worker deletes every old cache, `loom-device` among them), both manifests opening at `/app/boards`,
+and the real root's push payload (`/app/boards` key for key for an item with no thread; the thread's boards address,
+in both fields, only for the member's own thread). In `web/src/signin/gate-address.test.ts`: where the gate sends a
+member once signed in, and where this page sends one who is signed out.
 In `src/core/signin/shared-notification-replies.test.ts` (real root, in-process transport),
 `src/core/data/upgrade.test.ts` and `web/src/boards/notify-replies.test.tsx`: a device that chose replies gets
 exactly one push for a reply, after the wait and not before, with the exact payload and no words; a device that
