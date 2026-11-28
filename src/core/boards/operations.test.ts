@@ -462,3 +462,80 @@ it('reads a board\'s changes a bounded page at a time, in whole revisions, and h
   expect(brief.at(-1)).toBe('- 10 earlier changes by the member are not listed. boards.read {board, since} has every change.');
   expect(f.store.takeBrief('th:mine')).not.toContain('Since you last looked');
 });
+
+it('opens a board in the layout it is given, focus by default, and refuses a layout not on the list (Layouts)', async () => {
+  const f = fixture();
+  const plain = await f.agent('boards.open', { title: 'Loom lately' });
+  expect(f.store.row(plain.value.board)!.layout).toBe('focus');
+  expect(plain.value.layout).toBe('focus');
+  const compare = await f.agent('boards.open', { title: 'Loom and pond', layout: 'compare' });
+  expect(compare).toMatchObject({ ok: true, value: { layout: 'compare' } });
+  expect(compare.value.described.split('\n')[0]).toContain('compare layout (every brick big, side by side)');
+  expect(f.store.row(compare.value.board)!.layout).toBe('compare');
+  expect(await f.agent('boards.open', { title: 'x', layout: 'gallery' })).toMatchObject({ ok: false, code: 'invalid' });
+  // The member opens one by placing a brick, in either layout.
+  const mine = await f.member('boards.open', { thread: 'th:mine', place: { brick: 'lanes', params: { project: 'loom' } }, layout: 'compare' });
+  expect(mine.ok).toBe(true);
+  expect(f.store.row(mine.value.board)!.layout).toBe('compare');
+  // boards.list and boards.read say it; the catalogue lists both layouts and what compare is for.
+  expect((await f.agent('boards.list', {})).value.boards.map((b: { layout: string }) => b.layout)).toEqual(['focus', 'compare', 'compare']);
+  expect((await f.agent('boards.read', { board: compare.value.board })).value.layout).toBe('compare');
+  const layouts = (await f.agent('bricks.catalogue', {})).value.layouts as { name: string; shows: string; holds: number; small: boolean }[];
+  expect(layouts.map((l) => [l.name, l.holds, l.small])).toEqual([['focus', 40, true], ['compare', 3, false]]);
+  expect(layouts[1].shows).toMatch(/comparing two or three things side by side/);
+  expect(layouts[1].shows).toMatch(/not a list or a gallery/);
+  // There is no change that sets a layout.
+  expect((await f.agent('boards.change', { board: compare.value.board, changes: [{ change: 'layout', layout: 'focus' }] })).ok).toBe(false);
+  expect(f.store.row(compare.value.board)!.layout).toBe('compare');
+});
+
+it('holds a compare board to two or three bricks that can be big, and refuses its maximize, on the server (Layouts)', async () => {
+  const f = fixture();
+  const board = (await f.agent('boards.open', { title: 'Three projects', layout: 'compare' })).value.board as string;
+  await f.agent('boards.change', { board, changes: [place('lanes', { project: 'loom' }), place('lanes', { project: 'pond' }), place('lanes', { project: 'abyss' })] });
+  const fourth = await f.agent('boards.change', { board, changes: [place('lanes', { project: 'tadpole' })] });
+  expect(fourth).toMatchObject({ ok: false, code: 'invalid' });
+  expect(fourth.message).toBe('A comparison holds two or three bricks. Remove one first, or open another compare board.');
+  // The member's place is held to the same.
+  expect((await f.member('boards.change', { board, changes: [place('ticket', { ticket: 't-1' })] })).message).toMatch(/A comparison holds two or three/);
+  // A brick that cannot be big cannot be compared, even with room.
+  const two = (await f.agent('boards.open', { title: 'Two', layout: 'compare', place: { brick: 'lanes', params: { project: 'loom' } } })).value.board as string;
+  const small = await f.agent('boards.change', { board: two, changes: [place('question', { item: 'in-1' })] });
+  expect(small).toMatchObject({ ok: false, code: 'invalid' });
+  expect(small.message).toMatch(/^question has no big form, so it cannot be compared/);
+  expect((await f.agent('boards.open', { title: 'x', layout: 'compare', place: { brick: 'question', params: { item: 'in-1' } } })).message).toMatch(/cannot be compared/);
+  // Maximize: refused for either party, with words, and nothing moves.
+  const placements = (await f.agent('boards.read', { board })).value.placements as { placement: string }[];
+  for (const who of [f.agent, f.member]) {
+    const max = await who('boards.change', { board, changes: [{ change: 'maximize', placement: placements[2].placement }] });
+    expect(max).toMatchObject({ ok: false, code: 'invalid' });
+    expect(max.message).toBe('On a compare board every brick is big, so there is nothing to maximize.');
+  }
+  // Rank and remove still work: the agent orders the comparison, either party takes one away.
+  expect((await f.agent('boards.change', { board, changes: [{ change: 'rank', placement: placements[2].placement, rank: 0 }] })).ok).toBe(true);
+  expect((await f.member('boards.change', { board, changes: [{ change: 'remove', placement: placements[0].placement }] })).ok).toBe(true);
+  expect((await f.agent('boards.change', { board, changes: [place('lanes', { project: 'tadpole' })] })).ok).toBe(true);
+  // A focus board is held to none of this.
+  const focus = (await pulse(f)).board;
+  expect((await f.agent('boards.change', { board: focus, changes: [place('question', { item: 'in-1' }), place('ticket', { ticket: 't-1' }), place('ticket', { ticket: 't-2' })] })).ok).toBe(true);
+});
+
+it('saves a blueprint with its board\'s layout and opens it in that layout; a layout given beside a blueprint is refused (Layouts)', async () => {
+  const f = fixture();
+  const board = (await f.agent('boards.open', { title: 'Side by side', layout: 'compare' })).value.board as string;
+  const made = (await f.agent('boards.change', { board, changes: [place('lanes', { project: 'loom' }), place('trend', { project: 'loom' })] })).value.placements as { placement: string }[];
+  const saved = await f.agent('blueprints.save', { board, name: 'compare', description: 'Lanes and trend side by side.',
+    placements: made.map((p) => ({ placement: p.placement, open: { project: 'project' } })) });
+  expect(saved.ok).toBe(true);
+  expect(f.db.select().from(blueprints).all()).toMatchObject([{ id: saved.value.blueprint, layout: 'compare' }]);
+  expect((await f.agent('blueprints.list', {})).value.blueprints).toMatchObject([{ name: 'compare', layout: 'compare' }]);
+  const opened = await f.agent('boards.open', { title: 'Pond', blueprint: saved.value.blueprint, arguments: { project: 'pond' } });
+  expect(opened).toMatchObject({ ok: true, value: { layout: 'compare', placements: [{ brick: 'lanes' }, { brick: 'trend' }] } });
+  expect(f.store.row(opened.value.board)!.layout).toBe('compare');
+  expect((await f.agent('boards.open', { title: 'x', blueprint: saved.value.blueprint, arguments: { project: 'pond' }, layout: 'focus' })).message)
+    .toBe('A blueprint opens its boards in the layout it was saved with. Leave layout out.');
+  // A focus board's blueprint is focus.
+  const { board: plain, placements } = await pulse(f);
+  const focus = await f.agent('blueprints.save', { board: plain, name: 'pulse', description: '', placements: placements.map((p) => ({ placement: p.placement })) });
+  expect(f.db.select().from(blueprints).all().find((b) => b.id === focus.value.blueprint)!.layout).toBe('focus');
+});

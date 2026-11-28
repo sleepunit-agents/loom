@@ -2605,6 +2605,8 @@ export const blueprints = sqliteTable('blueprints', {
   description: text('description').notNull(),
   parameters: text('parameters').notNull(),
   design: text('design').notNull(),
+  // The layout a board opened from it has (core/boards/layouts.ts; schema 57).
+  layout: text('layout').$type<'focus' | 'compare'>().notNull().default('focus'),
   createdAt: text('created_at').notNull(),
   usedAt: text('used_at'),
   uses: integer('uses').notNull().default(0),
@@ -2615,6 +2617,7 @@ export const blueprints = sqliteTable('blueprints', {
   check('blueprints_description_length', sql`length(${t.description}) <= 300`),
   check('blueprints_parameters_json', sql`json_valid(${t.parameters})`),
   check('blueprints_design_json', sql`json_valid(${t.design})`),
+  check('blueprints_layout_choice', sql`${t.layout} in ('focus', 'compare')`),
   uniqueIndex('blueprints_agent_member_name').on(t.agent, t.member, t.name),
 ]);
 
@@ -2636,6 +2639,8 @@ export const boards = sqliteTable('boards', {
   changedAt: text('changed_at').notNull(),
   closedAt: text('closed_at'),
   shownAt: text('shown_at'),
+  // Chosen when the board is made and never changed (core/boards/layouts.ts; schema 57).
+  layout: text('layout').$type<'focus' | 'compare'>().notNull().default('focus'),
 }, t => [
   check('boards_opened_at_utc', utc(t.openedAt)),
   check('boards_shown_at_utc', utc(t.shownAt)),
@@ -2643,6 +2648,7 @@ export const boards = sqliteTable('boards', {
   check('boards_changed_at_utc', utc(t.changedAt)),
   check('boards_closed_at_utc', utc(t.closedAt)),
   check('boards_title_length', sql`length(${t.title}) <= 80`),
+  check('boards_layout_choice', sql`${t.layout} in ('focus', 'compare')`),
   check('boards_revision_range', sql`${t.revision} >= 1 and ${t.agentSeen} between 0 and ${t.revision}`),
   index('boards_thread_trail').on(t.thread, t.trailAt),
 ]);

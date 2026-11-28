@@ -2,6 +2,7 @@
  * caller loads the rows and stores `agent_seen` afterwards. Apart from a board's title, everything here is
  * an id, a brick name, a choice or a whole number. */
 import { cleanLineOf } from '../line-name.js';
+import { layoutRules } from './layouts.js';
 import { TOLD_CHANGES_MAX } from './limits.js';
 import { bigOf, live, type Board, type ChangeRow, type Placement } from './model.js';
 
@@ -50,10 +51,13 @@ function told(board: Board, unseen: readonly ChangeRow[]): { at: string; text: s
 /** A board as an agent call returns it and as the brief describes it. */
 export function described(board: Board): string {
   const list = live(board);
-  const big = bigOf(list);
+  // Where the layout has no small place every placement is big, and none is singled out.
+  const small = !board.layout || layoutRules[board.layout].small;
+  const big = small ? bigOf(list) : undefined;
   return [
     // The title is the one free text here: written as a JSON string, so a quote in it cannot end it.
-    `Board ${board.id}${titleSaid(board.title) ? ' ' + JSON.stringify(titleSaid(board.title)) : ''}, ${board.closed ? 'closed' : 'open'}, revision ${board.revision}.`,
+    `Board ${board.id}${titleSaid(board.title) ? ' ' + JSON.stringify(titleSaid(board.title)) : ''}, ${board.closed ? 'closed' : 'open'}, ` +
+      `${small ? '' : `${board.layout} layout (every brick big, side by side), `}revision ${board.revision}.`,
     ...(list.length
       ? list.map((p) => `${p.rank}. ${said(p)} [placement ${p.id}]${p === big ? ' (big)' : ''}${p.flagged ? ' (flagged, not yet looked at)' : ''}`)
       : ['It has no placements.']),
@@ -85,7 +89,7 @@ export function boardsMail(brief: string): string {
     'This conversation has a second window beside it, the board. Only you fill it, and the member watches you do it.',
     'You place bricks: fixed kinds of thing loom knows how to draw. You never write markup, queries or positions.',
     'Use loom_command with these operations: bricks.catalogue (what bricks exist and their parameters), blueprints.list,',
-    'boards.list, boards.open {title, blueprint?, arguments?}, boards.change {board, changes:[{change:"place",brick,params,rank?}',
+    'boards.list, boards.open {title, layout?, blueprint?, arguments?}, boards.change {board, changes:[{change:"place",brick,params,rank?}',
     '| {change:"remove",placement} | {change:"rank",placement,rank} | {change:"title",title} | {change:"maximize",placement}',
     '| {change:"flag",placement}]}, boards.read {board, since?, limit?},',
     'boards.close {board}, boards.reopen {board}, blueprints.save {board, name, description, placements:[{placement, open?}]}.',
@@ -93,6 +97,10 @@ export function boardsMail(brief: string): string {
     'Make big the brick that answers what was asked: lanes or trend for how a project is going, ticket for one ticket,',
     'session for work in flight. project is a summary card and is rarely the right one to lead with.',
     'A board reads best with three to five bricks. More than that and the rest are one-line strips.',
+    'A board has a layout, chosen in boards.open and never changed: focus (the default, all of the above) or compare.',
+    'compare is for comparing two or three things side by side: each brick big, equal, nothing else on the board, no',
+    'maximize. It holds two or three bricks that can be big. It is not a list or a gallery. To compare, open a compare',
+    'board; when the comparison is done, close it and the member is back on the board before it. A blueprint keeps its layout.',
     'Board and placement ids are for your calls. Never write them in your reply: the member sees the board itself.',
     'maximize makes a small one the big one; the one that was big becomes the first of the small. The member can do',
     'that too, and you are told.',
