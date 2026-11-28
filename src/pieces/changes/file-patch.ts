@@ -33,7 +33,7 @@ export const LISTING_KEEP_PAGES = 512;
 /** The longest one page's read holds one of the `GITHUB_AT_ONCE` places, the read of the credential included: the
  * page's own 20 s and 5 s more. Past that the place is given up and the page is a failed read. */
 export const GITHUB_PLACE_MS = 25_000;
-/** GitHub requests this read makes at once, across every change and viewer: 2. */
+/** GitHub requests this read and the `file` brick's make at once together, across every change and viewer: 2. */
 export const GITHUB_AT_ONCE = 2;
 /** Pages waiting for one of those at most; past that, an ask is `unavailable` at once and nothing is sent. */
 export const GITHUB_WAITING_MAX = 8;
@@ -83,9 +83,13 @@ export function limiter(atOnce: number, waitingMax: number) {
   };
 }
 
-export function changeFilePatches(db: DataDatabase, read: ListingReader | undefined, now: () => number = Date.now) {
+/** One limit on GitHub reads, shared by every reader given it. */
+export type GitHubLimit = ReturnType<typeof limiter>;
+
+/** `limit` is the one shared with the `file` brick's reads (../files/board-file.ts), so both together send GitHub at
+ * most `GITHUB_AT_ONCE` at once and hold `GITHUB_WAITING_MAX` waiting; a limit of its own when left out. */
+export function changeFilePatches(db: DataDatabase, read: ListingReader | undefined, now: () => number = Date.now, limit: GitHubLimit = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX)) {
   const kept = new Map<string, Kept>(), asking = new Map<string, Promise<Listing | 'unavailable'>>();
-  const limit = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX);
   let keptBytes = 0;
   const drop = (key: string) => { const was = kept.get(key); if (was) { keptBytes -= was.bytes; kept.delete(key); } };
   const keep = (key: string, value: Kept) => {

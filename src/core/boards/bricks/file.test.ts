@@ -12,16 +12,18 @@ it('file: whether it can be big, what it flags itself for, how it is named, and 
 describe('a file', () => {
   const place = (params: Record<string, unknown>) => () => agent(empty(), [{ change: 'place', brick: 'file', params }]);
   const sha = 'c'.repeat(40);
-  it('places a note\'s file, a pull request\'s file and a repository\'s file at a commit, each whole', () => {
+  it('places a note\'s file and a pull request\'s file, each whole', () => {
     for (const params of [
       { agent: 'art', note: 'shots/2026-11-28-file-brick', name: 'file-image dark.png' },
       { change: 'github:acme/app#7', path: 'docs/README.md' },
-      { repository: 'acme/app', commit: sha, path: 'src/pump.ts' },
       {},
     ]) expect(place(params), JSON.stringify(params)).not.toThrow();
   });
-  it('refuses a source in part, two sources at once, and any shape looser than the store\'s', () => {
+  it('refuses a source in part, two sources at once, a repository at a commit, and any shape looser than the store\'s', () => {
     for (const params of [
+      // No repository source: a repository is read only through a pull request the member sees, at its head.
+      { repository: 'acme/app', commit: sha, path: 'src/pump.ts' },
+      { change: 'github:acme/app#7', commit: sha, path: 'src/pump.ts' },
       { agent: 'art', note: 'shots/one' },
       { change: 'github:acme/app#7' },
       { repository: 'acme/app', path: 'a.ts' },
@@ -47,6 +49,6 @@ describe('a file', () => {
   it('tells the agent its parameters, with no record left open', () => {
     const entry = catalogue().find((b) => b.name === 'file')!;
     expect(entry).toMatchObject({ canBeBig: true, linkKey: null, references: {}, flagsItselfFor: [], actions: {} });
-    expect(Object.keys((entry.params as { properties: object }).properties).sort()).toEqual(['agent', 'change', 'commit', 'name', 'note', 'path', 'repository']);
+    expect(Object.keys((entry.params as { properties: object }).properties).sort()).toEqual(['agent', 'change', 'name', 'note', 'path']);
   });
 });

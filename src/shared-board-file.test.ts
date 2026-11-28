@@ -14,10 +14,10 @@ import * as s from './core/data/schema.js';
 import { Notes } from './notes.js';
 import { sharedRoot } from './shared-root.js';
 import { sharedWeb } from './shared-web.js';
-import { UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
+import { changeFilePatches, limiter, UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
 import { githubFileReader, REPOSITORY_FILE_MAX } from './pieces/changes/github-file.js';
-import { boardFileFields, boardFiles, dispositionName, FILE_KEEP_MS } from './pieces/files/board-file.js';
-import { IMAGE_DRAWN_MAX, TEXT_DRAWN_MAX } from './pieces/files/drawing.js';
+import { boardFileFields, boardFiles, dispositionName, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
+import { decide, EXCERPT_BYTES, EXCERPT_LINES, IMAGE_DRAWN_MAX, looksSvg, SVG_SNIFF_BYTES, TEXT_DRAWN_MAX, TYPE_MAX } from './pieces/files/drawing.js';
 
 const clean: (() => unknown)[] = [];
 afterEach(async () => { vi.useRealTimers(); for (const close of clean.splice(0).reverse()) await close(); });
@@ -85,7 +85,7 @@ function fixture() {
   };
   const get = (args: Record<string, string>, token?: string, headers: Record<string, string> = {}) =>
     root.http.request('/api/boards/file?' + new URLSearchParams(args), { headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers } });
-  return { db, clock, root, request, query, get, attach, setFile: (key: string, value: (typeof files)[string]) => { files = { ...files, [key]: value }; } };
+  return { db, clock, root, request, query, get, attach, notes, setFile: (key: string, value: (typeof files)[string]) => { files = { ...files, [key]: value }; } };
 }
 const note = (name: string) => ({ agent: 'art', note: NOTE, name });
 
@@ -213,13 +213,16 @@ it('reads a pull request\'s file at its stored head for whoever sees the change,
   expect([image.status, image.headers.get('content-type'), Buffer.from(await image.arrayBuffer()).equals(PNG)]).toEqual([200, 'image/png', true]);
 });
 
-it('reads a repository\'s file at a commit only for a member who sees a change of that repository', async () => {
+it('reads a repository only through a pull request the member sees, at its stored head: no repository and commit source', async () => {
   const f = fixture();
+  // Any file of the head commit, changed by the pull request or not; never another commit, however asked.
+  expect((await f.query({ change, path: 'docs/logo.png' }, alice)).file).toMatchObject({ drawing: 'image' });
   const at = { repository: 'acme/app', commit: other, path: 'src/pump.ts' };
-  expect((await f.query(at, alice)).file).toMatchObject({ drawing: 'text', text: 'const pump = 0;\n' });
-  for (const token of [bob, mark]) expect((await f.query(at, token)).file, token).toBeNull();
-  expect((await f.query({ ...at, repository: 'acme/other' }, olive)).file).toBeNull();
-  expect(f.request).toHaveBeenCalledTimes(1);
+  const asked = await f.query(at, olive);
+  expect([asked.file, (asked.errors as { message: string }[] | undefined)?.[0]?.message]).toEqual([undefined, expect.stringContaining('Unknown argument "repository"')]);
+  for (const as of ['image', 'download']) expect((await f.get({ ...at, as }, olive)).status, as).toBe(404);
+  expect((await f.get({ change, commit: other, path: 'src/pump.ts', as: 'download' }, olive)).status).toBe(404);
+  expect(f.request.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('ref'))).toEqual([head]);
 });
 
 it('keeps a repository\'s file five minutes and a failed read 30 s; past 8 MB it is no download, and the bound is held while reading', async () => {
@@ -268,4 +271,108 @@ it('is a read from outside the database, never a live selection, and leaves the 
   writeFileSync(join(web, 'board.html'), '<main>FICTIONAL BOARD</main>');
   const page = await sharedWeb(web).request('/');
   expect(page.headers.get('content-security-policy')).toBe("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'");
+});
+
+it('sniffs SVG by one bounded pass, never a regular expression: hostile openings are decided in milliseconds', () => {
+  const text = (t: string) => Buffer.from(t);
+  // What opens as SVG, whatever it is named: after a byte order mark, white space, a declaration, comments, a doctype.
+  for (const opening of ['<svg>', '\ufeff <svg xmlns="x">', '<?xml version="1.0"?>\n<!-- made by hand -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN">\n<svg/>',
+    '<!DOCTYPE svg [ <!ENTITY pond "dusk"> ]>\n<SVG width="1">', '<!---->'.repeat(100) + '<svg\n'])
+    expect(looksSvg(text(opening)), opening).toBe(true);
+  for (const opening of ['# Pump\n<svg>', '<svgish>', '<html><svg>', '<!-- never ended <svg>', '<?xml never ended <svg', ' '.repeat(SVG_SNIFF_BYTES) + '<svg>', ''])
+    expect(looksSvg(text(opening)), opening.slice(0, 40)).toBe(false);
+  const commentLines = Buffer.from('<!-- a comment line of the readme, kept by hand -->\n'.repeat(Math.ceil(4096 / 52)).slice(0, 4096) + 'text');
+  const hostile = [
+    '<!---->'.repeat(585) + 'x', // the review's: one regex split 2^(n-1) ways
+    '<!---->\n'.repeat(512) + '# notes', '<!--' + '-'.repeat(8000), '<!--' + '- '.repeat(4000), '<?xml' + ' '.repeat(8000),
+    '<!DOCTYPE svg [' + '<!ENTITY a "b">'.repeat(600), '\ufeff' + ' \t\r\n'.repeat(2000) + '<!-- x -->'.repeat(300), '<'.repeat(8000), '<!'.repeat(4000),
+  ].map(text).concat([commentLines]);
+  // The quickest of three, so a pause of the machine is not taken for the sniff: a backtracking one takes hours.
+  const quickest = (work: () => unknown) => Math.min(...[0, 1, 2].map(() => { const started = performance.now(); work(); return performance.now() - started; }));
+  for (const bytes of hostile) for (const name of ['notes.md', 'notes.png', 'notes.txt'])
+    expect(quickest(() => decide(name, null, bytes)), `${name}: ${bytes.subarray(0, 24).toString()}`).toBeLessThan(5);
+  // The sniff looks at no more than its window, however much is given.
+  expect(quickest(() => looksSvg(Buffer.alloc(TEXT_DRAWN_MAX, '<!-- -->\n')))).toBeLessThan(5);
+  // A note's stored type is bounded: past what a media type can be, it is no type at all.
+  expect(decide('a.bin', 'text/' + 'x'.repeat(TYPE_MAX), Buffer.from('hi')).type).toBe('application/octet-stream');
+  expect(decide('a.bin', 'text/' + 'x'.repeat(TYPE_MAX - 6), Buffer.from('hi')).drawing).toBe('text');
+});
+
+it('keeps at most FILE_KEEP_ENTRIES files, a miss counted as one, and sweeps those past their time', async () => {
+  const f = fixture();
+  let reads = 0;
+  const files = boardFiles({ db: f.db, now: () => f.clock.now(), repository: async (_repo, _commit, path) => { reads++; return path === 'here.ts' ? { state: 'file', bytes: Buffer.from('here\n') } : { state: 'missing' }; } });
+  const alice = { kind: 'member' as const, id: 'alice' };
+  for (let i = 0; i < FILE_KEEP_ENTRIES + 40; i++) expect(await files.describe(alice, { change, path: `none/${'x'.repeat(200)}-${i}.ts` })).toBeNull();
+  expect(files.kept().files).toBe(FILE_KEEP_ENTRIES);
+  expect(files.kept().bytes).toBeGreaterThan(0);
+  // A miss is kept, as a file is: asked again, GitHub is not asked again.
+  await files.describe(alice, { change, path: `none/${'x'.repeat(200)}-${FILE_KEEP_ENTRIES + 39}.ts` });
+  expect(reads).toBe(FILE_KEEP_ENTRIES + 40);
+  f.clock.advance(FILE_KEEP_MS);
+  await files.describe(alice, { change, path: 'here.ts' });
+  expect(files.kept()).toEqual({ files: 1, bytes: 2 * JSON.stringify(['acme/app', head, 'here.ts']).length + 5 });
+});
+
+it('shares one GitHub limit with the pull brick\'s patches: at most two reads at once from both together', async () => {
+  const f = fixture();
+  f.db.insert(s.changeFiles).values({ change, path: 'src/pump.ts', additions: 1, deletions: 0 }).run();
+  let running = 0, most = 0;
+  const release: (() => void)[] = [];
+  const held = <T>(value: T) => { running++; most = Math.max(most, running); return new Promise<T>(done => release.push(() => { running--; done(value); })); };
+  const limit = limiter(2, 8);
+  const files = boardFiles({ db: f.db, limit, repository: () => held({ state: 'missing' as const }) });
+  const patches = changeFilePatches(f.db, () => held([]), Date.now, limit);
+  const alice = { kind: 'member' as const, id: 'alice' };
+  const asks = [files.describe(alice, { change, path: 'a.ts' }), patches.read(alice, change, 'src/pump.ts'), files.describe(alice, { change, path: 'b.ts' }), files.describe(alice, { change, path: 'c.ts' })];
+  for (let turn = 0; turn < 20 && (running || release.length < 4); turn++) { await new Promise(go => setTimeout(go, 5)); release.shift()?.(); }
+  await Promise.all(asks);
+  expect([most, release.length]).toEqual([2, 0]);
+});
+
+it('answers the page\'s own sign-in cookie and a typed address, refuses a program token, and says a huge size as not known', async () => {
+  const f = fixture();
+  const cookie = 'c'.repeat(64), at = new Date(f.clock.now()).toISOString();
+  f.db.insert(s.sessions).values({ id: hash(cookie), token: hash(alice), device: 'Browser', via: 'token', isAgent: false, issuedAt: at, seenAt: at, provedAt: at }).run();
+  const viaCookie = (headers: Record<string, string> = {}) => f.root.http.request('/api/boards/file?' + new URLSearchParams({ ...note('shot.png'), as: 'image' }), { headers: { cookie: 'loom_ui=' + cookie, ...headers } });
+  for (const headers of [{}, { 'sec-fetch-site': 'same-origin' }, { 'sec-fetch-site': 'none' }]) {
+    const answer = await viaCookie(headers);
+    expect([answer.status, Buffer.from(await answer.arrayBuffer()).equals(PNG)], JSON.stringify(headers)).toEqual([200, true]);
+  }
+  expect((await viaCookie({ 'sec-fetch-site': 'same-site' })).status).toBe(403);
+  // HEAD is answered as GET is, with no body.
+  const head_ = await f.root.http.request('/api/boards/file?' + new URLSearchParams({ ...note('shot.png'), as: 'image' }), { method: 'HEAD', headers: { authorization: 'Bearer ' + alice } });
+  expect([head_.status, head_.headers.get('content-type'), (await head_.arrayBuffer()).byteLength]).toEqual([200, 'image/png', 0]);
+  // A program token, however granted, is refused before the route: no program operation is `boards.file`.
+  const issued = await f.root.http.request('/api/signin/program', { method: 'POST', headers: { authorization: 'Bearer ' + olive, 'content-type': 'application/json' },
+    body: JSON.stringify({ member: 'olive', label: 'Fictional board reader', records: ['changes'], operations: [] }) });
+  expect(issued.status).toBe(200);
+  const program = ((await issued.json()) as { value: { token: string } }).value.token;
+  for (const as of ['image', 'download']) expect((await f.get({ ...note('shot.png'), as }, program)).status, as).toBe(403);
+  expect((await f.get({ change, path: 'src/pump.ts', as: 'download' }, program)).status).toBe(403);
+  expect((await f.query({ change, path: 'src/pump.ts' }, program)).file ?? null).toBeNull();
+  // A declared size past what a GraphQL Int holds is said as not known, not as an error.
+  f.setFile(`${head}:huge.bin`, { status: 200, headers: { 'content-length': String(2 ** 31) }, body: 'x' });
+  expect((await f.query({ change, path: 'huge.bin' }, alice))).toMatchObject({ errors: undefined, file: { why: 'large', bytes: null, download: false } });
+  // Every byte outside RFC 8187's attr-char is encoded in the name beside.
+  expect(dispositionName("it's (1)*!.md")).toBe(`attachment; filename="it_s _1___.md"; filename*=UTF-8''it%27s%20%281%29%2A%21.md`);
+});
+
+it('gives the side form only an excerpt the server bounds: its first lines within a few KiB', async () => {
+  const f = fixture();
+  const long = Array.from({ length: 500 }, (_, i) => `line ${i} ${'é'.repeat(30)}`).join('\n');
+  f.attach('long.md', Buffer.from(long));
+  f.attach('one-line.txt', Buffer.from('é'.repeat(TEXT_DRAWN_MAX / 4)));
+  const ask = async (name: string, excerpt: boolean) => {
+    const response = await f.root.http.request('/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + alice },
+      body: JSON.stringify({ query: `{boardFile(agent:"art",note:${JSON.stringify(NOTE)},name:${JSON.stringify(name)},excerpt:${excerpt}){drawing text bytes}}` }) });
+    return ((await response.json()) as { data: { boardFile: { drawing: string; text: string; bytes: number } } }).data.boardFile;
+  };
+  const whole = await ask('long.md', false), cut = await ask('long.md', true);
+  expect(whole.text).toBe(long);
+  expect([cut.drawing, cut.bytes, cut.text.split('\n').length <= EXCERPT_LINES + 1, Buffer.byteLength(cut.text) <= EXCERPT_BYTES, long.startsWith(cut.text)]).toEqual(['markdown', Buffer.byteLength(long), true, true, true]);
+  const line = await ask('one-line.txt', true);
+  expect([Buffer.byteLength(line.text) <= EXCERPT_BYTES, line.text.length > 0, /^é+$/.test(line.text)]).toEqual([true, true, true]);
+  // The address takes no such key.
+  expect((await f.get({ ...note('long.md'), excerpt: 'true', as: 'download' }, alice)).status).toBe(404);
 });

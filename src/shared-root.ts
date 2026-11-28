@@ -88,7 +88,7 @@ import { githubBindingNames } from './pieces/changes/secrets.js';
 import { githubListingReader, githubReviewBase, type ListingReader } from './pieces/changes/github.js';
 import { githubFileReader, type RepositoryFileReader } from './pieces/changes/github-file.js';
 import { boardFileFields, boardFileRoute, boardFiles } from './pieces/files/board-file.js';
-import { changeFilePatches, changeFilePatchFields } from './pieces/changes/file-patch.js';
+import { changeFilePatches, changeFilePatchFields, GITHUB_AT_ONCE, GITHUB_WAITING_MAX, limiter } from './pieces/changes/file-patch.js';
 import { pollChanges } from './apps/changes-polling.js';
 import { registerWorkRefresh,registerPullChecks } from './shared-work-refresh.js';
 import { inboxProposalTitles, workQueryFields } from './shared-work-queries.js';
@@ -267,10 +267,12 @@ export function sharedRoot(options: {
     return current?.cv.venue==='loom' && (!current.cv.project || current.cv.project===project) ? current.cv.member ?? undefined : undefined;
   });
   // A changed file's patch is read from GitHub when a member opens it, with the changes poll's own credential.
+  // One limit on GitHub reads for the patches and the file brick together: GitHub sees at most two at once from both.
+  const githubReads = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX);
   const filePatches = changeFilePatchFields(changeFilePatches(db, !options.changes ? undefined : 'read' in options.changes ? options.changes.patch
-    : githubListingReader(sharedForgeSecrets(options.changes.github), options.changes.github.request), () => clock.now()));
-  // A file brick's file: a note's, under its note's rule, or a repository's, read from GitHub with the same credential.
-  const fileBricks = boardFiles({ db, note: memory.noteFile, now: () => clock.now(), repository: !options.changes ? undefined : 'read' in options.changes ? options.changes.file
+    : githubListingReader(sharedForgeSecrets(options.changes.github), options.changes.github.request), () => clock.now(), githubReads));
+  // A file brick's file: a note's, under its note's rule, or a pull request's, read from GitHub with the same credential.
+  const fileBricks = boardFiles({ db, note: memory.noteFile, now: () => clock.now(), limit: githubReads, repository: !options.changes ? undefined : 'read' in options.changes ? options.changes.file
     : githubFileReader(sharedForgeSecrets(options.changes.github), options.changes.github.request) });
   const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches, ...boardFileFields(fileBricks)}, () => !closing, authenticateOutside, work => meter?.enabled()
     ? meter.runAsync('request', 'graphql.socket', async () => await work()) : work(),viewer=>credentials.program(viewer)?.records,viewer=>{const work=bodyJob(viewer);return !work || !jobHeld(db,work.job);}, viewer => mayReadProgramWork(db, viewer, bodyJob(viewer)?.job));
