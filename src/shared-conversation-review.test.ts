@@ -112,6 +112,11 @@ it.each([
  expect(f.asked).toEqual([['acme/app',head,'main']]);
  // The same request again is the same review; the same id with another target is not.
  expect((await launch(f,request,'again')).conversation).toBe(created.conversation);
+ const other=await f.call('review',{...request,target:{repository:'acme/app',commit:'c'.repeat(40)}},'other-target');
+ expect(other.status).toBe(409);expect(JSON.stringify(await other.json())).toContain('another target');
+ // Nor is a role handoff under the same clientId: it is not handed the review's receipt.
+ const handoff=await f.call('handoff',{clientId:request.clientId,label:'Review',role:'review',words:'Look at it.'},'handoff-same-id');
+ expect(handoff.status).toBe(409);
  const child=f.root.services.conversations.conversation(created.conversation);
  expect(frozenReview(child)).toEqual({repository:'acme/app',head,base,change,tier:'medium'});
  expect(child).toMatchObject({venue:'handoff',agent:'art',member:'alice',project:'pond'});
@@ -485,4 +490,13 @@ it('files a frozen review whatever its filing finds: a job not the conversation\
  // Asked again with nothing moving, it files by the rule: here a CLEAR, since the job ended well.
  await reportAgain(e,four.job);
  expect(record(e,four.job)).toMatchObject({answer:null});expect(record(e,four.job)!.filedAt).not.toBeNull();
+});
+
+it('refuses a repository named with git\'s suffix, which GitHub gives no repository',async()=>{
+ const f=await fixture();
+ for(const target of [{repository:'acme/app.git',commit:'c'.repeat(40)},{change:'acme/app.GIT#3'}]){
+  const refused=await f.call('review',{...request,clientId:'suffix-'+JSON.stringify(target).length,target},'suffix-'+JSON.stringify(target).length);
+  expect(refused.status).toBe(400);
+ }
+ expect(f.asked).toEqual([]);
 });

@@ -228,7 +228,8 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(existing){
     const target=existing.conversation?cvs.conversation(existing.conversation):undefined;
     const request=target && reviewRequest(target);
-    const same=delegated?!!request && existing.sourceId===sourceFor(request.parent) && request.clientId===input.clientId && request.role?.id===input.role && target?.handoffNotBefore===(input.notBefore??null):target?.place===job.id;
+    // A frozen review (conversation.review) under the same clientId is not this handoff: its receipt is not returned for it.
+    const same=delegated?!!request && !request.target && existing.sourceId===sourceFor(request.parent) && request.clientId===input.clientId && request.role?.id===input.role && target?.handoffNotBefore===(input.notBefore??null):target?.place===job.id;
     if(!target||target.venue!=='handoff'||!same||target.agent!==recipient||target.project!==cv.project||target.member!==cv.member||target.direct!==cv.direct)throw new OperationError('conflict','Handoff scope changed');
     return {conversation:target.id,item:existing.id};
    }
@@ -341,6 +342,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const existing=receipts[0],child=existing.conversation?cvs.conversation(existing.conversation):undefined,request=child&&reviewRequest(child);
     if(!child||!request?.target||request.clientId!==input.clientId||request.role?.id!==asked.id||child.agent!==cv.agent||child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct)
      throw new OperationError('conflict','Handoff scope changed');
+    // The same clientId is the same review only for the same target: the pull request it pinned, or the same commit.
+    // (The contract is sealed in the brief and is not compared; a request is its target.)
+    if('change' in input.target?request.target.change!==target.change:request.target.repository!==target.repository||request.target.head!==target.head)
+     throw new OperationError('conflict','This clientId was used for a review of another target');
     return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base};
    }
    const hop=self?.hop({job});if(hop)throw new OperationError('denied',hop);

@@ -21,7 +21,8 @@ export interface ReviewTarget { repository: string; head: string; base: string; 
 const SHA = COMMIT, REPOSITORY = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
 /** A repository as a frozen review names it: `owner/name`, each part 1 to 100 of GitHub's characters, neither `.` nor `..`. */
 export function reviewRepository(value: string): boolean {
-  return REPOSITORY.test(value) && !value.split('/').some(part => part === '.' || part === '..');
+  // GitHub gives no repository a name ending in `.git`; one asked for so would be fetched as `….git.git`.
+  return REPOSITORY.test(value) && !value.split('/').some(part => part === '.' || part === '..') && !/\.git$/i.test(value);
 }
 export function reviewTarget(value: unknown): ReviewTarget | undefined {
   if (!value || typeof value !== 'object') return;
