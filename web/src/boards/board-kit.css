@@ -558,6 +558,21 @@ button.boards-notice-words { text-decoration: underline dotted; text-underline-o
 .boards-notice-list li { display: grid; gap: var(--bk-1); justify-items: start; }
 .boards-notice-list p { color: var(--foreground); }
 .boards-notice-list .boards-head-act { margin-left: calc(-1 * var(--bk-1)); }
+/* A chip in the row (added 2026-11-28, t-2428): as wide as its words, which the row measures in an unseen ruler to
+   know how many really fit (./board-head.tsx). Where it must shorten, its subject (the brick's name and reference)
+   gives way with an ellipsis, to the width the row sets on it and never under `SUBJECT_LEAST`; its flag word is never
+   cut. A chip that cannot fit even so goes into the +N. The row sizes the chips itself, so flex does not shrink them. */
+.boards-head .boards-head-chip { flex: none; max-width: none; }
+.boards-head-panel .boards-head-chip { max-width: 100%; }
+.boards-chip-words { display: flex; min-width: 0; }
+/* The row cuts a subject itself, where a character ends; only where it could not read the layout is a subject cut by
+   its width, and then it fades at its end as the row's other words do (no CSS ellipsis: src/ui/label-wrap.test.ts). */
+.boards-chip-subject { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.boards-chip-subject[style*='max-width'] { mask-image: linear-gradient(90deg, black calc(100% - 1rem), transparent); }
+.boards-chip-flag { flex: none; white-space: pre; }
+.boards-head-ruler { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.boards-head-ruler > div { display: flex; width: max-content; }
+.boards-head-ruler .board-chip { flex: none; }
 /* On a phone the header row keeps its line: the chips fold to a count, and the notices to one button that names them (./board-head.tsx). */
 @media (max-width: 639px) {
   .boards-notices .boards-notice { display: none; }

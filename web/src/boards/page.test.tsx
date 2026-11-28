@@ -94,6 +94,7 @@ import { Page, brickRetryMs } from './main';
 import { bricks, loadBricks } from './bricks';
 import { samples } from './samples.test.helper';
 import { addTokenNotice, forgetTokenNotices } from './token-notices';
+import { attentionWords } from './board-head';
 
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
 await loadBricks();
@@ -115,6 +116,14 @@ const ticket = (over?: Partial<Made>) => placed('ticket', { ticket: 't-7' }, ove
 const question = (over?: Partial<Made>) => placed('question', { item: 'in-3' }, { canBeBig: false, ...over });
 
 let tree: { root: Node; unmount(): void } | undefined;
+/** What the header row's ruler measures (./board-head.tsx), as a browser would: a chip is 30 and 7 a character, its
+ * subject 7 a character, the +N 30. Anything else is as wide as the area. */
+function ruled(el: { props: Record<string, any> }): number | undefined {
+  if (el.props['data-ruler'] === 'chip') return 30 + 7 * attentionWords(el.props.children.props.a).length;
+  if (el.props['data-ruler'] === 'more') return 30;
+  if (el.props.className === 'boards-chip-subject') return 7 * String(el.props.children).length;
+  return undefined;
+}
 /** Change what the data hook answers, as a live read does. */
 const feed = (change: Partial<typeof f>) => act(async () => { Object.assign(f, change); f.version++; for (const fn of [...f.listeners]) fn(); });
 async function draw(boards: unknown[], at: { path?: string; area?: { w: number; h: number }; thread?: string; member?: string } = {}) {
@@ -122,6 +131,8 @@ async function draw(boards: unknown[], at: { path?: string; area?: { w: number; 
   location.pathname = at.path ?? '/app/boards';
   await act(async () => { tree = create(h(Page, { member: at.member ?? 'sam', thread: at.thread ?? thread, agent: 'art' }), { createNodeMock: (el: { type: string; props: Record<string, any> }) => {
     const which = (): [string, string] => [el.type, el.props.style?.transform ?? el.props.className];
+    const width = ruled(el);
+    if (width !== undefined) return { clientWidth: width, getBoundingClientRect: () => ({ width }) };
     return { get clientWidth() { return f.area.w; }, get clientHeight() { return f.area.h; }, focus: () => f.focused.push(which()), scrollIntoView: () => f.scrolled.push(which()),
       /* What the kit's parts ask of the element they are drawn on (the household brick's Segmented and Menu). */ addEventListener() {}, removeEventListener() {}, closest: () => null };
   } }); });
@@ -386,7 +397,7 @@ describe('chips', () => {
 
 describe('the header row', () => {
   const head = (at = 0) => tree!.root.findAll((n) => n.type === 'header' && n.props.className === 'boards-head')[at];
-  const attention = (within = head()) => within.findAll((n) => n.type === 'button' && n.props.className === 'board-chip boards-attention');
+  const attention = (within = head()) => within.findAll((n) => n.type === 'button' && n.props.className === 'board-chip boards-head-chip');
   const more = () => head().findAll((n) => n.type === 'button' && n.props.className === 'board-chip boards-head-more');
   const panel = () => head().findAll((n) => n.props.className === 'boards-head-panel' && !n.props.hidden);
   const marks = () => tree!.root.findAll((n) => n.props.className === 'boards-getting');
@@ -438,15 +449,29 @@ describe('the header row', () => {
     expect(forms()).toEqual(['primary']);
     expect(called('boards.change')).toEqual([]);
   });
-  it('shows as many chips as the row has room for, and the rest as +N, which opens a list of them made of the same chips', async () => {
-    // The row is 1200 wide here: five chips of 208 and the +N.
+  it('shows as many chips as the row really holds, measured, and the rest as +N, which opens a list of them made of the same chips', async () => {
+    // A chip "Ticket t-1 · look here" measures 184, its subject 70 (at its least 48: the chip 162). Wide, all nine
+    // fit whole: 9·184 and eight gaps of 8 is 1720.
+    await one([lanes({ big: true }), ...tickets(9, { flagged: true })], {}, { area: { w: 1800, h: 800 } });
+    expect(attention()).toHaveLength(9);
+    expect(more()).toEqual([]);
+    expect(attention().flatMap((c) => c.findAll((n) => n.props['data-cut'] === 'true'))).toEqual([]);
+    // A little narrower, all nine still fit, their subjects shortened: no +N for the sake of a few pixels.
+    await act(async () => tree?.unmount());
+    await one([lanes({ big: true }), ...tickets(9, { flagged: true })], {}, { area: { w: 1600, h: 800 } });
+    expect(attention()).toHaveLength(9);
+    expect(more()).toEqual([]);
+    // At 1200, six shortened (6·162, five gaps) and the +N with its gap (38) are 1050; seven would be 1220.
+    await act(async () => tree?.unmount());
     await one([lanes({ big: true }), ...tickets(9, { flagged: true })]);
-    expect(attention().map(text)).toEqual(['t-1', 't-2', 't-3', 't-4', 't-5'].map((t) => `Ticket ${t} · look here`));
-    expect(more().map((b) => [text(b), b.props['aria-label'], b.props['aria-expanded']])).toEqual([['+4', '4 more flagged: show them', false]]);
+    expect(attention().map(text)).toEqual(['t-1', 't-2', 't-3', 't-4', 't-5', 't-6'].map((t) => `Ticket ${t} · look here`));
+    // Every flag word is whole: only a subject is ever cut.
+    for (const chip of attention()) expect(chip.findAll((n) => n.props.className === 'boards-chip-flag').map((n) => [text(n), n.props.style])).toEqual([[' · look here', undefined]]);
+    expect(more().map((b) => [text(b), b.props['aria-label'], b.props['aria-expanded']])).toEqual([['+3', '3 more flagged: show them', false]]);
     expect(panel()).toEqual([]);
     await act(async () => more()[0].props.onClick());
     expect(more()[0].props['aria-expanded']).toBe(true);
-    expect(attention(panel()[0]).map(text)).toEqual(['t-6', 't-7', 't-8', 't-9'].map((t) => `Ticket ${t} · look here`));
+    expect(attention(panel()[0]).map(text)).toEqual(['t-7', 't-8', 't-9'].map((t) => `Ticket ${t} · look here`));
     // A chip in the list does what any chip does, and the list closes.
     f.op.mockClear();
     await act(async () => attention(panel()[0])[0].props.onClick());
@@ -459,7 +484,8 @@ describe('the header row', () => {
     expect(panel()).toEqual([]);
   });
   it('folds every chip to one count where not even one fits beside it, as on a phone', async () => {
-    await one([lanes({ big: true }), ...tickets(3, { flagged: true })], {}, { area: { w: 200, h: 700 } });
+    // One chip at its least (162), a gap and the +N (30) need 200.
+    await one([lanes({ big: true }), ...tickets(3, { flagged: true })], {}, { area: { w: 199, h: 700 } });
     expect(attention()).toEqual([]);
     expect(more().map((b) => [text(b), b.props['aria-label']])).toEqual([['3 flagged', '3 flagged: show them']]);
     await act(async () => more()[0].props.onClick());

@@ -469,12 +469,19 @@ ids, making it with `comms.open` if it does not exist.
     free text from the agent. Pressing a chip brings its placement into view and gives it the keyboard (a folded
     one: its chip in the folded row), and does nothing else: it clears no flag, calls no operation, makes no request.
     The placement itself is focusable only this way (`tabindex=-1`), and focus landing on the placement itself is not
-    looking at it; focus inside it still is ("Flags"). A chip goes when its flag does. As many chips as the row has
-    room for are shown, each 13 rem at most with its gap (`CHIP_ROOM`, 208 px): chosen from the row's width, not measured
-    chip by chip, so one coming or going never moves the rest. The rest are `+N` ("N more flagged: show them"), which
-    opens a small list over the board made of the same chips; Escape or a chip pressed closes it. Where not even one
-    chip fits beside the `+N` (a phone) every chip folds to one count, "N flagged", which opens the list of all of them:
-    a count is one touch target that says how many, where a line scrolled sideways hides the rest behind an edge.
+    looking at it; focus inside it still is ("Flags"). A chip goes when its flag does. As many chips as the row
+    really holds are shown (fixed 2026-11-28, t-2428: the first cut guessed 208 px a chip, so the owner saw two chips
+    and "+7" with half the row empty, and "look here" cut short). The row measures each chip drawn whole, unseen, and
+    the room its strip has after the heading, the notices, the mark and Close, and measures again on a resize, when
+    the fonts arrive and when the chips change. A chip's flag word ("look here", "waiting on you", "failed") is never
+    cut. Where chips must shorten, what they are about (the brick's name and reference) gives way, the longest first,
+    cut where a character ends with an ellipsis ("Session… · failed"), never under 48 px (`SUBJECT_LEAST`); the
+    whole words stay the chip's name and title. A chip that does not fit even so goes into the `+N`, which takes only
+    what is left: all chips shortened beat a `+N`, and the `+N` is there only when one would not fit. The rest are
+    `+N` ("N more flagged: show them"), which opens a small list over the board made of the same chips, whole; Escape
+    or a chip pressed closes it. On a phone, and wherever not even one chip fits beside the `+N`, every chip folds to
+    one count, "N flagged", which opens the list of all of them: a count is one touch target that says how many,
+    where a line scrolled sideways hides the rest behind an edge.
   - **The page's notices**, said here once, on the board on screen only, and no longer inside a brick: a token
     notice ("The first bricks", household; its rules are `token-notices.ts`'s, unchanged), "Token “…” may have been
     made" or "Token “…”: its value is lost", which opens the notice in full with Dismiss; "loom was updated: the page
@@ -2348,8 +2355,11 @@ page's notices, said once in the header row"): a chip for each flagged placement
 reference and flag word; `+N` and the count and the lists they open; a chip pressed scrolls to and focuses its
 placement (or its folded chip) and calls no operation, makes no request and clears no flag; each notice is said once,
 on the board on screen, and not in a brick; Try all again; Close an icon named "Close board"; the row's fixed block
-size, its one line and its lists outside it (`board-kit.css` read). `board-head.test.tsx`: how many chips a width shows,
-a chip's words, the one mark. `pace.test.tsx`: a placement tells the board while it is getting new data, and when it
+size, its one line and its lists outside it (`board-kit.css` read); with each chip measured, nine whole on a wide
+row, nine shortened a little narrower, six and `+3` at 1,200 px, each flag word whole. `board-head.test.tsx`: how many
+measured chips a width shows, whole or shortened, and the count on a phone; which subjects give way and how far; a
+subject cut where a character ends; the row drawn at 2,300, 1,000, 600, 200 and 199 px; that no flag word is ever cut;
+a chip's words; the one mark. `pace.test.tsx`: a placement tells the board while it is getting new data, and when it
 stops or goes. No suite holds a list
 of the bricks, of those that can be big, or a count of them.
 
