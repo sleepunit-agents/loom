@@ -725,6 +725,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `tickets` | `state`: `ready`, `in-progress`, `shelved` or `all`, default `ready` (what the desktop's Tasks opens on). No record reference, and no parameter holds words to search for | none: a ticket is acted on in its `ticket` brick | none |
 | `projects` | none: the words searched for are typed inside the brick and are no parameter | none | none |
 | `catchup` | `since`: `today`, `3-days` or `7-days`, default `today`. No record reference | none: a ticket is acted on in its `ticket` brick | none |
+| `file` | one whole source, or none: a note's file, `agent` (agent id), `note` (the note's path) and `name` (the file's name, as the note store takes them); a pull request's file at the head loom last read, `change` (change id) and `path`; or a repository's file at a commit, `repository` (`owner/repo`, lower case), `commit` (its 40-character id) and `path`. A path is one to twenty segments, none empty or of dots alone. No record reference: nothing of a file is left open in a blueprint | none: the member downloads it from loom's own address ("The file brick") | none |
 
 | Brick | Can be big | Flags itself when |
 | --- | --- | --- |
@@ -856,6 +857,7 @@ asked for each state, rows as `ticket` chips, empty, loading, unavailable, pagin
 on submit, results, nothing matches, unavailable, back to the list, nothing to the board).
 | `projects` | yes: up to 200 projects by name, each with its goal and where it stands, and a search box. Small: the first six. Folded: the counts | never |
 | `catchup` | yes: every project with something since `since`, by name, its three newest moved tickets, each a `ticket` chip with what moved it (an agent's update with the agent's chip, a comment, closed, started, opened) and when, the project's chip, and chips for the other two times. Small: as many moved tickets as fit across projects, newest first, with their project. Folded: how many tickets moved in how many projects | never |
+| `file` | yes: its name, where it lives and its size, the file drawn by its type (an image fitted, pressed open to its full size in place; markdown as a reply is drawn; text and code numbered), or its type and size and why it is not drawn, and a download where loom serves one ("The file brick"). Small: the image as a thumbnail with its name, or the first lines. Folded: its name | never: the agent flags it with `flag` |
 | `trend`, added later on 2026-11-27 | yes: also "Backlog history", opened on a press: what was open at the start and the end of the chart's window, and the desktop's groups with their counts, a picked group's tickets as rows that place the `ticket` brick, each its title and id, fifty at most | as above |
 
 **The catch-up and the backlog history, 2026-11-27 (t-2428).** `catchup` is the desktop's Work catch-up

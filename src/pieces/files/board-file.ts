@@ -96,7 +96,9 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
   /** The file as the viewer may have it, with its bytes, or null for one that is not there or may not be read. */
   async function get(viewer: Viewer | undefined, input: unknown): Promise<Got> {
     const parsed = fileSource.safeParse(input);
-    if (!viewer || !parsed.success) return null;
+    // Only a member, on the page. An agent reads its notes' files through its own tools, whose room rules (no guest,
+    // the tool not denied: shared-root.ts, `noteFileRoom`) this read does not repeat, so it gives an agent nothing.
+    if (!viewer || viewer.kind !== 'member' || !parsed.success) return null;
     const source = parsed.data, name = fileName(source);
     if ('agent' in source) {
       if (!options.note) return null;
