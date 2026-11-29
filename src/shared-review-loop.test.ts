@@ -874,10 +874,49 @@ it('delivers a member and coordinator note as quoted mail and sealed trace entri
   expect(sent.status,JSON.stringify(sent.body)).toBe(200);
   expect((await f.op('conversation.sessionNote',input,words,token)).body.value).toEqual(sent.body.value);
   const item=f.db.select().from(s.inbox).where(eq(s.inbox.id,String(sent.body.value?.item))).get()!;
-  expect(item.conversation).toBe(f.build);
+  expect(item).toMatchObject({conversation:f.build,onWordKind:'member',onWord:'alice'});
   expect(await f.key.open(Buffer.from(handoffEnvelope(item.words)!.cipher,'base64'))).toContain(JSON.stringify(words));
  }
  expect(f.db.select().from(s.jobTrace).where(eq(s.jobTrace.job,'build-job')).all()).toHaveLength(2);
  f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'build-job')).run();
  expect((await f.op('conversation.sessionNote',{conversation:f.build,words:'Late'},'late',bodyCredentials.member)).status).toBe(409);
+});
+
+it('queues a session note between build turns while the review or its verdict mail is pending',async()=>{
+ const f=await fixture();
+ const response=await f.ask({},'awaited-review');
+ expect(response.status).toBe(200);
+ const review=(await response.json()).value.conversation as string;
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'build-job')).run();
+ const note=(words:string)=>f.op('conversation.sessionNote',{conversation:f.build,words},words,bodyCredentials.member);
+ const queued=await note('Review requested');
+ expect(queued.status).toBe(200);
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.id,String(queued.body.value?.item))).get())
+  .toMatchObject({state:'waiting',job:null,conversation:f.build,onWordKind:'member',onWord:'alice'});
+ // Consume the note so only the review can keep the build open.
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,String(queued.body.value?.item))).run();
+ f.clock.advance(60000);
+ const reviewer=await f.next('note-review-job');
+ expect(reviewer.conversation).toBe(review);
+ expect((await note('Reviewer placed')).status).toBe(200);
+ await runBody(f,reviewer,blocking(1));
+ expect((await f.runtime('finish',{job:reviewer.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'note-review-finished')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,review)).toHaveLength(1));
+ expect((await note('Verdict queued')).status).toBe(200);
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,mailed(f,review)[0].id)).run();
+ expect((await note('Ended')).status).toBe(409);
+});
+
+it('carries a coordinator’s word off-chain and refuses a forwarded note on an outsider’s word',async()=>{
+ const f=await fixture();
+ f.db.update(s.jobs).set({state:'running',endedAt:null}).where(eq(s.jobs.id,'job')).run();
+ const mail=eq(s.inbox.job,'job');
+ f.db.update(s.inbox).set({source:'handoff',fromKind:'agent',fromId:'art',onWordKind:'member',onWord:'alice',chain:null,chainStartedAt:null}).where(mail).run();
+ const note=(words:string)=>f.op('conversation.sessionNote',{conversation:f.build,words},words,bodyCredentials.body);
+ const sent=await note('Off chain');
+ expect(sent.status).toBe(200);
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.id,String(sent.body.value?.item))).get())
+  .toMatchObject({onWordKind:'member',onWord:'alice',chain:null});
+ f.db.update(s.inbox).set({onWordKind:'outside',onWord:'guest'}).where(mail).run();
+ expect((await note('Forwarded')).status).toBe(403);
 });

@@ -1,12 +1,11 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
 import { reviewEvidence } from './review-evidence.js';
 import { prepareJobTrace } from './job-trace.js';
-import { unendedJobStates } from '../data/job-states.js';
 import type { Viewer } from '../../policy.js';
 import {fileLoopApproval} from './review-result.js';
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
-import {acceptsSessionNotes,reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
+import {acceptsSessionNotes,sessionNoteJob,reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
 import {authorOf,buildSession,heldFindings,needsTwoFamilies,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
@@ -173,7 +172,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   async prepare(input,ctx){
    const child=noteSession(ctx.viewer,input.conversation);
    if(!child)throw new OperationError('denied','Session unavailable');
-   const job=db.select({id:jobs.id}).from(jobs).where(and(eq(jobs.conversation,child.id),inArray(jobs.state,unendedJobStates))).get();
+   const job=sessionNoteJob(db,child);
    if(!job)throw new OperationError('conflict','That session has ended');
    const member=ctx.viewer.kind==='member',from=member?ctx.viewer.id:child.agent;
    const words='Quoted note from '+(member?'member ':'coordinator ')+from+':\n'+JSON.stringify(input.words);
@@ -186,13 +185,18 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const child=noteSession(ctx.viewer,input.conversation);
    if(!child)throw new OperationError('denied','Session unavailable');
    const p=prepared as {job:string;sourceId:string;sealed:string;trace:()=>unknown};
-   if(!db.select({id:jobs.id}).from(jobs).where(and(eq(jobs.id,p.job),eq(jobs.conversation,child.id),inArray(jobs.state,unendedJobStates))).get())throw new OperationError('conflict','That session has ended');
+   const job=sessionNoteJob(db,child);
+   if(!job)throw new OperationError('conflict','That session has ended');
+   if(job.id!==p.job)throw new OperationError('conflict','The session started another turn. Send the note again.');
    const member=ctx.viewer.kind==='member';
-   const work=current(ctx.viewer);
+   const work=member?undefined:requireCurrent(ctx.viewer);
+   const hop=work&&self?.hop({job:work.job});
+   if(hop)throw new OperationError('denied',hop);
+   const word=member?{kind:'member' as const,id:ctx.viewer.id}:work&&self?.word({job:work.job});
    const origin=work&&self?.chain?.(work);
    const chain=origin&&work?onward(origin,work.cv.id):member&&ctx.viewer.id===child.member?briefChain(db,child.id):undefined;
    const item=cvs.send({conversation:child.id,toKind:'agent',to:child.agent,source:'handoff',sourceId:p.sourceId,fromKind:member?'person':'agent',
-    fromId:member?ctx.viewer.id:child.agent,...(chain?chainColumns(chain,child.member!):{onWordKind:'member' as const,onWord:member?ctx.viewer.id:child.member!}),member:child.member,project:child.project,agent:child.agent,words:p.sealed});
+    fromId:member?ctx.viewer.id:child.agent,...(chain?chainColumns(chain,child.member!):word?{onWordKind:word.kind,onWord:word.id}:{}),member:child.member,project:child.project,agent:child.agent,words:p.sealed});
    p.trace();ctx.changed('inbox',item.id);ctx.changed('jobTrace',child.id);
    return {item:item.id};
   },

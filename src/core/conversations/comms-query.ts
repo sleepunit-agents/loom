@@ -5,7 +5,7 @@ import { legacyStepWords, legacyToolCard } from './legacy-tool-card.js';
 import { archivedQuestionsField } from './archived-questions.js';
 import { readAll } from '../data/execution.js';
 import { readCommsFolders, readCommsThreads, readThreadUnread, readCommsRefs, readCommsPage, readCommsSet, readCommsByClientId, type CommsReadSet } from '../data/comms-read.js';
-import { acceptsSessionNotes, reviewParent } from './review-place.js';
+import { acceptsSessionNotes, sessionNoteJob, reviewParent } from './review-place.js';
 import { selectedQueryFields } from '../data/queries.js';
 import { readCommsHome } from '../data/comms-home.js';
 import { wordsDeadline, wordsKept } from './retention.js';
@@ -88,7 +88,7 @@ export class CommsQueries {
   acceptsNotes(viewer:Viewer,id:string){
     if(viewer.kind!=='member')return false;
     const child=this.db.select().from(conversations).where(and(eq(conversations.id,id),this.allowed(viewer))).get();
-    return !!child&&acceptsSessionNotes(this.db,child);
+    return !!child&&acceptsSessionNotes(this.db,child)&&!!sessionNoteJob(this.db,child);
   }
 
   sessionReport(viewer: Viewer, conversation: string) {

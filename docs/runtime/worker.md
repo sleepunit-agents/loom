@@ -2159,7 +2159,7 @@ from medium returns `tier: "high"` and a reason, including on an exact retry.
 The originating coordinator can send `conversation.sessionNote` with
 `{conversation, words}` to a running handed-off session. A member who can see
 the session can send a note from its brick. The session receives the note as
-quoted mail, and its trace retains the note. Frozen reviewers take no notes.
+quoted mail, and its trace retains the note. A build can also receive a note between turns while its review or verdict mail is pending. Frozen reviewers take no notes.
 A continuing build reads earlier rounds of its own change through
 `conversation.reviewHistory`, with `{change: "github:owner/repo#7"}`. For its
 member and project, this returns the retained contract, family, verdict,

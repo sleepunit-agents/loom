@@ -83,7 +83,7 @@ export function Session({ params, form, act, raise }: BodyProps) {
         </Section>
       )}
       {!big && handoff && <SessionLatestStep conversation={conversation} job={job.id} />}
-      {big && read.data?.sessionAcceptsNotes && running(job.state) && <form onSubmit={async e=>{
+      {big && read.data?.sessionAcceptsNotes && <form onSubmit={async e=>{
         e.preventDefault(); if(!note.trim() || busy)return;
         setBusy(true);setError('');setSent(false);
         try { await memberOperation('conversation.sessionNote',{conversation,words:note});setNote('');setSent(true); }
