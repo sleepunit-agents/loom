@@ -10,7 +10,7 @@ import { editsWords, logTrigger, wordsChanged, triggerEdit, triggerInput, type N
 import { nextTime } from './core/tempo/calendar.js';
 import { householdTimezone } from './core/data/household-settings.js';
 import { WORD_SCHEDULE_REFUSAL, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
-import { changeEnd, drawWake, onward, recordTriggerChain, triggerChain, wakeChain, wakeWatch, WAKES_PER_HOUR } from './core/conversations/wakes.js';
+import { changeEnd, drawWake, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeChain, wakeWatch, WAKES_PER_HOUR } from './core/conversations/wakes.js';
 import { threads } from './core/data/schema.js';
 import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
 
@@ -270,14 +270,28 @@ function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, w
   const asker = asking(db, viewer, cv.agent, work);
   // On the member's word only: the conversation is theirs.
   if (asker.kind !== 'member' || asker.id !== cv.member) throw new OperationError('denied', PRIVATE_PLACE_REFUSAL);
+  // And on their chain, as a role handoff or a review is: a turn on no chain (a wake past the hourly cap, a schedule
+  // nobody in a chain asked for) sets no watch, so nothing it does wakes the conversation again (wakes.ts, WAKES_PER_HOUR).
+  if (!jobMemberChain(db, work)) throw new OperationError('denied', LOOM_WATCH_CHAIN_REFUSAL);
   return asker;
+}
+export const LOOM_WATCH_CHAIN_REFUSAL = 'A watch that wakes a loom conversation is set only on its member\'s chain: by a turn their own message started, or one that chain woke. Ask the member to write here first.';
+/** Why a watch into a loom conversation may not be run now or started again: it fires only on the end it waits for, once.
+ * Run by hand it would be consumed with no end to tell (a pull request's checks still running), and a handoff's watch is
+ * fired by its session's delivery alone. Set a new one instead. */
+export const LOOM_WATCH_RUN_REFUSAL = 'A watch that wakes a loom conversation fires only on the end it waits for, once: it cannot be run now or started again. Set a new watch instead.';
+export function loomWatchRefusal(db: DataDatabase, action: 'set' | 'edit' | 'stop' | 'start' | 'runNow', trigger: { conversation?: string | null }): string | undefined {
+  if ((action !== 'runNow' && action !== 'start') || !trigger.conversation) return undefined;
+  return db.select({ venue: conversations.venue }).from(conversations).where(eq(conversations.id, trigger.conversation)).get()?.venue === 'loom' ? LOOM_WATCH_RUN_REFUSAL : undefined;
 }
 /** The chain a watch set by this body is set inside, kept in its log so its firing carries it (wakes.ts): asked as the
  * trigger is recorded. Nothing for a body on no member's chain. */
-export function recordWatchChain(db: DataDatabase, now: string, work: Work | undefined, trigger: { id: string; conversation?: string | null }): void {
+export function recordWatchChain(db: DataDatabase, now: string, work: Work | undefined, trigger: { id: string; conversation?: string | null; watches?: string | null }): void {
   if (!work || work.cv.venue !== 'loom' || trigger.conversation !== work.cv.id) return;
   const chain = jobMemberChain(db, work);
   if (chain) recordTriggerChain(db, now, trigger.id, onward(chain, work.cv.id));
+  // The end the pull request already has is no wake: only an end after this write is (wakes.ts, recordChangeBaseline).
+  if (trigger.watches?.startsWith('change-end:')) recordChangeBaseline(db, now, trigger.id, trigger.watches.slice('change-end:'.length));
 }
 /** A watch firing into a member's private loom conversation: a wake, on the member's word, with loom's words from the
  * record, the chain it was set inside (none past the hourly cap, and the member told), and its marker. Stopped when the
@@ -290,7 +304,7 @@ function loomFiring(db: DataDatabase, trigger: Trigger, cv: typeof conversations
     : !thread || thread.archivedAt ? 'its conversation is archived or gone' : undefined;
   if (why) return { stop: why, tell: member ? [member] : tellOwners(db, cv.agent) };
   const end = changeEnd(db, change!), decided = wakeChain(db, cv.id, at, triggerChain(db, trigger.id));
-  const loud = decided.capped ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: `Conversation ${cv.id} has had ${WAKES_PER_HOUR} wakes in the last hour, so a watched pull request woke it on nobody's word: it may report, and hands nothing on and asks no review, until you write there again.` } : undefined;
+  const loud = decided.capped ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: `Conversation ${cv.id} has had ${WAKES_PER_HOUR} wakes in the last hour, so a watched pull request woke it on no chain. Its turn may report, but cannot hand work to a role or Codex, ask a review or set a watch, so it wakes the conversation no more until you write there again.` } : undefined;
   return { told: end?.words ?? `[From loom, not a person speaking: the pull request you watch (${change}) changed.]`, onWord: { kind: 'member' as const, id: member! },
     ...(decided.chain ? { chain: decided.chain } : {}), ...(loud ? { loud } : {}),
     drew: (item: string, when: string) => drawWake(db, when, cv.id, { event: end?.event ?? 'checks', ...(end ? { outcome: end.outcome, number: end.number } : {}), change: change!, trigger: trigger.id,

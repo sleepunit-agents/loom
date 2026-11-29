@@ -4,7 +4,7 @@ import type { DataDatabase } from '../data/database.js';
 import { approvals, changes, changeChecks, changePeople, changeTasks, inbox, jobs, secretRequests, triggers, triggerLog } from '../data/schema.js';
 import { jobUnended } from '../data/job-states.js';
 import type { TriggerEngine } from './triggers.js';
-import { changeEnd } from '../conversations/wakes.js';
+import { changeEnd, changeEndEvent } from '../conversations/wakes.js';
 
 /** Stable watch names shared by the source writers and trigger creators. */
 export const tempoWatch = {
@@ -108,7 +108,7 @@ export class TempoSources {
     if (!this.db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.enabled, true), eq(triggers.sourceKind, 'pull-request'), eq(triggers.watches, tempoWatch.changeEnd(id)))).get()) return;
     const end = changeEnd(this.db, id);
     if (!end) return;
-    this.engine.event('pull-request', tempoWatch.changeEnd(id), `change-end:${createHash('sha256').update(JSON.stringify(['change-end', id, end.key])).digest('hex')}`);
+    this.engine.event('pull-request', tempoWatch.changeEnd(id), changeEndEvent(id, end.key));
   }
 
   approval(id: string): void {

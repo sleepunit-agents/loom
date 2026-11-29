@@ -2608,8 +2608,11 @@ wake has no shortcut to reach the body that other mail lacks.
   - A frozen review's relayed verdict (or its "no verdict") is the wake. Each seat of a
     high-tier round is its own review, so each seat wakes the conversation once.
   - A session that replied and whose job ended `done` with exit 0 is woken by its reply,
-    which was relayed when it was given. Loom sends no second mail and only draws the
-    marker.
+    which was relayed when it was given, so it can arrive before the job has ended. Loom
+    sends no second mail and only draws the marker, whose chips name the session and,
+    when its tickets have exactly one pull request of this agent, that pull request.
+    A session that replied and then failed wakes the conversation twice: once with its
+    reply, once with loom's end mail about the failure, which carries the marker.
   - A session that gave no reply, or whose job ended any other way, gets loom's end mail.
     That mail gives the session's label, the job's state and exit code, and the pull
     requests of its tickets with their state and checks.
@@ -2617,11 +2620,17 @@ wake has no shortcut to reach the body that other mail lacks.
   brief with `conversation.handoffCancel` stops its watch.
 - *A pull request.* A body in a member's private loom conversation can set a trigger with
   `sourceKind: "pull-request"`, `watches: "change-end:<change id>"`, `lifespan: "once"` and
-  `conversation` set to its own conversation. That trigger fires once, when the pull
-  request merges or closes or its checks finish. Loom refuses every other trigger that names
-  a loom conversation: a schedule, a watch on every change, a standing watch, or one set from
-  anywhere but that conversation's own body. *Why:* a wake follows from something the work
-  is waiting on. A trigger that repeats would be a schedule without a person behind it.
+  `conversation` set to its own conversation. The body must be on the member's chain, as
+  for a role handoff or a review. That trigger fires once, when the pull request merges or
+  closes or its checks finish *after the watch is set*. An end the pull request already has
+  when the watch is set (green checks at its head, say) is kept as the watch's `baseline` in
+  its log, and the engine treats it as seen. Checks of `none` (no CI has reported yet) are no
+  end. Loom refuses every other trigger that names a loom conversation: a schedule, a watch
+  on every change, a standing watch, or one set from anywhere but that conversation's own
+  body. A watch into a loom conversation cannot be run now or started again
+  (`tempo.runNow`, `tempo.start`): it fires only on the end it waits for. *Why:* a wake
+  follows from something the work is waiting on. A trigger that repeats would be a schedule
+  without a person behind it, and one fired by hand would be used up with nothing to tell.
 
 **The words come from the durable record.** A wake's words are loom's, read from the
 database: the session's label, its job's state and exit code, the pull request's
@@ -2648,9 +2657,12 @@ believed and deduplicated.
   four rounds, two seats and a referee beside its build session, made well under one wake
   every ten minutes. Twelve averages one every five minutes for a whole hour. That is room
   for real work, and it stops two bodies that keep waking each other within the hour. A wake
-  past the cap is still delivered and drawn, but on nobody's chain: its turn can report, but
-  it hands nothing on and asks no review until the member writes again. The member gets a
-  notice when this happens.
+  past the cap is still delivered and drawn, but on no chain. Its turn works on the member's
+  word as any turn in their conversation does: it can report, answer a peer, or note its own
+  body elsewhere. What it cannot do is set anything that wakes the conversation again. Every
+  door that sets a watch asks for the chain: a role or Codex handoff, `conversation.review`,
+  and a pull-request watch. So the cap bounds wakes, and the loop ends there until the member
+  writes again. The member gets a notice when this happens.
 - *Each firing is visible on the trigger brick.* A watch is an ordinary trigger, and its
   log shows `set`, `chain`, `observed` and `fired`.
 

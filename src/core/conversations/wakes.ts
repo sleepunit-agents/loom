@@ -25,7 +25,10 @@ import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/
  * review loop on #2398, four rounds with two seats and a referee, beside its build session) made well under one
  * every ten minutes. Twelve is one every five minutes, on average, for a whole hour: room for real work, and a
  * stop within the hour for two bodies that keep waking each other. Past it a wake is still delivered and drawn,
- * but on nobody's word: its turn may report, and hands nothing on and asks no review, until the member speaks. */
+ * but on no chain. Its turn works on the member's word as any turn in their conversation does, so it may report,
+ * answer a peer or note its own body; but every door that sets a watch asks for the chain (a role or Codex handoff,
+ * conversation.review, a pull-request watch), so nothing it does can wake the conversation again until the member
+ * writes. The cap bounds wakes, not the member's word. */
 export const WAKES_PER_HOUR = 12;
 const HOUR_MS = 60 * 60_000;
 
@@ -208,9 +211,20 @@ export function changeEnd(db: DataDatabase, id: string): { key: string; event: '
   const name = `${row.repository.replace(/^github:/, '')}#${row.number}`;
   if (row.state === 'merged' || row.state === 'closed') return { key: row.state, event: row.state, outcome: row.checks, number: row.number,
     words: `[From loom, not a person speaking: the pull request ${name} you watch was ${row.state} (its checks: ${row.checks}).]` };
-  if (row.checks === 'running') return undefined;
+  // Checks still running, or none registered yet (a new pull request before CI has reported): no end to wake on.
+  if (row.checks === 'running' || row.checks === 'none') return undefined;
   return { key: `checks:${row.headCommit}:${row.checks}`, event: 'checks', outcome: row.checks, number: row.number,
     words: `[From loom, not a person speaking: the checks of the pull request ${name} you watch finished at ${row.headCommit.slice(0, 12)}: ${row.checks}.]` };
+}
+/** The event id of a pull request's end: the same end seen again is the same event (TempoSources.changeEnd). */
+export const changeEndEvent = (id: string, key: string): string => `change-end:${createHash('sha256').update(JSON.stringify(['change-end', id, key])).digest('hex')}`;
+/** The trigger log row that keeps the end a pull request already had when a watch on it was set. The engine treats it as
+ * seen (triggers.ts, event), so a watch fires on an end that comes after it is set, never on one already there: "the
+ * first observation establishes a baseline rather than firing old work", as for every other change watch. */
+export const BASELINE_LOG = 'baseline';
+export function recordChangeBaseline(db: DataDatabase, at: string, trigger: string, change: string): void {
+  const end = changeEnd(db, change);
+  if (end) logTrigger(db, at, trigger, BASELINE_LOG, changeEndEvent(change, end.key));
 }
 /** Record the watch on a session a loom conversation handed off or a review it asked for, in the write that hands it:
  * a once-only trigger naming the asking conversation, asked for by its member, and the chain it was set inside. It is

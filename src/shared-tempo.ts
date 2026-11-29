@@ -1,7 +1,7 @@
 /** Tempo's installation in the fresh shared program. Callers may supply runtime,
  * notification and provenance adapters; none is derived from operation input. */
 import { randomUUID } from 'node:crypto';
-import { recordWatchChain } from './shared-place-triggers.js';
+import { loomWatchRefusal, recordWatchChain } from './shared-place-triggers.js';
 import { NO_OWNER_TO_ASK, SCHEDULE_ASKED, applyPlaceSchedule, asking, continueComeBack, heldRefusal, ownersFirst, placeFiring, partRewordRefusal, placeCrowded, privateRewordRefusal, wordRefusal, placeTriggerAsker, type PlaceScheduleAsk } from './shared-place-triggers.js';
 import { named } from './shared-place-mail.js';
 import { OperationError } from './core/operations/index.js';
@@ -123,7 +123,7 @@ export function installSharedTempo(db: DataDatabase, clock: Clock, writes: DataW
         }
         return tempoCommandAllowed(db, access.action === 'volume' || access.action === 'pause' || access.action === 'resume' ? viewer : judgedAs(viewer), access, options.chatMember);
       },
-      wordRefusal: (viewer, action, trigger, change) => { const work = options.bodyWork?.(viewer); return (action === 'edit' ? privateRewordRefusal(db, viewer, work, trigger, change) : undefined) ?? wordRefusal(db, work, action, trigger, change)
+      wordRefusal: (viewer, action, trigger, change) => { const work = options.bodyWork?.(viewer); return loomWatchRefusal(db, action, trigger) ?? (action === 'edit' ? privateRewordRefusal(db, viewer, work, trigger, change) : undefined) ?? wordRefusal(db, work, action, trigger, change)
         ?? (action === 'edit' ? partRewordRefusal(db, viewer, work, trigger, change) : undefined); },
       // On anybody else's word a body has no schedule door at all, and neither pauses its agent nor changes any mail's volume.
       heldRefusal: (viewer, action) => heldRefusal(db, options.bodyJob?.(viewer) ?? options.bodyWork?.(viewer), action === 'pause' || action === 'resume' || action === 'volume' ? action : 'schedule'),

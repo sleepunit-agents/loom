@@ -132,7 +132,7 @@ function wakeOnEnd(service: CommsMessages, cv: typeof conversations.$inferSelect
   const watch = how.wake && how.job && fireHandoffWatch(db, at, cv.id, JSON.stringify(['job', how.job.id, how.job.endedAt, how.job.state]));
   if (!how.wake && !how.unchained) recordReplyWake(db, cv.id, at, decided.capped);
   if (decided.capped) service.threads.conversations.send({ toKind: 'person', to: cv.member!, member: cv.member!, source: 'notice', sourceId: `wake-capped:${cv.id}`, fromKind: 'unknown',
-    words: `Conversation ${parent} has had ${WAKES_PER_HOUR} wakes in the last hour, so the end of “${cv.label}” woke it on nobody's word: it may report, and hands nothing on and asks no review, until you write there again.`, refs: [parent] });
+    words: `Conversation ${parent} has had ${WAKES_PER_HOUR} wakes in the last hour, so the end of “${cv.label}” woke it on no chain. Its turn may report, but cannot hand work to a role or Codex, ask a review or set a watch, so it wakes the conversation no more until you write there again.`, refs: [parent] });
   const columns = decided.chain ? chainColumns(decided.chain, cv.member!) : { onWordKind: 'member' as const, onWord: cv.member! };
   return { columns, draw: (item: string | null) => { if (watch) drawWake(db, at, parent, { ...how.wake!, session: cv.id, trigger: watch.id,
     ...(decided.chain ? { word: cv.member!, chainAt: decided.chain.startedAt, links: decided.chain.chain.length } : {}), ...(decided.capped ? { capped: true as const } : {}) }, item); } };
@@ -217,10 +217,12 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
   if(pending() || !allowed(cv.member!,cv.agent,cv.project))return;
   // One wake for a watched session's end (wakes.ts): its own reply, when it gave one and its job ended cleanly; else loom's
   // end mail, in loom's words from the record. Either way its watch fires here, once, and the marker is drawn.
-  const end=sessionEndWords(db,cv,job),wake={event:'ended' as const,outcome:job.state,...(end.pulls[0]?{change:end.pulls[0].id,number:end.pulls[0].number}:{})};
+  const end=sessionEndWords(db,cv,job),wake={event:'ended' as const,outcome:job.state,...(end.pulls.length===1?{change:end.pulls[0].id,number:end.pulls[0].number}:{})};
   const replied=db.select({seq:messages.seq,item:messages.inboxItem}).from(messages).where(and(eq(messages.thread,thread.id),eq(messages.sender,cv.agent),eq(messages.clientId,'review:'+cv.id))).get();
   if(replied && job.state==='done' && job.exitCode===0){
-    commit(()=>{const at=service.now(),watch=fireHandoffWatch(db,at,cv.id,JSON.stringify(['job',job.id,job.endedAt,job.state]));
+    // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
+    commit(()=>{if(pending() || !allowed(cv.member!,cv.agent,cv.project) || reviewThread(db,cv)?.id!==thread.id)return;
+      const at=service.now(),watch=fireHandoffWatch(db,at,cv.id,JSON.stringify(['job',job.id,job.endedAt,job.state]));
       // The reply was the wake: its marker says the word and chain that reply carries.
       const mail=replied.item?db.select({chain:inbox.chain,chainStartedAt:inbox.chainStartedAt,onWord:inbox.onWord}).from(inbox).where(eq(inbox.id,replied.item)).get():undefined;
       const links=mail?.chain?(JSON.parse(mail.chain) as string[]).length:undefined;

@@ -5,7 +5,7 @@ import { machineFacts } from '../../runtime/machine-facts.js';
 import type { Asker } from '../../policy.js';
 import { randomUUID } from 'node:crypto';
 import { FILE_READER_UNAVAILABLE, laneFile } from './lane-file.js';
-import { and, eq, max, sql } from 'drizzle-orm';
+import { and, eq, inArray, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DataDatabase } from '../data/database.js';
 import { agentPauses, programFirings, triggerEdits, triggerLog, triggers } from '../data/schema.js';
@@ -331,7 +331,8 @@ export class TriggerEngine {
     if (!eventId) throw new Error('Source event needs an identifier');
     this.db.transaction(() => {
       for (const t of this.active().filter(t => t.sourceKind === kind && t.watches === watches)) {
-        if (this.db.select().from(triggerLog).where(and(eq(triggerLog.trigger, t.id), eq(triggerLog.event, 'observed'), eq(triggerLog.note, eventId))).get()) continue;
+        // Seen already: observed before, or the state its source was in when the trigger was set (a `baseline` row).
+        if (this.db.select().from(triggerLog).where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline']), eq(triggerLog.note, eventId))).get()) continue;
         this.log(t.id, 'observed', eventId);
       }
     }); this.tick();

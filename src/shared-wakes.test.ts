@@ -48,6 +48,13 @@ function bodyFor(f:F,job:string,mark:string){
 const parsed=(row:{chain:string|null;chainStartedAt:string|null;onWordKind:string|null;onWord:string|null})=>({chain:row.chain?JSON.parse(row.chain):null,startedAt:row.chainStartedAt,word:row.onWordKind&&[row.onWordKind,row.onWord]});
 const memberMessage=(f:F)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'),eq(s.inbox.fromKind,'person'))).get()!;
 const markers=(f:F)=>f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.sender,'loom'),like(s.messages.clientId,'wake:%'))).all();
+const PUMP7='github:fictional/pump#7';
+const addPump7=(f:F,set:Partial<typeof s.changes.$inferInsert>)=>{const at=new Date(f.clock.now()).toISOString();
+ f.db.insert(s.changes).values({id:PUMP7,repository:'fictional/pump',number:7,title:'Pump page',body:'',url:'https://example.invalid/7',state:'open',draft:false,authorLogin:'art',project:'pond',agent:'art',
+  branch:'b',headCommit:'c'.repeat(40),baseBranch:'next',checks:'running',review:'not_required',mergeable:'yes',waitingOn:'ci',openedAt:at,updatedAt:at,...set}).run();};
+/** The body in the member's conversation asks loom to wake it once when #7 ends. */
+const setChangeWatch=(f:F,id:string)=>f.root.http.request('/api/tempo/set',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.body},body:JSON.stringify({id,input:{
+ ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:'+PUMP7,lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Wake when #7 ends',instructions:'',conversation:f.thread.conversation}})});
 /** Hand a build session off from the parent body, run it to its end with a reply, and wait for its wake. */
 async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:string,token=bodyCredentials.body,mark='c',exitCode=0){
  const response=await f.call('handoff',{role:'build',label:'Build the fictional pump page',clientId,words:'Open a pull request for t-1.'},clientId,token);
@@ -117,6 +124,9 @@ it('refuses handoff and review to a body a schedule nobody in a chain asked for 
  expect((await f.call('review',{clientId:'r',label:'Review',target:{repository:'fictional/pump',commit:'a'.repeat(40)},contract:'t-1'},'nobody-review')).status).toBe(403);
  expect((await f.call('handoffOptions',{},'nobody-options')).status).toBe(403);
  expect(f.db.select().from(s.conversations).where(eq(s.conversations.venue,'handoff')).all()).toHaveLength(0);
+ // Nor does it set a pull-request watch: every door that sets a watch asks for the chain, so a turn on none wakes nothing.
+ expect((await setChangeWatch(f,'nobody-watch')).status).toBe(403);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.sourceKind,'pull-request')).all()).toHaveLength(0);
  // The same schedule's mail beside a message the member wrote is the member speaking: the chain starts there.
  await f.send('Now hand it on.','member-now');
  const spoke=memberMessage(f);
@@ -291,6 +301,36 @@ it('wakes a member\'s conversation once when a watched pull request merges, on t
  const rows=(await read.json()).data.commsMessages as {kind:string;sender:string;words:string|null;wake:unknown}[];
  expect(rows.filter(row=>row.wake)).toEqual([{kind:'notice',sender:'loom',words:null,wake:{event:'merged',number:7,change:'github:fictional/pump#7',trigger:id,word:'alice',chainAt:anchor.at}}]);
  expect(rows.filter(row=>!row.wake).every(row=>row.kind!=='notice')).toBe(true);
+});
+
+it('wakes on a pull request\'s end only after the watch is set: not on the end it already had, nor on checks none have reported',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7 is done.','start');
+ // Green at its head when the watch is set: that end is the watch's baseline, not a wake.
+ addPump7(f,{checks:'passing',waitingOn:'you'});
+ const set=await setChangeWatch(f,'watch-green');
+ expect(set.status,await set.clone().text()).toBe(200);
+ const id=(await set.json()).value.id as string,tempo=f.root.services.tempo;
+ const wakes=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'trigger'))).all();
+ expect(f.db.select().from(s.triggerLog).where(and(eq(s.triggerLog.trigger,id),eq(s.triggerLog.event,'baseline'))).all()).toHaveLength(1);
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakes()).toHaveLength(0);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'standing',enabled:true});
+ // Run by hand or started again it would be used up with nothing to tell: refused, and it stands.
+ const call=(action:string)=>f.root.http.request('/api/tempo/'+action,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.member},body:JSON.stringify({id:action+'-watch',input:{id}})});
+ const ran=await call('runNow');expect(ran.status).toBe(403);expect(await ran.text()).toContain('cannot be run now or started again');
+ const started=await call('start');expect(started.status).toBe(403);expect(await started.text()).toContain('cannot be run now or started again');
+ expect(wakes()).toHaveLength(0);
+ // A new head with no checks reported yet is no end either.
+ f.db.update(s.changes).set({headCommit:'d'.repeat(40),checks:'none'}).where(eq(s.changes.id,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakes()).toHaveLength(0);
+ // Its checks finishing at that head is an end after the watch: one wake.
+ f.db.update(s.changes).set({checks:'failing'}).where(eq(s.changes.id,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakes()).toHaveLength(1);
+ expect(wakes()[0].words).toContain('finished at dddddddddddd: failing');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
 });
 
 it('refuses a loom-conversation trigger that is not a body\'s pull-request watch in its own conversation',async()=>{
