@@ -2429,7 +2429,7 @@ session may merge. Each rule, and why it is so:
   request (the same `clientId` and inputs, from the same conversation) returns its
   original receipt, card id, commit and reason, whatever the card's state; the card's
   details carry a key-independent digest of the request (`escalationKey`), never
-  its inputs. Encryption-key rotation leaves both review and escalation retry identities unchanged. Deduplicating a card retains each prepared request's receipt key. *Why:* t-2450: a retry answered with the stop's refusal told the session
+  its inputs. Encryption-key rotation leaves both review and escalation retry identities unchanged. Deduplicating a card retains each prepared request's receipt key, including when two requests were prepared together and the first one's card already stopped the loop by the time the second writes (F1). A card is the loop's stop card by the note the approval service writes on its request event (`loopStopRecord`), never by its `why` or `details`, which an ordinary merge request may copy; a copy is never an escalation receipt (F5). A retry of a request filed before schema 60 matches the household-keyed digest stored then, for both seats, while the key is unchanged (F2). *Why:* t-2450: a retry answered with the stop's refusal told the session
   its request had failed when it had been filed.
 - **The referee.** A frozen review in a family that has not reviewed the change yet,
   else the family that reviewed it least recently, the author's family last
@@ -2476,7 +2476,10 @@ session may merge. Each rule, and why it is so:
   `review-loop`; a request leaves a pending card for `ask`, or allows it for `do`;
   neither door consults a standing rule after the loop answers;
   the first of these that holds decides:
-  1. The pull request is not open, or the target is not its head: no.
+  1. The pull request is not open, or the target is not its head: no. A draft is
+     no too, whatever its head and CI say: a CLEAR before it went back to draft does
+     not merge it, and marking it ready moves no head, so the loop's answer for the
+     head stands again once it is (#2399 referee F4).
   2. The loop is an approval (a second FIX, or the no-verdict bound): no, at every
      head of the change, an older CLEAR head included. Only the owner's answer to
      the approval decides.
@@ -2494,7 +2497,13 @@ session may merge. Each rule, and why it is so:
   A target an owner denied answers `ask`. Every no is `ask`, and **no standing rule
   is read after it**. Spending a cached automatic allowance rechecks the loop too;
   a later pending round or FIX cannot be bypassed by a card obtained earlier. An
-  explicit owner allowance remains an override. A standing `do` does not override an approval the loop
+  explicit owner allowance remains an override, unless an owner denied the pull
+  request after it: a merge denial overrides every allowed card of the change, at
+  any head and of any agent, and spending one is refused while that denial is the
+  change's latest owner answer (#2399 referee F9). A later owner Allow lifts the
+  denial but revives no allowance granted before it. The change-wide answer is not
+  filtered by agent: a pull request in a repository loom does not read can be named
+  by any agent, and an owner's No on it binds all of them (F3). A standing `do` does not override an approval the loop
   requires, a newer round, or a FIX. Only a change with no step in the loop is
   answered by the standing rules as before. Terminals, owner threads, non-build
   sessions and unrelated build sessions receive `ask` for a loop change. The

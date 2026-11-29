@@ -1,13 +1,13 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
 import {fileLoopApproval} from './review-result.js';
-import {lastChangeAnswer} from '../../apps/approval-answer.js';
+import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
 import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
 import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
-import {COMMIT,parseMergeTarget} from '../../apps/merge-target.js';
+import {COMMIT,mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
 import {linkHandoffTickets} from './handoff-tickets.js';
 import {taskVisibility} from '../data/visibility.js';
@@ -342,7 +342,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   if(!input.target.head)throw new OperationError('invalid','A build session names the head commit it asks a review of.');
   // An owner's latest answer for any head of the change. Loom's own allowances (the loop's, a standing rule's) are no
   // answer: an automatic allowance after a denial, at a later head say, never lifts it (approval-answer.ts).
-  const lastAnswer=lastChangeAnswer(db,work.cv.agent,found.change);
+  const lastAnswer=lastChangeAnswer(db,found.change);
   const denied=lastAnswer?.event==='deny';
   if(denied)throw new OperationError('denied','An owner denied this pull request. A build session cannot restart its review loop.');
   if(!ownChange(db,work.cv,found.change))throw new OperationError('denied','That pull request is not this build session\'s own.');
@@ -350,6 +350,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  // Exact retries are answered before asking the loop or forge again. The key-independent digest includes every input,
  // so changing head, contract, notes, role or tickets under a used id cannot evade validation.
  const reviewHash=(input:ReviewInput)=>createHash('sha256').update('loom-review-request-v1\0'+JSON.stringify(input)).digest('hex');
+ /** Whether a stored request digest is this request's: the current digest, or the household-keyed one a loom before
+  * schema 60 stored (`service.key.hash`), which still matches while that key is unchanged. A retry of a request filed
+  * before the upgrade gets its original receipt, both seats' included, not a changed-inputs conflict. */
+ const sameRequest=(stored:string|null,input:ReviewInput)=>stored!==null&&(stored===reviewHash(input)||stored===service.key.hash(JSON.stringify(input)));
  const reviewReceipt=(work:Work,input:ReviewInput)=>{
   const parents=retryLineage(work.job),cv=work.cv;
   const rows=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
@@ -359,14 +363,14 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   const existing=rows[0],child=existing.conversation?cvs.conversation(existing.conversation):undefined,request=child&&reviewRequest(child);
   if(!child||!request?.target||!parents.includes(request.parent)||request.loop?.seat===2||request.clientId!==input.clientId||child.agent!==cv.agent||child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct)
    throw new OperationError('conflict','Handoff scope changed');
-  if(existing.reviewRequestHash!==reviewHash(input))throw new OperationError('conflict','This clientId was used for another target or with different review inputs');
+  if(!sameRequest(existing.reviewRequestHash,input))throw new OperationError('conflict','This clientId was used for another target or with different review inputs');
   const others=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
    eq(inbox.sourceId,JSON.stringify([request.parent,input.clientId,2])))).limit(2).all();
   const other=others[0],sibling=other?.conversation?cvs.conversation(other.conversation):undefined,siblingRequest=sibling&&reviewRequest(sibling);
   if(others.length>1||other&&(!sibling||sibling.agent!==cv.agent||sibling.project!==cv.project||sibling.member!==cv.member||sibling.direct!==cv.direct||
    !request.loop||request.loop.kind!=='review'||request.target.tier!=='high'||siblingRequest?.parent!==request.parent||siblingRequest.clientId!==input.clientId||
    JSON.stringify(siblingRequest.target)!==JSON.stringify(request.target)||JSON.stringify(siblingRequest.role)!==JSON.stringify(request.role)||
-   JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||other.reviewRequestHash!==reviewHash(input)))
+   JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||!sameRequest(other.reviewRequestHash,input)))
    throw new OperationError('conflict','The second review receipt does not belong to this request');
   return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,
    ...(request.loop?{kind:request.loop.kind,step:request.loop.step}:{}),...(other?.conversation?{second:{conversation:other.conversation,item:other.id}}:{})};
@@ -377,7 +381,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   * from the same conversation: the original card, head and reason, whatever the card's state is now. */
  const escalationReceipt=(work:Work,input:ReviewInput)=>{
   const card=db.select({id:approvals.id,target:approvals.target,why:approvals.why}).from(approvals).where(and(eq(approvals.agent,work.cv.agent),eq(approvals.kind,'merge'),
-   eq(approvals.conversation,work.cv.id),like(approvals.why,LOOP_STOPPED+'%'),sql`instr(${approvals.details},${escalationKey(input)})>0`)).limit(1).get();
+   eq(approvals.conversation,work.cv.id),like(approvals.why,LOOP_STOPPED+'%'),loopStopCard(db,approvals.id),sql`instr(${approvals.details},${escalationKey(input)})>0`)).limit(1).get();
   const head=card&&parseMergeTarget(card.target)?.head;
   return card&&head?{kind:'approval' as const,approval:card.id,commit:head,reason:card.why}:undefined;
  };
@@ -461,6 +465,20 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const again=reviewTargetFor(ctx.viewer,cv.agent,input);
    if(again.head!==target.head || again.change!==target.change)throw new OperationError('conflict','The pull request moved while the review was prepared; ask again');
    if(who==='build')confined(work,input,again);
+   // Two distinct oversized requests can both be prepared before either writes. The first files the stop card; the second
+   // finds the loop stopped by that same card (same head, reason and conversation, loom's own), keeps its own retry key on
+   // it and gets its receipt, rather than a conflict that every retry of it would then repeat.
+   if('escalation' in (prepared as object)&&target.change&&loop){
+    const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);
+    const shared=stoppedLoop(db,target.change)===reason&&db.select({id:approvals.id}).from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),
+     eq(approvals.target,mergeTargetFor(target.change,target.head)),eq(approvals.conversation,cv.id),eq(approvals.why,reason),inArray(approvals.state,['pending','allowed']),loopStopCard(db,approvals.id))).get();
+    if(shared){
+     const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason,receiptKey:escalationKey(input)});
+     if(card?.id!==shared.id)throw new OperationError('conflict','The review loop changed; ask again');
+     ctx.changed('approvals',card.id);
+     return {kind:'approval' as const,approval:card.id,commit:target.head,reason};
+    }
+   }
    // And the loop: the same step of the same kind, or the request is asked again.
    const now=again.change?loopFor(work,again.change,input,who==='build').loop:undefined;
    if(JSON.stringify(now?[now.kind,now.step]:null)!==JSON.stringify(loop?[loop.kind,loop.step]:null))throw new OperationError('conflict','The review loop moved while the review was prepared; ask again');
@@ -493,7 +511,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const place=reviewPlace(parent,clientId,role,target,seat);
     const previous=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
     const prior=previous?.conversation?cvs.conversation(previous.conversation):undefined;
-    if(previous&&(!prior||prior.place!==place||prior.agent!==cv.agent||prior.project!==cv.project||prior.member!==cv.member||prior.direct!==cv.direct||previous.reviewRequestHash!==reviewHash(input)))
+    if(previous&&(!prior||prior.place!==place||prior.agent!==cv.agent||prior.project!==cv.project||prior.member!==cv.member||prior.direct!==cv.direct||!sameRequest(previous.reviewRequestHash,input)))
      throw new OperationError('conflict','The review receipt does not belong to this request');
     const child=cvs.open({agent:cv.agent,venue:'handoff',place,label:input.label,project:cv.project,member:cv.member,direct:cv.direct});
     if(child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct||child.handoffNotBefore!==null)throw new OperationError('conflict','Handoff scope changed');

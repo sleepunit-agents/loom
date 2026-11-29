@@ -12,6 +12,7 @@ import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewL
 import { familyOf, findingLines, heldFindings, listedFindings, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
+import { loopStopCard } from '../../apps/approval-answer.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
 import { workPrincipal } from '../../policy.js';
 import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../../apps/change-reviews.js';
@@ -311,7 +312,7 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   const change=db.select().from(changes).where(eq(changes.id,a.change)).get();
   if(!asker||!change)throw new Error('The review approval destination is unavailable');
   const target=mergeTargetFor(a.change,a.head);
-  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id)):undefined)).get();
+  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id),loopStopCard(db,approvals.id)):undefined)).get();
   if(existing){
     // Both preparations can pass admission before either writes. Keep each request's retry identity on the shared card.
     if(a.receiptKey)return approvalService(db,undefined,service.now).retainRequestReceipt(existing.id,a.receiptKey);
@@ -320,5 +321,5 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
   return db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
       project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
-      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`}));
+      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`},undefined,false,a.why.startsWith(LOOP_STOPPED)));
 }

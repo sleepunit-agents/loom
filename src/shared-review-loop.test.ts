@@ -250,6 +250,24 @@ it('a CLEAR ends the loop: the session may merge at that head once CI is green',
  expect((await f.op('approvals.rule',{kind:'merge',target},'rule-others')).body.value).toEqual({tier:'ask',scope:LOOP_SCOPE,person:null});
 });
 
+it('a CLEAR pull request returned to draft merges by neither door, and its cached loop allowance is not spent (F4)',async()=>{
+ const f=await fixture();
+ await round(f,{},'No findings.\nVERDICT: CLEAR','r1');
+ const target=`${change}@${f.head()}`;
+ const cached=await f.op('approvals.request',{kind:'merge',target,what:'Merge the pump fix',why:'Reviewed pump change',ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open'},'draft-cached');
+ expect(cached.body.value?.state).toBe('allowed');
+ // Back to draft at the same head, CI still green: the CLEAR stands, but a draft is not ready to merge.
+ f.put(fixtureChange({files,draft:true}));
+ const rule=(await f.op('approvals.rule',{kind:'merge',target},'draft-rule')).body.value;
+ expect(rule).toMatchObject({tier:'ask',scope:LOOP_SCOPE});
+ const spent=await f.op('approvals.use',{kind:'merge',target,id:cached.body.value!.id},'draft-use');
+ expect(spent.body.value).toEqual({id:cached.body.value!.id,used:false});
+ const asked=await f.op('approvals.request',{kind:'merge',target,what:'Merge the pump fix',why:'Reviewed pump change',ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open'},'draft-request');
+ expect(asked.body.value?.state).toBe('pending');
+ // Ready again, same head: the loop answers do once more.
+ f.put(fixtureChange({files}));
+ expect((await f.op('approvals.rule',{kind:'merge',target},'ready-rule')).body.value).toEqual({tier:'do',scope:LOOP_SCOPE,person:null});
+});
 it('holds a high tier\'s second seat until its first seat\'s job is formed (ruling 8)',async()=>{
  const f=await fixture();
  const asked=await f.ask({tier:'high'},'high');

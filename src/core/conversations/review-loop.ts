@@ -264,7 +264,10 @@ export function loopMergeAllowance(db: DataDatabase, change: string, head: strin
   const row = db.select().from(changes).where(eq(changes.id, change)).get();
   if (!row || row.state !== 'open') return { may: false, reason: 'The pull request is not open.' };
   if (row.headCommit !== head) return { may: false, reason: 'That commit is not the pull request\'s head.' };
-  if (row.agent && lastChangeAnswer(db,row.agent,change)?.event==='deny') return {may:false,approval:true,reason:'An owner denied this pull request. Only a later explicit owner allow lifts that denial.'};
+  // A draft is its author's word that it is not ready, whatever its head and CI say: a CLEAR before it went back to draft
+  // does not merge it. Marking it ready moves no head, so the loop's answer for the head stands once it is.
+  if (row.draft) return { may: false, reason: 'The pull request is a draft: mark it ready for review before merging.' };
+  if (lastChangeAnswer(db,change)?.event==='deny') return {may:false,approval:true,reason:'An owner denied this pull request. Only a later explicit owner allow lifts that denial.'};
   const stopped = stoppedLoop(db,change);
   if(stopped)return {may:false,approval:true,reason:stopped};
   const next = nextStep(steps);

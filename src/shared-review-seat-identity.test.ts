@@ -254,6 +254,56 @@ it('keeps both normal high-tier review receipts across key rotation',async()=>{
  expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(receipt);
  expect((await f.ask({tier:'high',clientId:'rotation-original',contract:'Different'},'rotation-changed')).status).toBe(409);
 });
+it('gives each of two oversized requests prepared together the one stop card as its receipt, retries included (F1)',async()=>{
+ const f=await fixture(),input=await oversizedReferee(f);
+ // Both are prepared before either writes: the first files the stop card, which stops the loop for the second's write.
+ const [one,two]=await Promise.all([f.ask(input,'together-one'),f.ask(input,'together-two')]);
+ expect(one.status,JSON.stringify(await one.clone().json())).toBe(200);
+ expect(two.status,JSON.stringify(await two.clone().json())).toBe(200);
+ const first=(await one.json()).value,second=(await two.json()).value;
+ expect(second).toEqual(first);expect(first).toMatchObject({kind:'approval',commit:f.head()});
+ const cards=f.db.select().from(s.approvals).all();
+ expect(cards).toHaveLength(1);expect(cards[0].details.match(/Loom request [a-f0-9]+\./g)).toHaveLength(2);
+ for(const id of ['together-one','together-two']){
+  const retry=await f.ask({...input,clientId:id},id+'-retry');
+  expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);expect((await retry.json()).value).toEqual(first);
+ }
+});
+it('answers an exact retry of a request filed before the upgrade, both seats, from its household-keyed digest (F2, F10)',async()=>{
+ const f=await fixture();
+ const asked=await f.ask({tier:'high'},'legacy-original');expect(asked.status).toBe(200);
+ const receipt=(await asked.json()).value;expect(receipt.second).toBeDefined();
+ // A loom before schema 60 stored the household-keyed digest of the request. Stand one in for the key and capture
+ // the text it is asked to digest.
+ const seen:string[]=[];
+ vi.spyOn(f.root.services.comms!.key,'hash').mockImplementation(text=>{seen.push(text);return 'keyed:'+text;});
+ const items=[receipt.item,receipt.second.item];
+ for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:'unrelated'}).where(eq(s.inbox.id,item)).run();
+ expect((await f.ask({tier:'high',clientId:'legacy-original'},'legacy-capture')).status).toBe(409);
+ // The request's own text, as the receipt check digests it (not the operation's call-id digest).
+ const text=seen.find(one=>one.startsWith('{"clientId":"legacy-original"'))!;expect(text).toBeDefined();
+ for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:'keyed:'+text}).where(eq(s.inbox.id,item)).run();
+ const retry=await f.ask({tier:'high',clientId:'legacy-original'},'legacy-retry');
+ expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);expect((await retry.json()).value).toEqual(receipt);
+ // Under the same key, other inputs are still other inputs.
+ expect((await f.ask({tier:'high',clientId:'legacy-original',contract:'Different'},'legacy-changed')).status).toBe(409);
+});
+it('never takes a card a body filed with a stop card\'s words for the loop\'s escalation receipt (F5)',async()=>{
+ // The digest that names a request does not depend on the household: learn it from a real stop card in one household.
+ const real=await fixture(),input=await oversizedReferee(real);
+ const filed=(await (await real.ask(input,'forged-request')).json()).value;
+ const card=real.db.select().from(s.approvals).where(eq(s.approvals.id,filed.approval)).get()!;
+ const key=card.details.match(/Loom request [a-f0-9]+\./)![0];
+ // In another household with the same request ahead, the build session files an ordinary merge card in those words.
+ const f=await fixture(),same=await oversizedReferee(f);
+ const forged=await f.op('approvals.request',{kind:'merge',target:`${change}@${f.head()}`,what:'Merge the pump fix',why:card.why,ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open',details:'Copied. '+key},'forge');
+ expect(forged.status,JSON.stringify(forged.body)).toBe(200);
+ const asked=await f.ask(same,'forged-request');
+ const body=await asked.clone().json();
+ expect(body.value?.approval).not.toBe(forged.body.value!.id);
+ // The forged words only stop the loop (an owner's question), which is the safe side: no receipt of the body's making.
+ expect(asked.status,JSON.stringify(body)).toBe(409);
+});
 it('ends five ordinary reviews across five heads with an owner card and refuses a sixth round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;
  for(let i=0;i<5;i++){
