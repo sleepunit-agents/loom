@@ -12,6 +12,7 @@ import { frozenReview, type ReviewTarget } from './review-place.js';
 import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../../apps/change-reviews.js';
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
+import { linkReviewCitations } from './review-citations.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -38,8 +39,10 @@ export function frozenReviewEnding(job: EndedJob, tree: string | null, answer: s
 
 /** What the asking thread is told of a frozen review, once it has ended: what was reviewed and the verdict loom filed,
  * then the reviewer's answer. With no verdict, the reason first, and the answer, if any, said to be none. Bounded like a
- * reply: the answer is cut by its end, never the line. */
-export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: ReturnType<typeof frozenReviewEnding>, answer?: string): string {
+ * reply: the answer is cut by its end, never the line. The answer's citations of the container's copy become links to
+ * the reviewed commit on the forge (review-citations.ts); the ending was decided before, from the answer as given. */
+export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: ReturnType<typeof frozenReviewEnding>, given?: string): string {
+  const answer = given === undefined ? undefined : linkReviewCitations(given, target);
   const what = `${target.repository}@${target.head.slice(0, 12)}`;
   const words = ending.verdict !== 'NONE' ? `Frozen review of ${what}: VERDICT ${ending.verdict}.\n\n${answer ?? ''}`
     : `Frozen review of ${what}: NO VERDICT. ${ending.reason}` + (answer !== undefined ? `\n\nThe reviewer's answer, which loom did not take as a verdict:\n\n${answer}` : '');

@@ -27,3 +27,13 @@ it('bounds the description and says it was cut', () => {
   expect(brief).not.toContain('x'.repeat(REVIEW_DESCRIPTION_MAX + 1));
   expect(quotedData('')).toBe('|');
 });
+
+it('asks for repository-relative citations, never container paths, and adds nothing of the author\'s', () => {
+  const brief = reviewBrief({ role, target, contract: 'Check t-17.' });
+  expect(brief).toContain('Cite each file by its path in the repository, with its line (`src/x.ts:93`, or `src/x.ts:93-120` for a range), never by its path in this container (not `/review/tree/src/x.ts:93`)');
+  // The citation rule is loom's framing, before the verdict rule, which stays the last line.
+  const lines = brief.split('\n');
+  expect(lines.at(-2)).toMatch(/^Cite each file by its path in the repository/);
+  expect(lines.at(-1)).toContain('exactly `VERDICT: CLEAR` or `VERDICT: BLOCKING`');
+  expect(lines.filter(line => line.startsWith('| '))).toEqual(['| Check t-17.']);
+});
