@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -145,35 +145,25 @@ describe('check-signoff --message', () => {
   });
 });
 
-it('applies the house hook to an existing checkout and linked fix-round worktree', () => {
-  const remote = join(dir, 'remote.git');
-  const checkout = join(dir, 'resume');
-  const config = join(dir, 'house.gitconfig');
-  git(['init', '--bare', remote]);
-  git(['push', remote, 'HEAD:refs/heads/topic']);
-  git(['worktree', 'add', '-b', 'fix', checkout, 'HEAD']);
-  const before = git(['rev-parse', 'HEAD']);
+it('checks the published ancestry on stdin and fails on unknown revisions', () => {
+  const base = git(['rev-parse', 'HEAD']);
+  commit(`signed fix\n\n${SIGNED}`);
+  const checkInput = (input: string) => spawnSync('bash', [SCRIPT, '--range', '--stdin', 'HEAD'], { cwd: dir, input }).status;
+  expect(checkInput('')).toBe(1);
+  expect(checkInput(`^${base}\n`)).toBe(0);
+  expect(checkInput('^unknown-revision\n')).not.toBe(0);
+});
 
-  // Apply the shipped Git setup after the checkout and worktree already exist.
+it.skipIf(process.platform !== 'linux')('exercises the installed house Git push path', () => {
   const house = resolve(__dirname, '../house/core');
-  const housefile = readFileSync(join(house, 'Housefile'), 'utf8');
-  const setup = /^RUN (git config --system core\.hooksPath) (\S+)$/m.exec(housefile)!;
-  expect(housefile).toContain(`COPY --chmod=0755 pre-push check-signoff.sh ${setup[2]}/`);
-  const env = { GIT_CONFIG_SYSTEM: config, GIT_CONFIG_NOSYSTEM: '0', GIT_CONFIG_GLOBAL: '/dev/null' };
-  git([...setup[1].split(' ').slice(1), house], env);
-  const resume = (...args: string[]) => git(['-C', checkout, ...args], env);
-  expect(resume('rev-parse', '--git-path', 'hooks/pre-push')).toBe(join(house, 'pre-push'));
-
-  // The updated PR incorporates an unsigned commit already published on main.
-  const published = commit('published squash');
-  git(['push', remote, 'HEAD:refs/heads/main']);
-  resume('merge', '--ff-only', published);
-  resume('commit', '--allow-empty', '-sm', 'new branch');
-  resume('push', remote, 'HEAD:refs/heads/from-topic');
-  resume('commit', '--allow-empty', '-m', 'unsigned fix');
-  expect(() => resume('push', remote, 'HEAD:refs/heads/topic')).toThrow(/missing 'Signed-off-by/);
-  expect(git(['--git-dir', remote, 'rev-parse', 'topic'])).toBe(before);
-  resume('commit', '--amend', '--allow-empty', '--signoff', '--no-edit');
-  resume('push', remote, 'HEAD:refs/heads/topic');
-  expect(git(['--git-dir', remote, 'rev-parse', 'topic'])).toBe(resume('rev-parse', 'HEAD'));
+  const bin = join(dir, 'bin');
+  const hooks = join(dir, 'share/loom/git-hooks');
+  mkdirSync(bin);
+  mkdirSync(hooks, { recursive: true });
+  copyFileSync(join(house, 'git'), join(bin, 'git'));
+  for (const file of ['pre-push', 'check-signoff.sh']) copyFileSync(join(house, file), join(hooks, file));
+  const result = spawnSync('bash', [join(house, 'test-fix-push')], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH }, encoding: 'utf8',
+  });
+  expect(result.status, result.stderr).toBe(0);
 });

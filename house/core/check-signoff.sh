@@ -2,6 +2,7 @@
 # DCO sign-off check (CONTRIBUTING.md, "Before you start").
 #
 #   scripts/check-signoff.sh --range BASE HEAD   every commit in BASE..HEAD (CI)
+#   scripts/check-signoff.sh --range --stdin HEAD  exclude ^COMMIT revisions, one per input line
 #   scripts/check-signoff.sh --message FILE      one commit message (.githooks/commit-msg)
 #
 # A message passes when it carries a trailer `Signed-off-by: Name <email>`.
@@ -43,7 +44,7 @@ case "${1:-}" in
     # Not inline in the for: a failing substitution there (a SHA the clone
     # lacks) would check zero commits and pass.
     if [[ "$2" == --stdin ]]; then
-      # The pre-push hook supplies published heads as negative revisions.
+      # The build push supplies published commits as negative revisions.
       shas=$(git rev-list "$3" --stdin)
     else
       shas=$(git rev-list "$2..$3")

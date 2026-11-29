@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Exercise Git as a build session uses it. The SSH transport serves only a
+# disposable bare repository and needs neither a network nor an account.
+set -euo pipefail
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cd "$scratch"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+export FIXTURE_REMOTE=$scratch/remote.git
+export GIT_SSH_COMMAND="bash $scratch/ssh" GIT_SSH_VARIANT=ssh
+cat > ssh <<'SH'
+case "${!#}" in
+  "git-upload-pack 'sleepunit-agents/loom.git'") exec git-upload-pack "$FIXTURE_REMOTE" ;;
+  "git-receive-pack 'sleepunit-agents/loom.git'") exec git-receive-pack "$FIXTURE_REMOTE" ;;
+  *) exit 2 ;;
+esac
+SH
+git init -q --bare "$FIXTURE_REMOTE"
+git init -q -b main upstream
+cd upstream
+git commit -q --allow-empty -m base
+git push -q "$FIXTURE_REMOTE" HEAD:refs/heads/topic
+git commit -q --allow-empty -m 'unsigned published parent'
+git push -q "$FIXTURE_REMOTE" HEAD:refs/heads/main
+git clone -q -b main "$FIXTURE_REMOTE" "$scratch/local"
+git -C "$scratch/local" worktree add -q -b fix "$scratch/resume"
+git commit -q --allow-empty -m 'advance remote beyond the local clone'
+git push -q "$FIXTURE_REMOTE" HEAD:refs/heads/main
+cd "$scratch/resume"
+git remote set-url origin git@github.com:sleepunit-agents/loom.git
+mkdir "$scratch/hooks"
+printf '#!/bin/sh\necho called >> "%s"\ncat >/dev/null\n' "$scratch/hook-log" > "$scratch/hooks/pre-push"
+chmod +x "$scratch/hooks/pre-push"
+git config core.hooksPath "$scratch/hooks"
+before=$(git --git-dir="$FIXTURE_REMOTE" rev-parse topic)
+git commit -q --allow-empty -m 'unsigned fix'
+if git push --no-verify origin HEAD:topic 2>"$scratch/error"; then exit 1; fi
+grep -q "missing 'Signed-off-by" "$scratch/error"
+test "$(git --git-dir="$FIXTURE_REMOTE" rev-parse topic)" = "$before"
+test ! -e "$scratch/hook-log"
+git commit -q --amend --allow-empty --signoff --no-edit
+git push -q origin HEAD:topic
+test "$(git --git-dir="$FIXTURE_REMOTE" rev-parse topic)" = "$(git rev-parse HEAD)"
+test "$(cat "$scratch/hook-log")" = called
+# An unsigned commit reachable solely by a published annotated tag is allowed.
+git -C "$scratch/upstream" checkout -q --detach "$before"
+git -C "$scratch/upstream" commit -q --allow-empty -m 'published tag only'
+git -C "$scratch/upstream" tag -a release -m release
+git -C "$scratch/upstream" push -q "$FIXTURE_REMOTE" refs/tags/release
+git fetch -q origin refs/tags/release
+git merge -q --signoff --no-edit FETCH_HEAD
+git push -q origin HEAD:topic
+# A different push destination in the same checkout retains its own policy.
+git commit -q --allow-empty -m 'other repository'
+git init -q --bare "$scratch/other.git"
+git push -q "$scratch/other.git" HEAD:refs/heads/topic
+test "$(git --git-dir="$scratch/other.git" rev-parse topic)" = "$(git rev-parse HEAD)"
