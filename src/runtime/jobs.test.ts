@@ -612,11 +612,11 @@ it.each(['context-too-large', 'max-turns', 'output-limit'] as const)('does not t
 });
 it('tries a limit again at the normal backoff and holds the attempt\'s account until its reset instead (limit-hold.ts)', () => {
   const start = Date.parse('2026-11-14T20:00:00.000Z'), iso = (ms: number) => new Date(start + ms).toISOString();
-  const onAccount = (failure: unknown, windows: { usage: number; resetsAt: string }[] = []) => {
+  const onAccount = (failure: unknown, windows: { usage: number; resetsAt: string; scope?: string }[] = []) => {
     const f = fixture();
     f.db.insert(modelAccounts).values({ id: 'acct', owner: 'owner', provider: 'anthropic', label: 'Claude', hasRoom: true }).run();
     windows.forEach((window, index) => f.db.insert(modelAccountWindows).values({ account: 'acct', window: `w${index}`, usage: window.usage,
-      usageReadAt: f.now(), resetsAt: window.resetsAt, durationMs: 7 * 24 * 3_600_000 }).run());
+      usageReadAt: f.now(), resetsAt: window.resetsAt, durationMs: 7 * 24 * 3_600_000, scope: window.scope ?? null }).run());
     f.send(); const job = f.runtime.admit(f.conversation.id)!;
     f.runtime.claim(job.id, 'worker'); f.db.update(jobs).set({ account: 'acct' }).where(eq(jobs.id, job.id)).run();
     f.runtime.started(job.id, 'worker', 'image'); f.comms.take(f.conversation.id, job.id);
@@ -630,6 +630,9 @@ it('tries a limit again at the normal backoff and holds the attempt\'s account u
   expect(onAccount({ reason: 'rate-limited', status: 429, resetsAt: iso(60_000) })).toMatchObject({ job: { limitedUntil: iso(60_000) }, retry: { retryAt: iso(5_000) } });
   // No reset time from the harness: a used-up limit holds until its fullest window resets, as the readings estimate it now.
   expect(onAccount({ reason: 'usage-limit' }, [{ usage: 0.4, resetsAt: iso(3_600_000) }, { usage: 0.9, resetsAt: iso(50 * 3_600_000) }]).job.limitedUntil).toBe(iso(50 * 3_600_000));
+  // Only the account's own windows and those of the model the attempt ran on: another model's full week is not it.
+  expect(onAccount({ reason: 'usage-limit' }, [{ usage: 0.4, resetsAt: iso(3_600_000) }, { usage: 0.99, resetsAt: iso(150 * 3_600_000), scope: 'other-model' }]).job.limitedUntil).toBe(iso(3_600_000));
+  expect(onAccount({ reason: 'usage-limit' }, [{ usage: 0.4, resetsAt: iso(3_600_000) }, { usage: 0.99, resetsAt: iso(150 * 3_600_000), scope: 'primary' }]).job.limitedUntil).toBe(iso(150 * 3_600_000));
   // With no reading either, a fixed hour; a bare 429 a quarter of an hour; a reset already past is no reset time; never past a week.
   expect(onAccount({ reason: 'usage-limit' }).job.limitedUntil).toBe(iso(USAGE_LIMIT_HOLD_MS));
   expect(onAccount({ reason: 'rate-limited', status: 429 }).job.limitedUntil).toBe(iso(RATE_LIMIT_HOLD_MS));

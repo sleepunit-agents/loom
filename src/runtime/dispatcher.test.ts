@@ -7,7 +7,8 @@ import { Conversations } from '../core/conversations/index.js';
 import { agents, members, triggers, programFirings, boxes, agentModels, agentBoxes, agentRunSettings, agentHousePorts, memberAgents, modelAccounts, modelAccountWindows, modelAccountBoxes, modelAccountLogins, jobs, jobNeeds, boxFacts, agentPeople, agentDeniedTools, secrets, bridgeConnections, bridgeChannels, bridgePeople, conversations, inbox, threads } from '../core/data/schema.js';
 import { BridgeIncoming } from '../pieces/bridges/incoming.js';
 import { Dispatcher, UNHELD_NOTE } from './dispatcher.js';
-import { LOOM_EXIT } from './job-exit.js';
+import { BODY_EXIT, LOOM_EXIT } from './job-exit.js';
+import { QUEUE_DEADLINE_MS } from './jobs.js';
 import { harnessCannotRun } from './body-harnesses.js';
 const opened: Database.Database[] = [];
 afterEach(() => { for (const db of opened.splice(0)) db.close(); });
@@ -176,6 +177,33 @@ it('keeps the trusted dispatch import graph free of process and credential I/O',
   expect(seen.size).toBeGreaterThan(1);
 });
 
+it('keeps a retry waiting on a hold of its only account past the queue deadline, and places it once the hold ends', () => {
+  const day = 86_400_000;
+  const held = () => {
+    const f = fixture(), start = Date.parse(f.now()), iso = (ms: number) => new Date(start + ms).toISOString();
+    const read = () => f.db.update(modelAccountWindows).set({ usageReadAt: f.now(), resetsAt: iso(5 * day) }).run();
+    read();
+    expect(f.runtime.next('first')?.id).toBe(f.job.id);
+    // A weekly limit that resets in three days: the one account is held that long.
+    const { job, retry } = f.runtime.finish('first', f.job.id, BODY_EXIT.harness, '', 'body', { reason: 'usage-limit', resetsAt: iso(3 * day) });
+    expect(job.limitedUntil).toBe(iso(3 * day));
+    expect(retry).toMatchObject({ state: 'queued', heldUntil: iso(3 * day) });
+    return { f, iso, read, retry: retry! };
+  };
+  const { f, iso, read, retry } = held();
+  // Two days on, more than the queue deadline after the retry could first be claimed: still queued.
+  f.tick(2 * day); read();
+  expect(f.runtime.next('first')).toBeUndefined();
+  expect(f.runtime.jobs.sweep()).toEqual([]);
+  expect(f.runtime.jobs.get(retry.id)).toMatchObject({ state: 'queued', heldUntil: iso(3 * day) });
+  // The hold ends: placed on the same account.
+  f.tick(day); read();
+  expect(f.runtime.next('first')).toMatchObject({ id: retry.id, account: 'account' });
+  // Unplaced for the whole deadline after the hold ended: failed, and the note says it waited on a usage limit.
+  const late = held();
+  late.f.tick(3 * day + QUEUE_DEADLINE_MS + 1);
+  expect(late.f.runtime.jobs.sweep()).toMatchObject([{ id: late.retry.id, state: 'failed', endedNote: expect.stringMatching(/waited on a usage limit/) }]);
+});
 it('persists the selected account and harness on each attempt and clears them for queued retry', () => {
   const f = fixture();
   expect(f.runtime.jobs.get(f.job.id)).toMatchObject({ account: null, harness: null });

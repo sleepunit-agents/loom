@@ -510,7 +510,11 @@ const upgrades: readonly (readonly string[])[] = [
   // reported; no attempt ended before holds its account.
   [`ALTER TABLE model_account_windows ADD COLUMN scope text CONSTRAINT "model_account_windows_scope" CHECK("model_account_windows"."scope" is null or length("model_account_windows"."scope") between 1 and 128)`,
    `ALTER TABLE jobs ADD COLUMN limited_until text CONSTRAINT "jobs_limited_until_utc" CHECK("jobs"."limited_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."limited_until") = "jobs"."limited_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."limited_until") = "jobs"."limited_until", 0))`,
-   'CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;'],
+   'CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;',
+   // Until when a queued job waits on held accounts, which the queue deadline counts from, and the starts on an
+   // account since its last reading, which placement counts. No job queued before waits on a hold.
+   `ALTER TABLE jobs ADD COLUMN held_until text CONSTRAINT "jobs_held_until_utc" CHECK("jobs"."held_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."held_until") = "jobs"."held_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."held_until") = "jobs"."held_until", 0))`,
+   'CREATE INDEX `jobs_account_claimed_idx` ON `jobs` (`account`,`claimed_at`) WHERE "jobs"."account" is not null;'],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

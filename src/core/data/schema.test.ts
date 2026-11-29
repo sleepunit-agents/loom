@@ -40,7 +40,8 @@ describe('the approved data model', () => {
     for (const table of described) actual[getTableName(table)] = columnsOf(table);
     // Why a failed job failed, as loom's programs say it (runtime/job-failure.ts): bookkeeping of a job's ending.
     // And until when such an ending holds its account to have no room (runtime/limit-hold.ts).
-    expect(actual.jobs.splice(-3)).toEqual(['failed_reason', 'failed_detail', 'limited_until']);
+    // And until when a queued job waits on such a hold (runtime/jobs.ts, sweep).
+    expect(actual.jobs.splice(-4)).toEqual(['failed_reason', 'failed_detail', 'limited_until', 'held_until']);
     // The dispatcher retains one anonymous diagnostic across polls and queue expiry.
     expect(actual.jobs.pop()).toBe('sign_in_blocked');
     // Delivery bookkeeping is recorded by the mail service.

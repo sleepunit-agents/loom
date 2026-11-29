@@ -156,7 +156,7 @@ export class Dispatcher {
         // Prefer an eligible runner that can publish native work events for this room.
         const pairing = cv?.venue==='loom' && PAIR_THREAD.test(cv.place||'') && this.pairingBoxes.size
           ? decidePlacement(this.db,{...candidates,eligibleBoxes:this.pairingBoxes}) : undefined;
-        const {placement,decision,signInBlocked}=pairing?.placement?pairing:decidePlacement(this.db,candidates);
+        const {placement,decision,signInBlocked,heldUntil}=pairing?.placement?pairing:decidePlacement(this.db,candidates);
         // A job on anybody else's word runs with loom's tools only, and a harness that always has a shell does
         // not run it. When every model the agent has is on such a harness, no machine will ever take the job:
         // it is ended now and says why. Any other job that cannot be placed waits, as before.
@@ -167,6 +167,9 @@ export class Dispatcher {
         // Idle polls only write on a transition, including when a different worker can take the job.
         if (job.signInBlocked !== signInBlocked)
           this.db.update(jobs).set({signInBlocked}).where(eq(jobs.id, job.id)).run();
+        // The queue deadline counts from the latest hold it waited on (Jobs.sweep): moved later, never earlier.
+        if (!placement && heldUntil && (!job.heldUntil || Date.parse(heldUntil) > Date.parse(job.heldUntil)))
+          this.db.update(jobs).set({heldUntil}).where(eq(jobs.id, job.id)).run();
         if (!placement || placement.box !== box) continue;
         const claimed = this.jobs.claim(job.id, box);
         if (!claimed) continue;
@@ -257,7 +260,7 @@ export class Dispatcher {
     this.machines.heartbeat(box);
     return this.db.transaction(() => {
       this.liveMachine(box);
-      return this.jobs.finish(job, box, exitCode, logTail, exitBy, failure);
+      return this.jobs.finish(job, box, exitCode, logTail, exitBy, failure, model => this.roles().find(role => role.model === model)?.series);
     }, { behavior: 'immediate' });
   }
 }

@@ -1137,6 +1137,9 @@ export const jobs = sqliteTable('jobs', {
   // Until when this attempt's account is held to have no room, because the attempt ended on a usage limit or was
   // rate-limited: placement passes the account over until then (runtime/placement.ts; schema 58).
   limitedUntil: text('limited_until'),
+  // Until when a queued job waits on accounts a limit holds (runtime/limit-hold.ts): the latest hold end placement
+  // found among its candidates, never moved earlier. The queue deadline counts from it (Jobs.sweep; schema 58).
+  heldUntil: text('held_until'),
 }, t => [
   check('jobs_retry_at_utc', utc(t.retryAt)),
   check('jobs_queued_at_utc', utc(t.queuedAt)),
@@ -1144,6 +1147,7 @@ export const jobs = sqliteTable('jobs', {
   check('jobs_heard_at_utc', utc(t.heardAt)),
   check('jobs_ended_at_utc', utc(t.endedAt)),
   check('jobs_limited_until_utc', utc(t.limitedUntil)),
+  check('jobs_held_until_utc', utc(t.heldUntil)),
   check('jobs_state_choice', sql`${t.state} in ('queued', 'starting', 'running', 'done', 'failed', 'stopped', 'lost')`),
   check('jobs_ended_reason_choice', sql`${t.endedReason} in ('reset', 'write-off', 'stop')`),
   check('jobs_exit_by_choice', sql`${t.exitBy} in ('body', 'worker', 'loom', 'runner')`),
@@ -1152,6 +1156,8 @@ export const jobs = sqliteTable('jobs', {
   index('jobs_box_state_idx').on(t.box, t.state),
   // Placement reads the accounts recent attempts found out of room (runtime/placement.ts, limitedAccounts; schema 58).
   index('jobs_limited_idx').on(t.limitedUntil).where(sql`${t.limitedUntil} is not null`),
+  // Placement counts the starts on each account since its last reading (runtime/placement.ts, recentStarts; schema 58).
+  index('jobs_account_claimed_idx').on(t.account, t.claimedAt).where(sql`${t.account} is not null`),
 ]);
 
 /** Counts for one attempt. An absent counter is unknown, including for jobs with no report. */

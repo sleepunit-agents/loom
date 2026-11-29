@@ -114,6 +114,13 @@ describe('upgrading a household database', () => {
     expect(old.prepare('SELECT count(*) AS n FROM jobs WHERE limited_until IS NOT NULL').get()).toEqual({ n: 0 });
     const plan = old.prepare(`EXPLAIN QUERY PLAN SELECT account FROM jobs WHERE limited_until IS NOT NULL AND limited_until > ?`).all('x') as { detail: string }[];
     expect(plan.map(row => row.detail).join(' ')).toMatch(/jobs_limited_idx/);
+    // No job queued before waits on a hold; the starts on an account are counted through their own index.
+    expect(old.prepare('SELECT count(*) AS n FROM jobs WHERE held_until IS NOT NULL').get()).toEqual({ n: 0 });
+    expect(() => old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO jobs(id,agent,state,title,brief,model,started_by_kind,started_by,house_repository,house_file,house_branch,queued_at,held_until)
+      VALUES ('j','art','queued','t','','m','agent','art','','','','${at}','soon')`)).toThrow(/CHECK/);
+    const starts = old.prepare(`EXPLAIN QUERY PLAN SELECT claimed_at FROM jobs WHERE account IN ('acct-1') AND claimed_at IS NOT NULL AND claimed_at >= ?`).all('x') as { detail: string }[];
+    expect(starts.map(row => row.detail).join(' ')).toMatch(/jobs_account_claimed_idx/);
     const pinned = open(); pinned.exec(shipped(58));
     expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
     expect(old.pragma('foreign_key_check')).toEqual([]);
