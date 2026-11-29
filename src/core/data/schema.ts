@@ -2162,6 +2162,9 @@ export const changeReviewRounds = sqliteTable('change_review_rounds', {
   minor: integer('minor'),
   nit: integer('nit'),
   ruling: text('ruling', { enum: ['SHIP', 'FIX'] }),
+  // A review's finding lines (core/conversations/review-loop.ts, findingLines), sealed with the household's words key in
+  // a handoff envelope that carries its keep time: what loom gives a referee, so the session never chooses them.
+  openFindings: text('open_findings'),
 }, t => [
   index('change_review_rounds_history').on(t.change, t.headCommit, t.requestedAt),
   check('change_review_rounds_commit', sql`length(cast(${t.headCommit} as blob)) = 40 and length(${t.headCommit}) = 40 and ${t.headCommit} not glob '*[^0-9a-f]*'`),

@@ -99,9 +99,9 @@ export function changeReviewStore(db: DataDatabase, now = () => new Date().toISO
   /** A frozen review's round, filed once its job has ended (core/conversations/review-result.ts, reportFrozenReviewEnd).
    * `findings` is loom's own words, never the reviewer's: those are kept only sealed, in the reply to the asking thread. */
   /** `loop`: what the review loop keeps of it (core/conversations/review-loop.ts): the family of the reviewer that ran,
-   * the findings loom counted in its answer, and a referee's ruling. */
+   * the findings loom counted in its answer, a referee's ruling, and the answer's finding lines, sealed, for a referee. */
   function fileFrozen(job: string, verdict: NonNullable<Review['verdict']>, findings: string,
-    loop: Partial<Pick<Review, 'family' | 'critical' | 'major' | 'minor' | 'nit' | 'ruling'>> = {}) {
+    loop: Partial<Pick<Review, 'family' | 'critical' | 'major' | 'minor' | 'nit' | 'ruling' | 'openFindings'>> = {}) {
     db.update(rounds).set({ verdict, findings, completedAt: now(), ...loop }).where(and(eq(rounds.job, job), isNull(rounds.completedAt))).run();
   }
   function history(change: string, visibility?: { change: SQL; job: SQL }) {

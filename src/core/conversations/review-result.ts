@@ -9,7 +9,7 @@ import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
-import { familyOf, loopMergeAllowance, loopSteps, nextStep, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { familyOf, findingLines, heldFindings, listedFindings, loopMergeAllowance, loopSteps, nextStep, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
@@ -66,17 +66,27 @@ export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>
 /** What loom files on the change when a round's end makes the loop an owner's question (review-loop.ts): a merge
  * approval for the head, asked from the conversation that asked for the round. */
 type LoopApproval = { change: string; head: string; why: string; details: string };
-/** What the asking session is told of the loop once this round is filed, in loom's words, and what loom files with it. */
-function loopTold(db: CommsMessages['db'], target: ReviewTarget, steps: Step[]): { next: string; approval?: Omit<LoopApproval, 'change' | 'head'> } {
-  const next = nextStep(steps);
+/** What the asking session is told of the loop once this round is filed, in loom's words, and what loom files with it.
+ * `filing`: this round's job and finding lines, which a referee's list must hold though they are not stored yet. */
+async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Step[], filing: { job: string; family: string | null; lines: readonly string[] }):
+  Promise<{ next: string; approval?: Omit<LoopApproval, 'change' | 'head'> }> {
+  const { db } = service, next = nextStep(steps);
+  const failed = `this round gave no verdict. Loom asks again only ${NONE_IN_A_ROW} times in a row and ${NONE_IN_ALL} times in all before the merge is an owner's approval.`;
   switch (next.kind) {
     case 'pending': return { next: 'the other seat of this round is still running; loom tells you when it has ended.' };
-    case 'review': return { next: next.mustFix
-      ? 'the referee ruled FIX: one more round, on its MUST-FIX list only. Fix those, reply on the pull request to each, push, and ask conversation.review again at the new head with the MUST-FIX list as the contract.'
-      : 'fix what is real, reply on the pull request to each finding, push, and ask conversation.review again at the new head.' };
-    case 'referee': return { next: `loom calls a referee next. ${next.why} Ask conversation.review again at the pull request's head, giving the findings still open as \`findings\`.` };
-    case 'approval': return { next: 'a second referee FIX. Loom filed the merge as an approval for an owner; there is no fifth round. Its answer comes back here.',
-      approval: { why: 'The review loop did not settle: a second referee ruled FIX.', details: 'Two referees ruled FIX on this pull request. Loom runs no further round: merge it as it is, or leave it open.' } };
+    case 'review': return { next: next.retry
+      ? `${failed} Ask conversation.review again at the pull request's head${next.mustFix ? ', with the referee\'s MUST-FIX list as the contract' : ''}.`
+      : next.mustFix
+        ? 'the referee ruled FIX: one more round, on its MUST-FIX list only. Fix those, reply on the pull request to each, push, and ask conversation.review again at the new head with the MUST-FIX list as the contract.'
+        : 'fix what is real, reply on the pull request to each finding, push, and ask conversation.review again at the new head.' };
+    case 'referee': {
+      const held = await heldFindings(db, service.key, target.change!, service.now(), steps, filing);
+      const listed = listedFindings(held);
+      return { next: `${next.retry ? failed + ' ' : ''}loom calls a referee next. ${next.why} Ask conversation.review again at the pull request's head. Loom gives the referee every finding of the rounds since the last CLEAR (${held.findings.length}), listed below; you may add a note to any of them as \`notes\` ({finding: n, note}), and leave none out.` +
+        (listed ? `\n\n${listed}` : '') };
+    }
+    case 'approval': return { next: `${next.why} Loom filed the merge as an approval for an owner and runs no further round: there is nothing more to ask. Its answer comes back here.`,
+      approval: { why: `The review loop did not settle: ${next.why.charAt(0).toLowerCase()}${next.why.slice(1)}`, details: `${next.why} Loom runs no further round: merge it as it is, or leave it open.` } };
     case 'done': {
       const allowed = loopMergeAllowance(db, target.change!, next.head, steps);
       if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. You may merge it at that commit: approvals.rule answers do while CI stays green there.` };
@@ -221,8 +231,11 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const verdict=storedVerdict(ending.verdict);
     // What the loop keeps of the round: who reviewed (the harness the job ran on), and the findings loom counted in a
     // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.
-    const counted=!referee&&ending.verdict!=='NONE'&&answer!==undefined?severityCounts(answer):undefined;
-    const kept={family:familyOf(job.harness),...(counted??{}),...(ending.verdict==='SHIP'||ending.verdict==='FIX'?{ruling:ending.verdict}:{})};
+    const lines=!referee&&ending.verdict!=='NONE'&&answer!==undefined?findingLines(answer):undefined;
+    const counted=lines&&answer!==undefined?severityCounts(answer):undefined;
+    // Its finding lines, sealed, so a referee is given them by loom and not by the session (review-loop.ts, heldFindings).
+    const openFindings=lines?.length?await sealHandoff(service.key,JSON.stringify(lines.map(one=>one.line)),service.now(),commsKeepDays(db)):undefined;
+    const kept={family:familyOf(job.harness),...(counted??{}),...(openFindings?{openFindings}:{}),...(ending.verdict==='SHIP'||ending.verdict==='FIX'?{ruling:ending.verdict}:{})};
     // Where the asker is told: its thread, or the build session that asked (review-place.ts, reviewSession), as mail that
     // starts that session's next job. That mail is the loop's wake-up on the review's end.
     const thread=reviewThread(db,cv),session=thread?undefined:reviewSession(db,cv);
@@ -230,8 +243,9 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const fresh=!!job.endedAt&&Date.parse(service.now())-Date.parse(job.endedAt)<commsKeepDays(db)*DAY_MS;
     const same=()=>thread?reviewThread(db,cv)?.id===thread.id:!!session&&reviewSession(db,cv)?.id===session.id;
     const tell=()=>(!!thread||!!session)&&!!cv.member&&fresh&&jobMatchesConversation(job,cv)&&allowed(cv.member,cv.agent,cv.project)&&same();
-    const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...kept}):undefined;
-    const told=steps&&loop?loopTold(db,target,steps):undefined;
+    const {openFindings:_sealed,...asFiled}=kept;
+    const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...asFiled}):undefined;
+    const told=steps&&loop?await loopTold(service,target,steps,{job:job.id,family:kept.family,lines:(lines??[]).map(one=>one.line)}):undefined;
     const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
     const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model):prepareSessionResult(service,cv,session!,words);

@@ -161,16 +161,19 @@ export class Dispatcher {
         const pairing = cv?.venue==='loom' && PAIR_THREAD.test(cv.place||'') && this.pairingBoxes.size
           ? decidePlacement(this.db,{...candidates,eligibleBoxes:this.pairingBoxes}) : undefined;
         // A review in the loop goes to the families its record names, in order (review-families.ts). A high tier's second
-        // seat waits until its first is placed, then avoids both the author's family and the first seat's.
+        // seat waits until its first seat's job is formed and placed, then avoids both the author's family and the first
+        // seat's, which it never takes, not even as the fallback.
         const loop=review?.loop;
-        let families=loop?.families;
+        let families=loop?.families,never:string[]=[];
         if(loop?.sibling){
           const first=this.db.select({state:jobs.state,harness:jobs.harness}).from(jobs).where(eq(jobs.conversation,loop.sibling)).orderBy(asc(jobs.queuedAt)).limit(1).get();
-          if(first?.state==='queued')continue;
-          families=secondSeatFamilies(loop.author.family,familyOf(first?.harness));
+          if(!first||first.state==='queued')continue;
+          const taken=familyOf(first.harness);
+          families=secondSeatFamilies(loop.author.family,taken);
+          never=taken?[taken]:[];
         }
         const decide=(input:typeof candidates)=>decidePlacement(this.db,input);
-        const {placement,decision,signInBlocked}=pairing?.placement?pairing:families?.length?placeByFamily(decide,candidates,families):decide(candidates);
+        const {placement,decision,signInBlocked}=pairing?.placement?pairing:families?.length?placeByFamily(decide,candidates,families,never):decide(candidates);
         // A job on anybody else's word runs with loom's tools only, and a harness that always has a shell does
         // not run it. When every model the agent has is on such a harness, no machine will ever take the job:
         // it is ended now and says why. Any other job that cannot be placed waits, as before.

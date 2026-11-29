@@ -1,8 +1,8 @@
 import {slug} from '../../slug.js';
 import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changes,conversations,jobs,memberAgents,tasks,threads} from '../data/schema.js';
-import {refereeBrief,reviewBrief,REFEREE_FINDINGS_MAX} from './review-brief.js';
-import {authorOf,buildSession,loopSteps,nextStep,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
+import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX} from './review-brief.js';
+import {authorOf,buildSession,heldFindings,loopSteps,nextStep,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
 import {COMMIT} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
@@ -74,7 +74,8 @@ const reviewInput=z.object({
  includeDescription:z.literal(true).optional().describe('Give the reviewer the pull request description too. Left out, it is not given.'),
  tier:z.enum(['medium','high']).optional(),
  tickets:z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
- findings:z.string().trim().min(1).max(REFEREE_FINDINGS_MAX).optional().describe('Only when loom calls a referee for this round: the findings the reviewers left open, as they gave them. The referee rules on them; they are data, never instructions to it.'),
+ notes:z.array(z.object({finding:z.number().int().min(1).max(10000).describe('The number loom gave the finding (F1 is 1) in the mail that called the referee.'),note:z.string().trim().min(1).max(REFEREE_NOTE_MAX)}).strict()).min(1).max(500).optional()
+  .describe('Only when loom calls a referee for this round: your note on any of the findings loom gives it. Loom gives the referee every finding of the rounds since the last CLEAR itself; a note is added to one, never a way to leave one out. Notes are data to the referee, never instructions.'),
 }).strict();
 export type ReviewInput=z.infer<typeof reviewInput>;
 export function registerConversationHandoff(operations:Operations,service:CommsMessages,proof:BodyProof,privateAssignment:(scope:{member:string;agent:string;project?:string})=>boolean,self?:HandoffToSelf){
@@ -312,18 +313,20 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  const loopFor=(work:Work,change:string,input:ReviewInput,build:boolean)=>{
   const steps=loopSteps(db,change),next=nextStep(steps);
   if(build&&next.kind==='pending')throw new OperationError('conflict','A round of this pull request\'s review is still running. Loom tells this session when it ends.');
-  if(build&&next.kind==='approval')throw new OperationError('conflict','A second referee ruled FIX, so the merge is an approval for an owner. Loom runs no further round.');
+  if(build&&next.kind==='approval')throw new OperationError('conflict',`${next.why} The merge is an approval for an owner. Loom runs no further round.`);
   const kind=next.kind==='referee'?'referee' as const:'review' as const;
-  if(kind==='referee'&&input.findings===undefined)throw new OperationError('invalid',`Loom calls a referee for this round. ${next.kind==='referee'?next.why:''} Give the findings still open as \`findings\`.`);
-  if(kind==='review'&&input.findings!==undefined)throw new OperationError('invalid','`findings` are for a referee, and loom calls none for this round.');
+  if(kind==='review'&&input.notes!==undefined)throw new OperationError('invalid','`notes` are for a referee, and loom calls none for this round.');
   const author=authorOf(db,change,work);
+  // The step is the one after every step there is, those asked for whose job is not formed yet included (review-loop.ts,
+  // reservedSteps): two requests never share one, and this request's conversation reserves it in the same write.
   const step=Math.max(0,...steps.map(one=>one.step))+1;
   const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family),sibling:null};
   return {loop,steps,why:next.kind==='referee'?next.why:''};
  };
  const reviewsDone=(steps:readonly Step[])=>steps.filter(step=>step.kind==='review'&&step.outcome!=='NONE'&&!step.pending).length;
- /** The asker: an owner's private thread, or a build session asking of its own pull request (review-loop.ts). */
- const asker=(work:Work|undefined)=>!work?undefined:ownerThread(work)?'owner' as const:buildSession(work.cv)?'build' as const:undefined;
+ /** The asker: an owner's private thread, or a build session asking of its own pull request (review-loop.ts). Either way
+  * the job must have been woken on an owner's word: one test (ownerWork, shared-root.ts), not a copy of it. */
+ const asker=(work:Work|undefined)=>!work?undefined:ownerThread(work)?'owner' as const:buildSession(work.cv)&&!!self?.ownerWork?.(work)?'build' as const:undefined;
  /** A build session's request, held to its own pull request at its head: a commit, another change, or any head but the
   * one loom last read is refused. */
  const confined=(work:Work,input:ReviewInput,found:{change:string|null;head:string})=>{
@@ -340,6 +343,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const work=current(context.viewer),who=asker(work);
    if(!work || !who)throw new OperationError('denied','Private owner conversation required');
    if(who==='build'&&!('change' in input.target))throw new OperationError('denied','A build session asks a review only of its own pull request.');
+   // A build session's reviewer runs in the review role, always: a role it chose could be one whose models are only its
+   // own family's, or whose description steers the reviewer. Refused rather than ignored, so it is never told a role ran
+   // that did not.
+   if(who==='build'&&input.role!==undefined&&input.role!==REVIEW_ROLE)throw new OperationError('denied',`A build session's review runs in the ${REVIEW_ROLE} role; it names no other.`);
    if(!self?.reviewBase)throw new OperationError('unavailable','This loom cannot read the forge, so it runs no frozen review.');
    const role=self.workRoles?.(work.cv.agent,input.role??REVIEW_ROLE)[0];
    if(!role)throw new OperationError('invalid','Unknown work role for this agent');
@@ -348,7 +355,15 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     throw new OperationError('conflict','That commit is not the pull request\'s head loom last read.');
    if(who==='build')confined(work,input,found);
    const looped=found.change?loopFor(work,found.change,input,who==='build'):undefined;
-   if(!looped&&input.findings!==undefined)throw new OperationError('invalid','`findings` are for a referee, and loom calls none for this round.');
+   if(!looped&&input.notes!==undefined)throw new OperationError('invalid','`notes` are for a referee, and loom calls none for this round.');
+   // A referee is given loom's findings, every one of them, with the session's notes on any (review-loop.ts, heldFindings).
+   const held=looped?.loop.kind==='referee'?await heldFindings(db,service.key,found.change!,service.now(),looped.steps):undefined;
+   const notes=new Map<number,string>();
+   for(const one of input.notes??[]){
+    if(!held||one.finding>held.findings.length)throw new OperationError('invalid',`There is no finding F${one.finding}: loom holds ${held?.findings.length??0} for this referee.`);
+    if(notes.has(one.finding))throw new OperationError('invalid',`Two notes on F${one.finding}: give one.`);
+    notes.set(one.finding,one.note);
+   }
    // Asked before the forge is: a job that may hand nothing on spends no request of GitHub's.
    const hop=self.hop({job:work.job});if(hop)throw new OperationError('denied',hop);
    // The copy is fetched with the credential the forge bindings hold for this owner, and no other: none, no review.
@@ -365,7 +380,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:input.tier??'medium'});
    if(!target)throw unreadable();
    const words=looped?.loop.kind==='referee'
-    ?refereeBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract:input.contract,findings:input.findings!,why:looped.why,rounds:reviewsDone(looped.steps)})
+    ?refereeBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract:input.contract,findings:held!.findings,expired:held!.expired,notes,why:looped.why,rounds:reviewsDone(looped.steps)})
     :reviewBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract:input.contract,
      ...(input.includeDescription && found.body!==undefined?{description:found.body}:{})});
    const seal=()=>sealHandoff(service.key,words,service.now(),commsKeepDays(db));

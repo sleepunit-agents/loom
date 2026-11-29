@@ -1,18 +1,28 @@
 /** Placement of a frozen review by model family (core/conversations/review-loop.ts): the loop's record names the families
- * to try in order, and the review goes to the first family loom can place now, else wherever placement puts it. This
- * wraps placement (placement.ts) without changing it: each try is the same decision with only that family's models. */
+ * to try in order. A review goes to the first family that is workable, and waits for it when it is only busy:
+ * - workable: the family has a machine and an account that could run the review at all. Tried as placement would place
+ *   it with only that family's models, and again without counting full worker slots (placement.ts, `anySlot`).
+ * - busy: workable, but not now (every slot in use, or a quota window or limit hold keeps its accounts out). The review
+ *   waits for it, as any job waits for placement: it does not fall to the next family, which ends with the author's.
+ * - not workable: no live machine hosts it with a signed-in account for it. The next family is tried.
+ * When no family in the order is workable, the review is placed as any review is, but never in a family of `never`
+ * (a high tier's second seat never takes the first seat's family). This wraps placement without changing its rules. */
 import { familyOf } from '../core/conversations/review-loop.js';
 import type { decidePlacement } from './placement.js';
 
 type Decide = typeof decidePlacement;
 type Input = Parameters<Decide>[1];
-export function placeByFamily(decide: (input: Input) => ReturnType<Decide>, input: Input, order: readonly string[]): ReturnType<Decide> {
+type Decision = ReturnType<Decide>;
+/** Busy, by placement's own state, never its words: a quota or hold wait, or a placement once full slots are not counted. */
+const busy = (now: Decision, anySlot: () => Decision) => !!now.quotaWaitReason || (() => { const any = anySlot(); return !!any.placement || !!any.quotaWaitReason; })();
+export function placeByFamily(decide: (input: Input) => Decision, input: Input, order: readonly string[], never: readonly string[] = []): Decision {
   for (const family of order) {
+    if (never.includes(family)) continue;
     const roles = input.roles.filter(role => familyOf(role.harness) === family);
     if (!roles.length) continue;
     const found = decide({ ...input, roles });
-    if (found.placement) return found;
+    if (found.placement || busy(found, () => decide({ ...input, roles, anySlot: true }))) return found;
   }
-  // No family in the order is workable now: placed as any review is, so a loop never waits on a family it cannot have.
-  return decide(input);
+  // No family in the order is workable: placed as any review is, so a loop never waits on a family it cannot have.
+  return decide({ ...input, roles: input.roles.filter(role => { const family = familyOf(role.harness); return !family || !never.includes(family); }) });
 }

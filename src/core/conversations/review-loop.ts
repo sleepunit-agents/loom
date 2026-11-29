@@ -6,10 +6,12 @@
  *
  * Everything here reads loom's own records (the rounds, the change, its files and jobs) and decides nothing from the
  * reviewer's words but the counts loom took from them when the round was filed and the verdict line. */
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, jobs } from '../data/schema.js';
+import { changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, inbox, jobs } from '../data/schema.js';
 import { BUILD_ROLE, reviewRequest } from './review-place.js';
+import { handoffEnvelope } from './handoff-words.js';
+import type { WordsKey } from './words.js';
 
 export { BUILD_ROLE };
 
@@ -25,22 +27,34 @@ export function familyOf(harness: string | null | undefined): string | null {
 
 /** The findings of one answer, counted by severity. */
 export interface Severity { critical: number; major: number; minor: number; nit: number }
-const SEVERITY = /^(CRITICAL|MAJOR|MINOR|NIT)(?![A-Za-z])/;
-/** Count an answer's findings by severity: a finding is a line whose first word, past a list mark, a heading mark or
- * emphasis, is CRITICAL, MAJOR, MINOR or NIT in capitals (the brief asks for exactly that). Lines inside a fenced
- * block, quoted lines (`>`, `|`) and the verdict line are not findings. It is loom's measure of the answer, not the
- * reviewer's word: a reviewer that lists its findings in another shape is counted as having none of that shape. */
-export function severityCounts(answer: string): Severity {
-  const counts: Severity = { critical: 0, major: 0, minor: 0, nit: 0 };
+/** A severity word: exactly one of the four, in any case, and a whole word. A letter, a digit, `_` or `-` after it makes
+ * it another word (`MAJOR-ish`, `NIT-picky`, `Nitpick`), which is not a finding. */
+const SEVERITY = /^(critical|major|minor|nit)(?![\p{L}\p{N}_-])/iu;
+/** The longest finding line loom keeps for a referee; a longer one is cut, saying so, and never dropped. */
+export const FINDING_LINE_MAX = 400;
+export interface Finding { severity: keyof Severity; line: string }
+/** An answer's findings: a finding is a line whose first word, past a list mark, a heading mark or emphasis, is a
+ * severity word (SEVERITY: `**Major**` and `major:` are, `MAJOR-ish` is not). Lines inside a fenced block, quoted lines
+ * (`>`, `|`) and the verdict line are not findings. It is loom's measure of the answer, not the reviewer's word: a
+ * reviewer that lists its findings in another shape is counted as having none of that shape. */
+export function findingLines(answer: string): Finding[] {
+  const found: Finding[] = [];
   let fenced = false;
   for (const raw of answer.split(/\r\n|\n|\r/)) {
     const line = raw.trim();
     if (/^(```|~~~)/.test(line)) { fenced = !fenced; continue; }
     if (fenced || line.startsWith('>') || line.startsWith('|')) continue;
     const word = line.replace(/^(?:[-*+]\s+|\d{1,3}[.)]\s+|#{1,6}\s+)?/, '').replace(/^[*_`[(]+/, '');
-    const found = SEVERITY.exec(word)?.[1];
-    if (found) counts[found.toLowerCase() as keyof Severity]++;
+    const severity = SEVERITY.exec(word)?.[1];
+    if (severity) found.push({ severity: severity.toLowerCase() as keyof Severity,
+      line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
   }
+  return found;
+}
+/** Count an answer's findings by severity (findingLines). */
+export function severityCounts(answer: string): Severity {
+  const counts: Severity = { critical: 0, major: 0, minor: 0, nit: 0 };
+  for (const finding of findingLines(answer)) counts[finding.severity]++;
   return counts;
 }
 
@@ -66,7 +80,23 @@ export interface Step {
   outcome: 'CLEAR' | 'BLOCKING' | 'SHIP' | 'FIX' | 'NONE' | null;
   /** The larger count of its seats for each severity: two reviewers mostly find the same things. */
   severity: Severity;
+  /** The families of the seats that gave a verdict (a referee: a ruling). A seat that gave none did not review it. */
   families: string[];
+}
+/** The steps asked for whose job loom has not formed yet: a request is a step from the write that accepts it, so two
+ * requests can never share one. Read from the request's own conversation (its place names the step: review-place.ts,
+ * reviewLoop), while its brief still waits to become a job; once the job is formed, its round row is the step. A
+ * request whose brief no longer waits and that has no job will never run, and holds no step. */
+function reservedSteps(db: DataDatabase, change: string): { step: number; kind: 'review' | 'referee'; head: string; requestedAt: string }[] {
+  const asked = db.select({ id: conversations.id, venue: conversations.venue, place: conversations.place, startedAt: conversations.startedAt }).from(conversations)
+    .leftJoin(jobs, eq(jobs.conversation, conversations.id))
+    .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), sql`instr(${conversations.place}, ${change}) > 0`, isNull(jobs.id))).all();
+  return asked.flatMap(cv => {
+    const request = reviewRequest(cv);
+    if (!request?.loop || request.target?.change !== change) return [];
+    const waiting = db.select({ id: inbox.id }).from(inbox).where(and(eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), eq(inbox.state, 'waiting'), isNull(inbox.job))).limit(1).get();
+    return waiting ? [{ step: request.loop.step, kind: request.loop.kind, head: request.target.head, requestedAt: cv.startedAt }] : [];
+  });
 }
 /** `filing`: a round being filed now, read as it will be once filed (review-result.ts tells the asker of the loop in the
  * words it seals before the write that files the round). */
@@ -79,17 +109,25 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   const rows = filing ? read.map(row => row.job === filing.job && row.completedAt === null ? { ...row, ...filing, completedAt: row.requestedAt } : row) : read;
   const steps = new Map<number, Round[]>();
   for (const row of rows) if (row.step !== null) steps.set(row.step, [...steps.get(row.step) ?? [], row]);
-  return [...steps.entries()].sort(([a], [b]) => a - b).map(([step, seats]) => {
+  const made = [...steps.entries()].map(([step, seats]): Step => {
     const pending = seats.some(seat => seat.completedAt === null);
     const kind = seats[0].kind;
+    const gave = (seat: Round) => seat.completedAt !== null && seat.verdict !== 'NONE' && (kind !== 'referee' || !!seat.ruling);
     const outcome: Step['outcome'] = pending ? null : kind === 'referee'
-      ? (seats[0].verdict === 'NONE' || !seats[0].ruling ? 'NONE' : seats[0].ruling)
+      ? (gave(seats[0]) ? seats[0].ruling : 'NONE')
       : seats.some(seat => seat.verdict === 'NONE') ? 'NONE' : seats.every(seat => seat.verdict === 'CLEAR') ? 'CLEAR' : 'BLOCKING';
     const most = (key: keyof Severity) => Math.max(0, ...seats.map(seat => seat[key] ?? 0));
     return { step, kind, head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
       severity: { critical: most('critical'), major: most('major'), minor: most('minor'), nit: most('nit') },
-      families: seats.flatMap(seat => seat.family ? [seat.family] : []) };
+      families: seats.flatMap(seat => seat.family && gave(seat) ? [seat.family] : []) };
   });
+  const byStep = new Map(made.map(step => [step.step, step]));
+  for (const reserved of reservedSteps(db, change)) {
+    const known = byStep.get(reserved.step);
+    if (known) { known.pending = true; known.outcome = null; continue; }
+    byStep.set(reserved.step, { ...reserved, pending: true, outcome: null, severity: { critical: 0, major: 0, minor: 0, nit: 0 }, families: [] });
+  }
+  return [...byStep.values()].sort((a, b) => a.step - b.step);
 }
 
 /** What the loop asks for next, decided from its steps alone:
@@ -97,35 +135,52 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
  * - `review`: an ordinary round. After a referee's FIX, it is the one round on the MUST-FIX list.
  * - `referee`: after the third review round without CLEAR, or from round 2 at the first round that does not converge,
  *   and at once when the round after a referee's FIX is not CLEAR.
- * - `done`: the last step was CLEAR or a referee's SHIP.
- * - `approval`: a second referee FIX. Never a fifth round: an owner decides.
- * A step that gave no verdict (a failed job, an answer with no verdict line) is not a round: it is asked again. */
-export type Next = { kind: 'pending' } | { kind: 'review'; mustFix: boolean } | { kind: 'referee'; why: string } | { kind: 'done'; outcome: 'CLEAR' | 'SHIP'; head: string } | { kind: 'approval' };
+ * - `done`: the latest step was CLEAR or a referee's SHIP, at `head`. This alone lets a merge go ahead (loopMergeAllowance).
+ * - `approval`: a second referee FIX, or rounds that gave no verdict NONE_IN_A_ROW times in a row or NONE_IN_ALL times
+ *   in all. Never another round: an owner decides.
+ * A step that gave no verdict (a failed job, an answer with no verdict line) is no round for convergence and no review
+ * by its family; it is asked again (`retry`), but it counts toward the bound, so a reviewer that always fails cannot
+ * start jobs without end. */
+export type Next = { kind: 'pending' } | { kind: 'review'; mustFix: boolean; retry: boolean } | { kind: 'referee'; why: string; retry: boolean }
+  | { kind: 'done'; outcome: 'CLEAR' | 'SHIP'; head: string } | { kind: 'approval'; why: string };
 export const REFEREE_AFTER_ROUND = 3;
+export const NONE_IN_A_ROW = 2;
+export const NONE_IN_ALL = 3;
 export function nextStep(steps: readonly Step[]): Next {
   if (steps.some(step => step.pending)) return { kind: 'pending' };
-  const counted = steps.filter(step => step.outcome !== 'NONE');
-  const last = counted.at(-1);
-  if (!last) return { kind: 'review', mustFix: false };
-  const referees = counted.filter(step => step.kind === 'referee');
+  const none = steps.filter(step => step.outcome === 'NONE').length;
+  let row = 0;
+  for (let i = steps.length - 1; i >= 0 && steps[i].outcome === 'NONE'; i--) row++;
+  if (row >= NONE_IN_A_ROW) return { kind: 'approval', why: `${row} rounds in a row gave no verdict.` };
+  if (none >= NONE_IN_ALL) return { kind: 'approval', why: `${none} rounds of this change gave no verdict.` };
+  const base = counted(steps.filter(step => step.outcome !== 'NONE'));
+  if (!row) return base;
+  // The latest step gave no verdict: it is asked again, whatever the step before it ended as.
+  return base.kind === 'referee' ? { ...base, retry: true } : base.kind === 'approval' ? base : { kind: 'review', mustFix: base.kind === 'review' && base.mustFix, retry: true };
+}
+function counted(steps: readonly Step[]): Next {
+  const last = steps.at(-1);
+  if (!last) return { kind: 'review', mustFix: false, retry: false };
+  const referees = steps.filter(step => step.kind === 'referee');
   if (last.kind === 'referee') {
     if (last.outcome === 'SHIP') return { kind: 'done', outcome: 'SHIP', head: last.head };
-    return referees.length >= 2 ? { kind: 'approval' } : { kind: 'review', mustFix: true };
+    return referees.length >= 2 ? { kind: 'approval', why: 'A second referee ruled FIX.' } : { kind: 'review', mustFix: true, retry: false };
   }
   if (last.outcome === 'CLEAR') return { kind: 'done', outcome: 'CLEAR', head: last.head };
-  if (referees.length) return { kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.' };
-  const reviews = counted.filter(step => step.kind === 'review');
-  if (reviews.length >= REFEREE_AFTER_ROUND) return { kind: 'referee', why: `Round ${reviews.length} ended without CLEAR.` };
+  if (referees.length) return { kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.', retry: false };
+  const reviews = steps.filter(step => step.kind === 'review');
+  if (reviews.length >= REFEREE_AFTER_ROUND) return { kind: 'referee', why: `Round ${reviews.length} ended without CLEAR.`, retry: false };
   const previous = reviews.at(-2);
   if (previous && !converging(previous.severity, last.severity))
-    return { kind: 'referee', why: `Round ${reviews.length} did not converge: CRITICAL+MAJOR went from ${previous.severity.critical + previous.severity.major} to ${last.severity.critical + last.severity.major}` +
+    return { kind: 'referee', retry: false, why: `Round ${reviews.length} did not converge: CRITICAL+MAJOR went from ${previous.severity.critical + previous.severity.major} to ${last.severity.critical + last.severity.major}` +
       (last.severity.critical > previous.severity.critical ? ', with a new CRITICAL.' : '.') };
-  return { kind: 'review', mustFix: false };
+  return { kind: 'review', mustFix: false, retry: false };
 }
 
 /** The family order a referee is placed by: families that have not reviewed this change yet, then those that have,
  * the least recent first, and the author's own family last (a referee of the author's family is the last resort).
- * Placement takes the first family it can run now (runtime/review-families.ts). */
+ * A family whose round gave no verdict has not reviewed it (Step.families). Placement takes the first family that could
+ * run it at all, and waits for one that is only busy (runtime/review-families.ts). */
 export function refereeFamilies(author: string | null, steps: readonly Step[]): string[] {
   const last = new Map<string, string>();
   for (const step of steps) for (const family of step.families) if ((last.get(family) ?? '') < step.requestedAt) last.set(family, step.requestedAt);
@@ -137,11 +192,11 @@ export function refereeFamilies(author: string | null, steps: readonly Step[]): 
 export function reviewFamilies(author: string | null): string[] {
   return [...FAMILIES.filter(family => family !== author), ...(author ? [author] : [])];
 }
-/** The order for a high tier's second seat, once its first seat is placed: a family that is neither the author's nor
- * the first seat's; else a fresh body of the author's family (when only two families are signed in); else the first
- * seat's family again. */
+/** The order for a high tier's second seat, once its first seat's job is formed and placed: a family that is neither the
+ * author's nor the first seat's, else a fresh body of the author's family (when only two families are signed in). Never
+ * the first seat's family: the dispatcher also keeps it out of the fallback (runtime/review-families.ts, `never`). */
 export function secondSeatFamilies(author: string | null, first: string | null): string[] {
-  return [...new Set([...FAMILIES.filter(family => family !== author && family !== first), ...(author ? [author] : []), ...(first ? [first] : [])])];
+  return [...new Set([...FAMILIES.filter(family => family !== author && family !== first), ...(author && author !== first ? [author] : [])])];
 }
 
 /** A file of a change that is (or may be) a schema migration: a migrations directory, a pinned shape, SQL, or loom's
@@ -159,8 +214,16 @@ export function carriesMigration(db: DataDatabase, change: string): boolean {
   return !files.length || files.length >= FILES_LISTED || files.some(file => migrationPath(file.path));
 }
 
-/** What the loop allows for merging `change` at `head`: CI green on that head, and the latest step at that head a CLEAR or
- * a referee SHIP. A change with a schema migration is an approval for an owner, never merged with nobody looking. */
+/** What the loop allows for merging `change` at `head`, in this order, the first that holds deciding:
+ * 1. The change is not open, or `head` is not its head: no.
+ * 2. The loop is an owner's approval (nextStep, `approval`): no, at every head, an older CLEAR head included. Only the
+ *    owner's answer to the approval decides.
+ * 3. The loop's latest step is not a CLEAR or a referee SHIP at `head` (nextStep, `done`): no. A newer round still
+ *    running, one that gave no verdict, or a BLOCKING after the CLEAR all leave it undecided; an earlier CLEAR is never
+ *    enough.
+ * 4. The change carries a schema migration (or loom cannot tell that it does not): no, it is an approval for an owner.
+ * 5. CI is not green on `head`: not yet.
+ * 6. Otherwise: yes. */
 export type MergeAllowance = { may: true; outcome: 'CLEAR' | 'SHIP' } | { may: false; reason: string; approval?: true };
 export const MIGRATION_ASKS = 'The change carries a schema migration, so it is an approval for an owner, not a merge with nobody looking.';
 /** The migration is asked of an owner whatever CI says: the owner's card says CI's state, and the merge itself still
@@ -169,11 +232,27 @@ export function loopMergeAllowance(db: DataDatabase, change: string, head: strin
   const row = db.select().from(changes).where(eq(changes.id, change)).get();
   if (!row || row.state !== 'open') return { may: false, reason: 'The pull request is not open.' };
   if (row.headCommit !== head) return { may: false, reason: 'That commit is not the pull request\'s head.' };
-  const at = steps.filter(step => step.head === head && !step.pending && step.outcome !== 'NONE').at(-1);
-  if (at?.outcome !== 'CLEAR' && at?.outcome !== 'SHIP') return { may: false, reason: 'No CLEAR or referee SHIP is filed on this commit.' };
+  const next = nextStep(steps);
+  if (next.kind === 'approval') return { may: false, approval: true, reason: `The review loop is an approval for an owner: ${next.why}` };
+  if (next.kind === 'pending') return { may: false, reason: 'A round of this pull request\'s review is still running: the latest round decides.' };
+  if (next.kind !== 'done' || next.head !== head) return { may: false, reason: 'The latest round of this pull request is not a CLEAR or a referee SHIP on this commit.' };
   if (carriesMigration(db, change)) return { may: false, approval: true, reason: MIGRATION_ASKS };
   if (row.checks !== 'passing') return { may: false, reason: 'CI is not green on this commit yet: merge once it is.' };
-  return { may: true, outcome: at.outcome };
+  return { may: true, outcome: next.outcome };
+}
+/** What approvals.rule answers a build session for merging its own pull request (shared-work-body.ts). The loop has no
+ * say on a change with no step: the household's standing rules answer as before. Once it has one, the loop's answer is
+ * final for the change's build sessions: `do` only when loopMergeAllowance allows it and the session's job was woken on
+ * an owner's word (`ownerWoken`, the same test an owner's thread is held to); otherwise `ask`, and no standing rule is
+ * read after it, so a standing `do` never overrides an approval the loop requires, a newer round, or a FIX. */
+export function loopMergeRule(db: DataDatabase, cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'>, change: string, head: string, ownerWoken: boolean):
+  { tier: 'do' | 'ask'; reason?: string } | undefined {
+  if (!buildSession(cv) || !ownChange(db, cv, change)) return;
+  const steps = loopSteps(db, change);
+  if (!steps.length) return;
+  const allowed = loopMergeAllowance(db, change, head, steps);
+  if (!allowed.may) return { tier: 'ask', reason: allowed.reason };
+  return ownerWoken ? { tier: 'do' } : { tier: 'ask', reason: 'This job was not woken on an owner\'s word.' };
 }
 
 /** A build session: a private handed-off conversation in the build work role (not itself a review). */
@@ -216,4 +295,50 @@ export function authorOf(db: DataDatabase, change: string, asker: { job: Pick<ty
     if (job) return of(job);
   }
   return of(asker.job);
+}
+
+/** One finding loom holds for a referee: its number in the list loom gives (F1, F2, …), the step and family whose answer
+ * it came from, and the line as the reviewer wrote it. */
+export interface HeldFinding { n: number; step: number; family: string | null; line: string }
+/** Why a round's findings are not in the list: they outlived the household's keep time for words. */
+export const FINDINGS_EXPIRED = (step: number) => `Loom no longer holds the findings of step ${step}: they outlived the household's keep time for words.`;
+/** The findings loom gives a referee (docs/runtime/worker.md, "The review loop"): every finding line (findingLines) of the
+ * answers of this change's review rounds since its last CLEAR, in step and seat order, kept sealed on each round when it
+ * was filed (`openFindings`). Loom holds them, not the session: a session that asks a referee may add a note to any of
+ * them, never leave one out. `filing`: the round being filed now, whose lines are not stored yet. */
+export async function heldFindings(db: DataDatabase, key: WordsKey, change: string, now: string, steps: readonly Step[] = loopSteps(db, change),
+  filing?: { job: string; family: string | null; lines: readonly string[] }): Promise<{ findings: HeldFinding[]; expired: string[] }> {
+  const clear = Math.max(0, ...steps.filter(step => step.outcome === 'CLEAR').map(step => step.step));
+  const rows = db.select({ job: rounds.job, step: rounds.step, family: rounds.family, verdict: rounds.verdict, completedAt: rounds.completedAt, openFindings: rounds.openFindings })
+    .from(rounds).where(and(eq(rounds.change, change), eq(rounds.kind, 'review'))).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
+  const findings: HeldFinding[] = [], expired: string[] = [];
+  for (const row of rows) {
+    if (row.step === null || row.step <= clear) continue;
+    let lines: readonly string[] = [];
+    let family = row.family;
+    if (filing && row.job === filing.job) { lines = filing.lines; family = filing.family; }
+    else if (row.completedAt === null || row.verdict === 'NONE' || !row.openFindings) continue;
+    else {
+      const sealed = handoffEnvelope(row.openFindings);
+      if (!sealed || Date.parse(sealed.keepUntil) <= Date.parse(now)) { if (!expired.includes(FINDINGS_EXPIRED(row.step))) expired.push(FINDINGS_EXPIRED(row.step)); continue; }
+      const parsed: unknown = JSON.parse(await key.open(Buffer.from(sealed.cipher, 'base64')));
+      lines = Array.isArray(parsed) ? parsed.filter((line): line is string => typeof line === 'string') : [];
+    }
+    for (const line of lines) findings.push({ n: findings.length + 1, step: row.step, family, line });
+  }
+  return { findings, expired };
+}
+/** The most of the held findings a session's mail lists; the referee is given every one of them all the same. */
+export const FINDINGS_LISTED_MAX = 6000;
+/** How a session is shown the findings loom will give the referee, numbered, so a note can name the one it is about. */
+export function listedFindings(held: { findings: readonly HeldFinding[]; expired: readonly string[] }): string {
+  const lines: string[] = [];
+  let size = 0, shown = 0;
+  for (const finding of held.findings) {
+    const line = `F${finding.n} (step ${finding.step}${finding.family ? ', ' + finding.family : ''}): ${finding.line}`;
+    if (size + line.length > FINDINGS_LISTED_MAX) break;
+    lines.push(line); size += line.length + 1; shown++;
+  }
+  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}: the referee is given every one.`);
+  return [...lines, ...held.expired].join('\n');
 }

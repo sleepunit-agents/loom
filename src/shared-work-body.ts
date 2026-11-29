@@ -16,7 +16,8 @@ import {holds,rules as policyRules,workPrincipal,type Viewer} from './policy.js'
 import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
 import {MESSAGE_WORDS_MAX} from './core/conversations/words.js';
-import {buildSession,loopMergeAllowance,ownChange} from './core/conversations/review-loop.js';
+import {loopMergeRule} from './core/conversations/review-loop.js';
+import {ownerWoken} from './shared-place-mail.js';
 /** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
 export const LOOP_SCOPE='review-loop';
 
@@ -95,13 +96,14 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // change or a closed one is refused here as it is at filing, never answered on its words.
    const project=merge(context,input.kind,input.target,true).project;
    const denied=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny';
-   // The review loop's allowance (core/conversations/review-loop.ts): a build session's own pull request, CI green on the
-   // head, and a CLEAR or a referee SHIP filed on that head is a merge with nobody looking. Never one an owner denied,
-   // and never a change with a schema migration (that is an owner's approval, which the loop files itself).
-   if(input.kind==='merge'&&!denied){
+   // The review loop (core/conversations/review-loop.ts, loopMergeRule): for a build session's own pull request with a
+   // step in the loop, the loop's answer is final. `do` only on a CLEAR or a referee SHIP that is the latest step, on
+   // this head, CI green, no schema migration and no approval, for a job woken on an owner's word; `ask` otherwise, and
+   // no standing rule is read after it. An owner's deny still answers ask.
+   if(input.kind==='merge'){
     const bound=current(ctx.viewer),target=parseMergeTarget(input.target);
-    if(bound&&target&&buildSession(bound.cv)&&ownChange(db,bound.cv,target.change)&&loopMergeAllowance(db,target.change,target.head).may)
-     return {tier:'do' as const,scope:LOOP_SCOPE,person:null};
+    const loop=bound&&target?loopMergeRule(db,bound.cv,target.change,target.head,ownerWoken(db,bound.job)):undefined;
+    if(loop)return {tier:denied?'ask' as const:loop.tier,scope:LOOP_SCOPE,person:null};
    }
    const rule=denied?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
    return {tier:rule?.tier??'ask',scope:rule?.scope??null,person:rule?.person??null};

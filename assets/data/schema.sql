@@ -1743,6 +1743,7 @@ CREATE TABLE `change_review_rounds` (
 	`minor` integer,
 	`nit` integer,
 	`ruling` text,
+	`open_findings` text,
 	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`change`) REFERENCES `changes`(`id`) ON UPDATE no action ON DELETE no action,
 	CONSTRAINT "change_review_rounds_commit" CHECK(length(cast("change_review_rounds"."head_commit" as blob)) = 40 and length("change_review_rounds"."head_commit") = 40 and "change_review_rounds"."head_commit" not glob '*[^0-9a-f]*'),
