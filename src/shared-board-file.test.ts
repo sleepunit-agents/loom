@@ -423,12 +423,17 @@ it('saves a download under its name with every hidden character marked, as the p
   expect(dispositionName('invoice‮fdp.exe')).toBe(`attachment; filename="invoice_U_202E_fdp.exe"; filename*=UTF-8''invoice%5BU%2B202E%5Dfdp.exe`);
   expect(dispositionName('a​b­c\u{E0041}d.txt')).toBe(`attachment; filename="a_U_200B_b_U_00AD_c_U_E0041_d.txt"; filename*=UTF-8''a%5BU%2B200B%5Db%5BU%2B00AD%5Dc%5BU%2BE0041%5Dd.txt`);
   expect(dispositionName('plain.md')).toBe(`attachment; filename="plain.md"; filename*=UTF-8''plain.md`);
+  // Default_Ignorable_Code_Point and the braille blank (round 3): neither the plain nor the encoded name keeps them.
+  expect(dispositionName('a\u3164b')).toBe(`attachment; filename="a_U_3164_b"; filename*=UTF-8''a%5BU%2B3164%5Db`);
+  expect(dispositionName('evil\uFE0F.exe')).toBe(`attachment; filename="evil_U_FE0F_.exe"; filename*=UTF-8''evil%5BU%2BFE0F%5D.exe`);
+  for (const c of ['\u115f', '\u1160', '\u3164', '\uffa0', '\u2800', '\ufe00', '\ufe0f', '\u{e0100}', '\u{e01ef}', '\u{e0fff}'])
+    expect(decodeURIComponent(dispositionName(`x${c}y`).split("''")[1]), c.codePointAt(0)!.toString(16)).not.toContain(c);
   // The list holds every character a single clean line refuses (core/line-name.ts), and the review's others besides.
   const missed: string[] = [];
-  for (let point = 0; point <= 0xe007f; point = point === 0xffff ? 0xe0000 : point + 1) {
+  for (let point = 0; point <= 0xe0fff; point = point === 0xffff ? 0xe0000 : point + 1) {
     const c = String.fromCodePoint(point);
     if (point >= 0xd800 && point <= 0xdfff) continue;
-    if (!isCleanLine(c) && markHidden(c) === c) missed.push(point.toString(16));
+    if ((!isCleanLine(c) || /\p{Default_Ignorable_Code_Point}/u.test(c)) && markHidden(c) === c) missed.push(point.toString(16));
   }
   expect(missed).toEqual([]);
   for (const c of ['\u00ad', '\u034f', '\u180e', '\u2028', '\u2029', '\ufff9', '\ufffb', '\u{e0000}', '\u{e0041}', '\u{e007f}', '\t', '\u0085'])

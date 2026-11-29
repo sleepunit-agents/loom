@@ -202,6 +202,11 @@ it('draws a name with its reordering and hidden characters as visible marks, and
   // separators, annotation marks and the tag characters past the first plane.
   expect(visibleName('a\u00ADb\u034Fc\u180Ed\u2028e\u2029f\uFFF9g\uFFFBh\u{E0041}i\u{E007F}j'))
     .toBe('a[U+00AD]b[U+034F]c[U+180E]d[U+2028]e[U+2029]f[U+FFF9]g[U+FFFB]h[U+E0041]i[U+E007F]j');
+  // Default_Ignorable_Code_Point and the braille blank: Hangul fillers, variation selectors, U+2800.
+  expect(visibleName('a\u3164b')).toBe('a[U+3164]b');
+  expect(visibleName('evil\uFE0F.exe')).toBe('evil[U+FE0F].exe');
+  expect(visibleName('a\u115Fb\u1160c\uFFA0d\u2800e\uFE00f\u{E0100}g\u{E01EF}h'))
+    .toBe('a[U+115F]b[U+1160]c[U+FFA0]d[U+2800]e[U+FE00]f[U+E0100]g[U+E01EF]h');
   // The server saves a download under the same marks: one list for both.
   expect(visibleName).toBe(markHidden);
   expect(typeWords('text/' + 'x'.repeat(300))).toHaveLength(80);
@@ -215,6 +220,13 @@ it('draws a name with its reordering and hidden characters as visible marks, and
   expect(shown).not.toContain('\u202E');
   expect(shown).toContain('photo[U+202E]gnp.exe');
   expect(said(tree!.root.findAllByType('dl')[0])).not.toContain('y'.repeat(80));
+  // A pull request's path is any text: a Hangul filler and a variation selector are drawn as marks on the board too.
+  for (const [path, mark] of [['docs/a\u3164b', 'a[U+3164]b'], ['docs/evil\uFE0F.exe', 'evil[U+FE0F].exe']] as const) {
+    answer(file({ name: path.slice(5), drawing: 'download', type: 'application/octet-stream', why: 'binary' }));
+    await draw('primary', { change: 'github:acme/app#7', path });
+    const words = tree!.root.findAll((n) => typeof n.type === 'string').map(said).join(' ');
+    expect([words.includes(path.slice(5)), words.includes(mark)], path).toEqual([false, true]);
+  }
 });
 
 it('says a size in bytes, KB or MB', () => {
