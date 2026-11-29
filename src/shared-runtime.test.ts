@@ -825,9 +825,14 @@ it('takes a failed job\'s reason at the worker\'s door only as one of the fixed 
   expect(f.db.select().from(jobs).where(eq(jobs.id, queued.id)).get()?.state).toBe('running');
   const failed = { reason: 'usage-limit', resetsAt: new Date(f.clock.now() + 3_600_000).toISOString() };
   expect((await f.call('finish', { ...finish, failed }, 'finish')).status).toBe(200);
-  // The thread is private: its output is dropped, the reason is kept, and the next attempt waits for the reset.
-  expect(f.db.select().from(jobs).where(eq(jobs.id, queued.id)).get()).toMatchObject({ state: 'failed', exitCode: 14, exitBy: 'body', logTail: null, failedReason: 'usage-limit', failedDetail: { resetsAt: failed.resetsAt } });
-  expect(f.db.select().from(jobs).where(eq(jobs.retryOf, queued.id)).get()).toMatchObject({ state: 'queued', retryAt: failed.resetsAt, failedReason: null });
+  // The thread is private: its output is dropped, the reason is kept. The next attempt waits the normal backoff; the
+  // attempt's account is held until the reset (limit-hold.ts), so placement moves it elsewhere.
+  const ended = f.db.select().from(jobs).where(eq(jobs.id, queued.id)).get()!;
+  expect(ended).toMatchObject({ state: 'failed', exitCode: 14, exitBy: 'body', logTail: null, failedReason: 'usage-limit', failedDetail: { resetsAt: failed.resetsAt } });
+  expect(ended.limitedUntil).toBe(ended.account ? failed.resetsAt : null);
+  const next = f.db.select().from(jobs).where(eq(jobs.retryOf, queued.id)).get()!;
+  expect(next).toMatchObject({ state: 'queued', failedReason: null, limitedUntil: null });
+  expect(Date.parse(next.retryAt!)).toBeLessThan(Date.parse(failed.resetsAt));
   // A replay of the same report is answered from its receipt; another reason under the same id is not the same report.
   expect((await f.call('finish', { ...finish, failed }, 'finish')).status).toBe(200);
   expect((await f.call('finish', { ...finish, failed: { reason: 'overloaded' } }, 'finish')).status).toBe(409);

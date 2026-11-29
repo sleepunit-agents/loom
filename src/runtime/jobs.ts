@@ -22,7 +22,8 @@ import { BODY_EXIT, LOOM_EXIT, type WorkerExitBy } from './job-exit.js';
 import { claimedJobStates, jobUnended, unendedJobStates } from '../core/data/job-states.js';
 import { CONTACT_PROBE_MS, REPORT_MS, SILENCE_MS, WORKER_FAILURE_OBSERVATION_MS } from './silence.js';
 import { LOG_TAIL_MAX } from './log-tail.js';
-import { failsAgain, jobFailure, retryNotBefore, type JobFailure } from './job-failure.js';
+import { failsAgain, jobFailure, type JobFailure } from './job-failure.js';
+import { limitHold } from './limit-hold.js';
 
 export type Job = typeof jobs.$inferSelect;
 /** Join condition: this job is the one working in the conversation row, that is, its one job that has not ended. */
@@ -40,7 +41,8 @@ const START_RETRY_MS = [1_000, 2_000, 4_000], RUN_RETRY_MS = [5_000, 30_000, 120
  * window resets. A job still unclaimed after this long is ended as failed with LOOM_EXIT.unplaced
  * (Jobs.sweep), so that it shows as a failure and its conversation can take fresh mail, and is not tried
  * again: a next attempt would only wait as long. One number for every reason: docs/accepted-tradeoffs.md,
- * "A queued job has one deadline, whatever keeps it queued". */
+ * "A queued job has one deadline, whatever keeps it queued". It counts from the end of the latest hold the job
+ * waited on, where there was one (held_until): a hold is a known end, not a stuck queue. */
 export const QUEUE_DEADLINE_MS = 24 * 3_600_000;
 /** What loom records on a job that reported success with mail of its own still unconfirmed. */
 const UNSETTLED_NOTE = 'Finished without settling its mail';
@@ -382,9 +384,10 @@ export class Jobs {
    *
    * `failure` is why a failed job failed, as loom's body program or the worker said it (job-failure.ts): kept on
    * the row whatever the conversation, since it holds no words, and never for a machine's own runner. It also
-   * decides the next attempt (retry): none for a reason the same job would fail on again, and none before a
-   * limit's known reset time. */
-  finish(id: string, box: string, exitCode: number, logTail = '', exitBy?: WorkerExitBy, failure?: JobFailure): { job: Job; retry?: Job } {
+   * decides the next attempt (retry): none for a reason the same job would fail on again. A limit (usage-limit,
+   * rate-limited) is tried again at the normal backoff, and holds this attempt's account to have no room until
+   * it resets (limit-hold.ts), so that placement moves the next attempt to another account. */
+  finish(id: string, box: string, exitCode: number, logTail = '', exitBy?: WorkerExitBy, failure?: JobFailure, seriesOf?: (model: string) => string | undefined): { job: Job; retry?: Job } {
     return this.db.transaction(() => {
       const before = this.assigned(id, box, claimedJobStates);
       const at = this.now();
@@ -401,13 +404,16 @@ export class Jobs {
       // Checked again here, whoever calls: one of the fixed reasons with bounded detail, or nothing.
       const said = failed && exitCode !== 0 && (exitBy === 'body' || exitBy === 'worker') ? jobFailure.safeParse(failure).data : undefined;
       const { reason, ...detail } = said ?? { reason: null };
+      // The hold reads the account's own windows and those of the model the attempt ran on (limit-hold.ts).
+      const limitedUntil = limitHold(this.db, said, before.account, at, { model: before.model, series: seriesOf?.(before.model) }) ?? null;
       const job = this.end(before, failed ? 'failed' : 'done',
         { exitCode, exitBy: exitBy ?? null, logTail: this.keepText(before) ? logTail.slice(-LOG_TAIL_MAX) : null, endedAt: at, ...(unsettled ? { endedNote: UNSETTLED_NOTE } : {}),
-          failedReason: reason, failedDetail: reason && Object.keys(detail).length ? detail : null });
+          failedReason: reason, failedDetail: reason && Object.keys(detail).length ? detail : null, limitedUntil });
       if (progressed) { this.db.update(inbox).set({ job: null }).where(and(eq(inbox.job, id), eq(inbox.state, 'waiting'))).run(); return { job }; }
       // The same job would fail the same way: its mail stays with it, as when a chain runs out of attempts.
-      // A limit with a known reset time is not tried before then, nor later than a queued job may wait at all.
-      const retry = failsAgain(said) ? undefined : this.retry(before, at, Math.min(retryNotBefore(said) ?? -Infinity, Date.parse(at) + QUEUE_DEADLINE_MS));
+      // A limit is tried again at the normal backoff: its account is held (limitedUntil, above), not the job.
+      // The retry waits on that hold from the start, as placement will find it (heldUntil).
+      const retry = failsAgain(said) ? undefined : this.retry(before, at, -Infinity, limitedUntil);
       // Out of attempts: what this body left was not delivered, and says so like a failure's.
       if (unsettled && !retry) this.delivery(id, 'failed');
       return retry ? { job, retry } : { job };
@@ -415,7 +421,7 @@ export class Jobs {
   }
 
   /** Queue the next attempt of work whose last attempt ended with a reason to run again, if it has any left. */
-  private retry(before: Job, at: string, earliest = -Infinity): Job | undefined {
+  private retry(before: Job, at: string, earliest = -Infinity, heldUntil: string | null = null): Job | undefined {
     if (before.startedByKind === 'program' || reviewJob(this.db, before.id)) return undefined;
     const unconfirmed = and(eq(inbox.job, before.id), eq(inbox.state, 'waiting'));
     // Once a body has started, only mail it left unconfirmed is a reason to run again.
@@ -432,7 +438,7 @@ export class Jobs {
     const retryAt = new Date(Math.max(earliest, Date.parse(at) + backoff)).toISOString();
     const retry = this.db.insert(jobs).values({ ...snapshot, brief: this.keepText(before) ? before.brief : '', id: `job-${randomUUID()}`, state: 'queued', box: null, account: null, harness: null,
       placementDecision: null, signInBlocked: false, retryOf: before.id, retryAt, queuedAt: at,
-      claimedAt: null, heardAt: null, endedAt: null, build: null, exitCode: null, exitBy: null, logTail: null, endedNote: null, failedReason: null, failedDetail: null,
+      claimedAt: null, heardAt: null, endedAt: null, build: null, exitCode: null, exitBy: null, logTail: null, endedNote: null, failedReason: null, failedDetail: null, limitedUntil: null, heldUntil,
     }).returning().get();
     for (const need of this.db.select().from(jobNeeds).where(eq(jobNeeds.job, before.id)).all()) this.db.insert(jobNeeds).values({ job: retry.id, need: need.need }).run();
     this.db.update(inbox).set({ job: retry.id, changedAt: at }).where(unconfirmed).run();
@@ -471,7 +477,8 @@ export class Jobs {
    * - A claimed job nobody has reported on for the silence interval is lost; like a failed attempt it is
    *   tried again while it has attempts left (see finish).
    * - A queued job no machine has taken within the queue deadline is failed with LOOM_EXIT.unplaced and
-   *   not tried again (see QUEUE_DEADLINE_MS).
+   *   not tried again (see QUEUE_DEADLINE_MS). For a job that waited on accounts a limit held (held_until), the
+   *   deadline counts from the latest end of those holds, so it is never failed while they last.
    * Either row says what happened in loom's own words (ended_note), which are kept for a private conversation too.
    * Silence is read from this server's clock, so the caller must not sweep across a jump of that clock
    * (createRuntime waits one interval after one); a stamp left later than now by a clock set back is
@@ -498,10 +505,13 @@ export class Jobs {
           this.retry(job, at, lastReport + silenceMs + WORKER_FAILURE_OBSERVATION_MS + CONTACT_PROBE_MS + REPORT_MS);
           return ended;
         });
+      const hours = Math.round(queueMs / 3_600_000);
       const unplaced = this.db.select().from(jobs).where(eq(jobs.state, 'queued')).all()
-        .filter(job => now - Math.max(Date.parse(job.queuedAt), job.retryAt ? Date.parse(job.retryAt) : 0) > queueMs)
+        .filter(job => now - Math.max(Date.parse(job.queuedAt), job.retryAt ? Date.parse(job.retryAt) : 0, job.heldUntil ? Date.parse(job.heldUntil) : 0) > queueMs)
         .map(job => this.end(job, 'failed', { endedAt: at, exitCode: LOOM_EXIT.unplaced, exitBy: 'loom',
-          signInBlocked: job.signInBlocked, endedNote: `Never started: no machine took it within ${Math.round(queueMs / 3_600_000)} hours` }));
+          signInBlocked: job.signInBlocked, endedNote: job.heldUntil
+            ? `Never started: it waited on a usage limit until ${job.heldUntil}, then no machine took it within ${hours} hours`
+            : `Never started: no machine took it within ${hours} hours` }));
       return [...lost, ...unplaced];
     }, { behavior: 'immediate' });
   }

@@ -3,11 +3,11 @@
 import { and, asc, desc, eq, getTableColumns, inArray, is, ne, or, isNotNull, sql, SQL } from 'drizzle-orm';
 import { taskShelved } from '../core/data/project-in-use.js';
 import { readCurrentJobs } from '../core/data/current-jobs-read.js';
-import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql/index.js';
+import { GraphQLBoolean, GraphQLFloat, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql/index.js';
 import type { DataDatabase } from '../core/data/database.js';
 import type { QueryVisibility } from '../core/data/queries.js';
 import { alias } from 'drizzle-orm/sqlite-core';
-import { boxes, conversations, jobs, tasks, terminalRuns, terminalSessions, triggers } from '../core/data/schema.js';
+import { boxes, conversations, jobs, modelAccounts, tasks, terminalRuns, terminalSessions, triggers } from '../core/data/schema.js';
 import { wakePlaceTriggers } from '../core/tempo/tempo.js';
 import { taskPath } from '../task-route.js';
 import { claimedJobStates, unendedJobStates } from '../core/data/job-states.js';
@@ -225,6 +225,13 @@ export class JobSummaries {
   subscriptionAccount(agent: string, id: string) {
     return this.db.select({account: jobs.account}).from(jobs).where(this.historyFilter(agent, id)).get()?.account;
   }
+  /** A decision row's placements name their account by its label, never its id (runtime/placement.ts). */
+  private labelled(decision: (typeof jobs.$inferSelect)['placementDecision']) {
+    const ids = [...new Set((decision ?? []).flatMap(row => (row.options ?? []).map(option => option.account)))];
+    if (!decision || !ids.length) return decision;
+    const labels = new Map(this.db.select({ id: modelAccounts.id, label: modelAccounts.label }).from(modelAccounts).where(inArray(modelAccounts.id, ids)).all().map(row => [row.id, row.label]));
+    return decision.map(row => row.options ? { ...row, options: row.options.map(({ account, ...option }) => ({ ...option, account: labels.get(account) ?? null })) } : row);
+  }
   history(agent: string, first = 20, id?: string) {
     const zone = householdTimezone(this.db);
     return this.db.select({ id: jobs.id, agent: jobs.agent, title: jobs.title, state: jobs.state, box: jobs.box,
@@ -237,14 +244,22 @@ export class JobSummaries {
       // Where a failed job failed, read from its exit code and whose code it is: what a private conversation's job keeps.
       // Why it failed, where that is known: the fixed reason, and the same in plain words with times in the household's zone
       // (job-failure.ts). Both are part of the job's row and are read under the job's rule, like its exit code.
-      .map(({ failedDetail, ...row }) => { const failure = failureOf({ ...row, failedDetail });
-        return { ...row, exitStage: exitStage(row.exitCode, row.exitBy) ?? null, failedReason: failure?.reason ?? null, failedResetsAt: failure?.resetsAt ?? null, failedWhy: failure ? failureWords(failure, zone) : null }; });
+      .map(({ failedDetail, placementDecision, ...row }) => { const failure = failureOf({ ...row, failedDetail });
+        return { ...row, placementDecision: this.labelled(placementDecision), exitStage: exitStage(row.exitCode, row.exitBy) ?? null, failedReason: failure?.reason ?? null, failedResetsAt: failure?.resetsAt ?? null, failedWhy: failure ? failureWords(failure, zone) : null }; });
   }
 }
 const text = { type: GraphQLString };
+const placementOption = new GraphQLObjectType({ name: 'JobPlacementOption', description: 'One model and account placement looked at on a machine (runtime/placement.ts).', fields: {
+  model: { type: new GraphQLNonNull(GraphQLString) },
+  account: { ...text, description: 'The account\'s label.' },
+  score: { type: GraphQLFloat, description: 'How available it was: room left over the fraction of its worst window left (runtime/quota.ts, availability). Null when ruled out.' },
+  window: { ...text, description: 'The window that set the score, or that ruled it out.' },
+  out: { ...text, description: 'Why it was ruled out, where it was.' },
+} });
 const placementCandidate = new GraphQLObjectType({ name: 'JobPlacementCandidate', fields: {
   box: { type: new GraphQLNonNull(GraphQLString) }, outcome: { type: new GraphQLNonNull(GraphQLString) },
   reason: { type: new GraphQLNonNull(GraphQLString) },
+  options: { type: new GraphQLList(new GraphQLNonNull(placementOption)), description: 'Only for a viewer who may read usage; otherwise null.' },
 } });
 const job = new GraphQLObjectType({ name: 'JobRecord', fields: {
   id: { type: new GraphQLNonNull(GraphQLString) }, agent: { type: new GraphQLNonNull(GraphQLString) },
@@ -295,6 +310,10 @@ export function jobSummaryFields(summaries: JobSummaries, canReadUsage = () => t
   }, jobHistory: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(job))),
     args: { agent: { type: new GraphQLNonNull(GraphQLString) }, first: { type: GraphQLInt }, id: { type: GraphQLString } },
-    resolve: (_source: unknown, args: { agent: string; first?: number | null; id?: string | null }) => summaries.history(args.agent, args.first ?? undefined, args.id ?? undefined),
+    // Scores tell how fast an account is being spent: shown only where usage may be read.
+    resolve: (_source: unknown, args: { agent: string; first?: number | null; id?: string | null }) => {
+      const rows = summaries.history(args.agent, args.first ?? undefined, args.id ?? undefined);
+      return canReadUsage() ? rows : rows.map(row => ({ ...row, placementDecision: row.placementDecision?.map(({ options: _options, ...rest }) => rest) ?? null }));
+    },
   } };
 }

@@ -170,3 +170,6 @@
 .boards-ask [data-slot='input-group'] button[type='submit'] { border-radius: var(--radius-frame); background: var(--foreground); color: var(--canvas-center); }
 .boards-ask [data-slot='input-group'] button[type='submit']:disabled { opacity: .25; }
 .boards-page[data-board='false'] .boards-ask [data-slot='input-group'] { border-radius: var(--radius-field-large); }
+
+/* The placements a session's machine looked at, one a line (bricks-session.tsx, "Why here"). */
+.board-placements { display: flex; flex-direction: column; margin-top: var(--bk-1); font-size: var(--bk-sm); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }

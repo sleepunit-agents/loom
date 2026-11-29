@@ -8,6 +8,7 @@ import { LOGIN_ENDING_MS, loginMachineReporting } from './account-logins.js';
 import { holds, rules, type Viewer } from '../policy.js';
 import type { DataDatabase } from '../core/data/database.js';
 import { reportedAccountCapacity } from './account-windows.js';
+import { windowsFor } from './quota.js';
 import { allowedModelAccounts, modelAccountAuthority, readAccountCapacityRows, readModelAccounts } from '../core/data/model-account-read.js';
 
 import {weeklyWindowEstimates} from './account-weekly-usage.js';
@@ -79,7 +80,8 @@ function weeklyReportReader(db:DataDatabase, at:string, scope:()=>JobSummaries|u
       const current = scope();
       if (!current) { for (const read of batch) read.resolve(null); return; }
       const accounts = new Map(batch.map(read=>[read.account,read.windows]));
-      const windows = [...accounts].flatMap(([account,windows])=>windows.map(row=>({account,
+      // The account's own windows only: one model's limit is not the account's week (quota.ts, windowsFor).
+      const windows = [...accounts].flatMap(([account,windows])=>windowsFor(windows).map(row=>({account,
         window:{name:row.window,usage:row.usage,readAt:row.usageReadAt,resetsAt:row.resetsAt,durationMs:row.durationMs}})));
       const estimates = [...weeklyWindowEstimates(db,windows,at)];
       const projected = visibleWeeklyGroups(current,estimates.map(([,value])=>value),witness());
