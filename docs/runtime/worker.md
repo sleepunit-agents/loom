@@ -295,9 +295,22 @@ The reason also decides the next attempt (`Jobs.finish`):
   one sign-in at the same moment can have one refused, and the next attempt
   reads the sign-in the other just wrote ("Two bodies on one account share one
   sign-in directory" in [`../accepted-tradeoffs.md`](../accepted-tradeoffs.md)).
-- `usage-limit` or `rate-limited` with a reset time: the next attempt is not
-  claimable before that time, and no later than 24 hours from the failure
-  (`QUEUE_DEADLINE_MS`). It is still one of the chain's three.
+- `usage-limit` or `rate-limited`: the next attempt waits the normal backoff,
+  like any other failure, and the failed attempt holds its account to have no
+  room (`jobs.limited_until`, `src/runtime/limit-hold.ts`), so placement moves
+  the next attempt to another account with room. The hold lasts until the reset
+  time the harness gave with the error; for a used-up limit with none, until
+  the reset of the fullest window among the account's own and those scoped to
+  the model the attempt ran on, as its readings estimate it then (another
+  model's limit is not this one's); with no reading either, an hour; a bare 429
+  with no reset time, a quarter of an hour; never more than a week. It is on
+  the job's row, so a restart of loom or the worker keeps it. When every
+  account is out of room the job waits queued. While it waits on held
+  accounts it is never failed by the queue deadline: the retry carries the
+  hold's end from the start, each poll that cannot place it moves that to the
+  latest hold end among its candidates (`jobs.held_until`, never earlier), and
+  the 24-hour deadline counts from there. A job failed after that says it
+  waited on a usage limit. It is still one of the chain's three.
 - Anything else, and a failure with no reason: as before.
 
 The parent thread of a handed-off job is told the reason in plain words after
@@ -1427,20 +1440,101 @@ signed-in model account with room, and have a free worker slot if its capacity
 is known. Workers report their configured slot count with polls and health.
 A worker from before slot reporting has unknown capacity.
 
-Among eligible machines, the first matching **all** preferred facts wins.
-Otherwise the first eligible machine wins immediately. Both owner labels and
-worker facts count. A bare key such as `gpu` matches `gpu:5090` too. Keys
-are case-sensitive and values are compared without regard to case.
+Among eligible machines, those matching **all** preferred facts come first.
+Both owner labels and worker facts count. A bare key such as `gpu` matches
+`gpu:5090` too. Keys are case-sensitive and values are compared without regard
+to case.
+
+Among what is left, loom takes the **most available** placement: every allowed
+model the job may run on, on every eligible machine, with every account signed
+in there (`decidePlacement`, `src/runtime/placement.ts`). Each gets a score from
+its usage windows (`availability`, `src/runtime/quota.ts`), built on the same
+forward projection that decides whether a window has room. Per window, the
+score is the room left (one minus the estimated usage) over the fraction of the
+window left before its reset. 1 means on pace to use exactly all of it at the
+reset. Above 1 means room that would go unused. Below 1 means spending ahead of
+pace. A placement's score is its worst window's. The goal is every account
+reaching 100% just as it resets. The readings lag, so each start asks where
+things stand now and takes the most available.
+
+- A used-up window (estimated usage at or over 1) scores 0, never less.
+- The fraction left is floored at 1%, so a window about to reset scores at
+  most 100.
+- A window at or past its reset, or with a stale, missing or future reading,
+  has no score and no room, as before.
+- A window a provider scopes to one model or series (`scope`) counts only for
+  that model. The account's own windows count for all.
+
+Each job claimed on an account after its latest window reading takes
+`START_SCORE_STEP` (0.2) off that account's score, never below 0: room it has
+spent that no reading shows yet. Two accounts at 1.4 and 1.3 take one start
+each in a burst, rather than both going to the first. A new reading takes the
+start in, and the step goes.
+
+The order is decided over every workable placement on every eligible machine
+at once (`pick`), never pair by pair, so neither the order placements are
+looked at in nor the machines' order changes the answer:
+
+1. Take the best score among them.
+2. Of those scoring at least best / 1.25 (`MODEL_ORDER_BAND`), the earliest
+   model in the agent's list. A later model wins only when no earlier one comes
+   within the band of the best.
+3. Then the higher score.
+4. Then the machine's place in the agent's order.
+5. Then the account id in byte order.
+
+House programs have no account and go by machine order alone.
+
+What the step guarantees and what it does not: it spreads a burst over
+accounts with comparable scores, and it makes a start that no reading shows
+count against its account straight away. It does **not** stop two starts in a
+row from both taking an account's last room above the reserve. Placement and
+claim share one transaction, so the last free slot is safe, but how much
+quota a start will spend is not known when it starts, so no count of starts
+can say when the room above the reserve is gone. A strict guarantee would
+need a per-start allowance of quota, held inside the claim transaction. The
+count itself is cheap there, but the allowance would be a guess, and a wrong
+one either strands room or does not protect it. So the reserve, and the hold
+a usage-limit failure writes, remain what catches an overrun.
+
+The hard rules come before any score, and no score overrules one:
+
+- The machine is live, not revoked and not report-only.
+- It advertises what the job needs of its worker: results delivery for a
+  review, a frozen-review copy, the cold-review executor, house programs.
+- It hosts the agent.
+- It has every required fact, including `gpu` from the agent's settings.
+- It has a free slot.
+- The model is allowed (a lane's `wants`), with a harness that can hold the
+  job's room.
+- The account belongs to a current member and is signed in on that machine,
+  with the sign-in not expired.
+- The account has room in every window that binds the model, including the
+  5% reserve and the failed-reader latch.
+- The account is not held by a recent limit (see "Why a job failed" above).
 
 A missing required fact leaves the job **queued**. Owners can see it in the
 queue. Waiting for placement sends no per-job inbox notice. An always-on
 machine going silent has its own owner notice. At 24 hours from eligibility
-the queue sweep marks an unclaimed job failed with loom exit 31 and no retry.
+the queue sweep marks an unclaimed job failed with loom exit 31 and no retry
+(for a job waiting on held accounts, 24 hours from the latest hold's end).
 Job history keeps the outcome. For a claimed job, read the ordered list of
-configured machines and the reason each was taken or passed:
+configured machines and the reason each was taken or passed. A reason never
+carries a score or a window: whoever may read the job reads it. On each
+machine, `options` lists the placements it looked at (at most 12, the rest
+counted in the reason): the model, the account's label, the score with the
+window that set it, or why it was ruled out. `options` is null for a viewer
+who may not read usage, so scores reach only those who may. The session brick
+shows the taken machine's row under "Why here".
+
+A machine passed for quota says which kind of wait it is, decided from each
+placement's state and never from the reason's words: a window too full, every
+account with room held by a recent limit (its own wording: "A recent attempt on
+it hit a usage limit, so it waits for that limit to reset."), or no current
+reading. Role availability (`reviewAvailability`) shows the same reason.
 
 ```graphql
-{ jobHistory(agent: "art", id: "JOB_ID") { id box prefers placementDecision { box outcome reason } } }
+{ jobHistory(agent: "art", id: "JOB_ID") { id box prefers placementDecision { box outcome reason options { model account score window out } } } }
 ```
 
 The decision describes eligibility at the successful claim. Older jobs,

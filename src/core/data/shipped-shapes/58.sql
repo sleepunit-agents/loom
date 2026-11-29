@@ -1002,6 +1002,8 @@ CREATE TABLE `jobs` (
 	`sign_in_blocked` integer DEFAULT false NOT NULL,
 	`failed_reason` text,
 	`failed_detail` text,
+	`limited_until` text,
+	`held_until` text,
 	FOREIGN KEY (`agent`) REFERENCES `agents`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`project`) REFERENCES `projects`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`member`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
@@ -1015,6 +1017,8 @@ CREATE TABLE `jobs` (
 	CONSTRAINT "jobs_claimed_at_utc" CHECK("jobs"."claimed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."claimed_at") = "jobs"."claimed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."claimed_at") = "jobs"."claimed_at", 0)),
 	CONSTRAINT "jobs_heard_at_utc" CHECK("jobs"."heard_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."heard_at") = "jobs"."heard_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."heard_at") = "jobs"."heard_at", 0)),
 	CONSTRAINT "jobs_ended_at_utc" CHECK("jobs"."ended_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."ended_at") = "jobs"."ended_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."ended_at") = "jobs"."ended_at", 0)),
+	CONSTRAINT "jobs_limited_until_utc" CHECK("jobs"."limited_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."limited_until") = "jobs"."limited_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."limited_until") = "jobs"."limited_until", 0)),
+	CONSTRAINT "jobs_held_until_utc" CHECK("jobs"."held_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."held_until") = "jobs"."held_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."held_until") = "jobs"."held_until", 0)),
 	CONSTRAINT "jobs_state_choice" CHECK("jobs"."state" in ('queued', 'starting', 'running', 'done', 'failed', 'stopped', 'lost')),
 	CONSTRAINT "jobs_ended_reason_choice" CHECK("jobs"."ended_reason" in ('reset', 'write-off', 'stop')),
 	CONSTRAINT "jobs_exit_by_choice" CHECK("jobs"."exit_by" in ('body', 'worker', 'loom', 'runner'))
@@ -1023,6 +1027,8 @@ CREATE TABLE `jobs` (
 CREATE UNIQUE INDEX `jobs_one_active_unique` ON `jobs` (`conversation`) WHERE "jobs"."state" in ('queued', 'starting', 'running');
 CREATE INDEX `jobs_agent_state_idx` ON `jobs` (`agent`,`state`);
 CREATE INDEX `jobs_box_state_idx` ON `jobs` (`box`,`state`);
+CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;
+CREATE INDEX `jobs_account_claimed_idx` ON `jobs` (`account`,`claimed_at`) WHERE "jobs"."account" is not null;
 CREATE TABLE `job_needs` (
 	`job` text NOT NULL,
 	`need` text NOT NULL,
@@ -1115,8 +1121,10 @@ CREATE TABLE `model_account_windows` (
 	`resets_at` text,
 	`duration_ms` real NOT NULL,
 	`reserve` real DEFAULT 0.05 NOT NULL,
+	`scope` text,
 	PRIMARY KEY(`account`, `window`),
 	FOREIGN KEY (`account`) REFERENCES `model_accounts`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "model_account_windows_scope" CHECK("model_account_windows"."scope" is null or length("model_account_windows"."scope") between 1 and 128),
 	CONSTRAINT "model_account_windows_name" CHECK(length(trim("model_account_windows"."window")) > 0),
 	CONSTRAINT "model_account_windows_usage_range" CHECK("model_account_windows"."usage" is null or "model_account_windows"."usage" between 0 and 1),
 	CONSTRAINT "model_account_windows_usage_read_at_utc" CHECK("model_account_windows"."usage_read_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "model_account_windows"."usage_read_at") = "model_account_windows"."usage_read_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "model_account_windows"."usage_read_at") = "model_account_windows"."usage_read_at", 0)),
@@ -1733,17 +1741,6 @@ CREATE TABLE `change_review_rounds` (
 	`completed_at` text,
 	`verdict` text,
 	`findings` text,
-	`kind` text DEFAULT 'review' NOT NULL,
-	`step` integer,
-	`seat` integer,
-	`author_family` text,
-	`family` text,
-	`critical` integer,
-	`major` integer,
-	`minor` integer,
-	`nit` integer,
-	`ruling` text,
-	`open_findings` text,
 	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`change`) REFERENCES `changes`(`id`) ON UPDATE no action ON DELETE no action,
 	CONSTRAINT "change_review_rounds_commit" CHECK(length(cast("change_review_rounds"."head_commit" as blob)) = 40 and length("change_review_rounds"."head_commit") = 40 and "change_review_rounds"."head_commit" not glob '*[^0-9a-f]*'),
@@ -1752,15 +1749,7 @@ CREATE TABLE `change_review_rounds` (
 	CONSTRAINT "change_review_rounds_requested_utc" CHECK("change_review_rounds"."requested_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "change_review_rounds"."requested_at") = "change_review_rounds"."requested_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "change_review_rounds"."requested_at") = "change_review_rounds"."requested_at", 0)),
 	CONSTRAINT "change_review_rounds_completed_utc" CHECK("change_review_rounds"."completed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "change_review_rounds"."completed_at") = "change_review_rounds"."completed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "change_review_rounds"."completed_at") = "change_review_rounds"."completed_at", 0)),
 	CONSTRAINT "change_review_rounds_result" CHECK(("change_review_rounds"."completed_at" is null and "change_review_rounds"."verdict" is null and "change_review_rounds"."findings" is null) or
-    ("change_review_rounds"."completed_at" is not null and "change_review_rounds"."verdict" is not null and "change_review_rounds"."verdict" in ('CLEAR','BLOCKING','NONE') and "change_review_rounds"."findings" is not null)),
-	CONSTRAINT "change_review_rounds_kind" CHECK("change_review_rounds"."kind" in ('review','referee')),
-	CONSTRAINT "change_review_rounds_step" CHECK("change_review_rounds"."step" is null or (typeof("change_review_rounds"."step") = 'integer' and "change_review_rounds"."step" >= 1)),
-	CONSTRAINT "change_review_rounds_seat" CHECK("change_review_rounds"."seat" is null or "change_review_rounds"."seat" in (1,2)),
-	CONSTRAINT "change_review_rounds_critical" CHECK("change_review_rounds"."critical" is null or (typeof("change_review_rounds"."critical") = 'integer' and "change_review_rounds"."critical" >= 0)),
-	CONSTRAINT "change_review_rounds_major" CHECK("change_review_rounds"."major" is null or (typeof("change_review_rounds"."major") = 'integer' and "change_review_rounds"."major" >= 0)),
-	CONSTRAINT "change_review_rounds_minor" CHECK("change_review_rounds"."minor" is null or (typeof("change_review_rounds"."minor") = 'integer' and "change_review_rounds"."minor" >= 0)),
-	CONSTRAINT "change_review_rounds_nit" CHECK("change_review_rounds"."nit" is null or (typeof("change_review_rounds"."nit") = 'integer' and "change_review_rounds"."nit" >= 0)),
-	CONSTRAINT "change_review_rounds_ruling" CHECK("change_review_rounds"."ruling" is null or "change_review_rounds"."ruling" in ('SHIP','FIX'))
+    ("change_review_rounds"."completed_at" is not null and "change_review_rounds"."verdict" is not null and "change_review_rounds"."verdict" in ('CLEAR','BLOCKING','NONE') and "change_review_rounds"."findings" is not null))
 );
 
 CREATE INDEX `change_review_rounds_history` ON `change_review_rounds` (`change`,`head_commit`,`requested_at`);

@@ -867,6 +867,8 @@ replacement worker can leave another asleep if the mount is still hung.
   for a usage window is ended although it could still have run.
 - **What would change the answer.** Recording why placement passed a job over. A job no harness can ever
   run could then fail at once, and one waiting for room could wait as long as the window.
+- **The one exception.** A job waiting on accounts a usage limit holds (`jobs.held_until`, t-2444) has a known
+  end: its deadline counts from the latest hold's end, so it is never failed while the hold lasts.
 
 ### A body's credential and its tools bearer cannot be erased from memory
 
@@ -1857,6 +1859,28 @@ loses a downstream delivery acknowledgement keeps its existing uncertain-deliver
 Program code can access its granted inputs and the container network. Output scanning guards
 against accidental credential disclosure. A house author trusted to receive a secret remains
 responsible for how the executable uses it.
+
+### A member who sees a pull request reads any file of its head
+
+The `file` brick reads a pull request's file at the head commit loom last stored for it, for any member who sees the
+change (docs/specs/boards.md, "The file brick"). The path need not be one of the pull request's changed files, so such
+a member can read any file of that head commit: the whole repository as it stood there. That is wider than the pull
+brick's patches, which give only the changed files' patches. Loom has no rule for a repository as such and keeps none:
+it knows a repository only through its pull requests, so nothing reads a repository except through a pull request the
+member may see, and never at another commit (there is no repository and commit source). The `changes` rule includes a
+member who has the agent that opened the pull request, so that member reads the head too. Jonathan's ruling,
+2026-11-28, on the review of t-2442: narrow to the visible pull request's head, and state this.
+
+### A note's file is hashed once while its size and time stand
+
+The `file` brick checks a note's file whole against its manifest's SHA-256 the first time it is described or
+downloaded, then remembers it by the blob's size, modification time and inode (docs/specs/boards.md, "The file
+brick"; `openVerified`, src/notes.ts). While all three stand it is not hashed again: only its first 500 KiB are read.
+So bytes changed in place with the size kept and the time set back are drawn and served as they now are, unchecked.
+Blobs are named by their digest, written once and replaced only by a rename (a new inode), and only loom's own
+user can write them, so that needs someone already able to write loom's files. Hashing on every describe let one
+GraphQL document of aliases hash about 10 MiB an alias on the event loop (round 3 of the t-2442 review). Jonathan's
+ruling 3, 2026-11-28: compute it once per file, remembered by size and mtime.
 
 ## Machine diagnostic output
 

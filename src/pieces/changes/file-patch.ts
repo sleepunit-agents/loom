@@ -30,10 +30,11 @@ export const LISTING_KEEP_BYTES = 32 * 1024 * 1024;
 /** How many pages are kept at most, whatever they hold (a failed read and an empty list count no bytes): 512, the
  * oldest dropped first. */
 export const LISTING_KEEP_PAGES = 512;
-/** The longest one page's read holds one of the `GITHUB_AT_ONCE` places, the read of the credential included: the
- * page's own 20 s and 5 s more. Past that the place is given up and the page is a failed read. */
+/** How long one read waits, once it holds one of the `GITHUB_AT_ONCE` places, before it is cancelled and its caller
+ * told it failed, the read of the credential included: the page's own 20 s and 5 s more. The place itself is held
+ * until the read has stopped (`limitedRead`). */
 export const GITHUB_PLACE_MS = 25_000;
-/** GitHub requests this read makes at once, across every change and viewer: 2. */
+/** GitHub requests this read and the `file` brick's make at once together, across every change and viewer: 2. */
 export const GITHUB_AT_ONCE = 2;
 /** Pages waiting for one of those at most; past that, an ask is `unavailable` at once and nothing is sent. */
 export const GITHUB_WAITING_MAX = 8;
@@ -71,9 +72,9 @@ export function capPatch(patch: string): { patch: string; cut: boolean } {
 type Listing = { files: Map<string, { patch: string; cut: boolean } | null>; more: boolean; bytes: number };
 type Kept = { until: number; listing: Listing | 'unavailable'; bytes: number };
 
-const tooMany = new Error('Too many GitHub reads waiting');
+export const tooMany = new Error('Too many GitHub reads waiting');
 /** At most `GITHUB_AT_ONCE` running and `GITHUB_WAITING_MAX` waiting; a sync throw becomes a rejection. */
-function limiter(atOnce: number, waitingMax: number) {
+export function limiter(atOnce: number, waitingMax: number) {
   let running = 0;
   const waiting: (() => void)[] = [];
   return <T>(work: () => Promise<T>): Promise<T> => {
@@ -83,9 +84,35 @@ function limiter(atOnce: number, waitingMax: number) {
   };
 }
 
-export function changeFilePatches(db: DataDatabase, read: ListingReader | undefined, now: () => number = Date.now) {
+/** One limit on GitHub reads, shared by every reader given it. */
+export type GitHubLimit = ReturnType<typeof limiter>;
+
+/** One read under `limit` that holds its place until the read itself has settled. At `GITHUB_PLACE_MS` the read is
+ * cancelled: its signal is aborted, so a reader still waiting for its credential sends GitHub nothing (it looks at the
+ * signal before each request) and a request under way is aborted, and the caller is answered at once with a failed
+ * read. The place is NOT given up then: it is given up only when the read's own promise settles, so a read that
+ * ignores the abort (a credential source that never sees the signal) keeps its place, and no other read starts in it,
+ * for as long as it runs. GitHub and the credential source therefore never have more than the limit's reads at once,
+ * however slow either is; reads past that wait or are refused (`tooMany`). */
+export function limitedRead<T>(limit: GitHubLimit, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return new Promise<T>((answer, fail) => {
+    limit(() => {
+      const stop = new AbortController();
+      const timer = setTimeout(() => { stop.abort(); fail(new Error('GitHub read too slow')); }, GITHUB_PLACE_MS);
+      timer.unref?.();
+      // A read that throws at once is a rejection, as the limiter makes it.
+      const work = Promise.resolve().then(() => read(stop.signal));
+      work.then(answer, fail);
+      // The limiter's work is the read itself: its place is held until this settles, whatever the timer did.
+      return work.finally(() => clearTimeout(timer)).catch(() => {});
+    }).catch(fail);
+  });
+}
+
+/** `limit` is the one shared with the `file` brick's reads (../files/board-file.ts), so both together send GitHub at
+ * most `GITHUB_AT_ONCE` at once and hold `GITHUB_WAITING_MAX` waiting; a limit of its own when left out. */
+export function changeFilePatches(db: DataDatabase, read: ListingReader | undefined, now: () => number = Date.now, limit: GitHubLimit = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX)) {
   const kept = new Map<string, Kept>(), asking = new Map<string, Promise<Listing | 'unavailable'>>();
-  const limit = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX);
   let keptBytes = 0;
   const drop = (key: string) => { const was = kept.get(key); if (was) { keptBytes -= was.bytes; kept.delete(key); } };
   const keep = (key: string, value: Kept) => {
@@ -100,12 +127,8 @@ export function changeFilePatches(db: DataDatabase, read: ListingReader | undefi
     if (hit) drop(key);
     const pending = asking.get(key);
     if (pending) return pending;
-    const asked = limit(() => {
-      // The reader's own limit starts once it holds the credential; this one covers the wait for that too.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stuck = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('GitHub read too slow')), GITHUB_PLACE_MS); timer.unref?.(); });
-      return Promise.race([read!(repository, number, n), stuck]).finally(() => clearTimeout(timer));
-    }).then((entries): Listing | 'unavailable' => {
+    // The reader's own limit starts once it holds the credential; this one covers the wait for that too, and cancels it.
+    const asked = limitedRead(limit, signal => read!(repository, number, n, signal)).then((entries): Listing | 'unavailable' => {
       const files: Listing['files'] = new Map();
       let bytes = 0;
       for (const entry of entries) {

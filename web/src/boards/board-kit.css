@@ -364,6 +364,31 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-patch-remove { color: var(--foreground); background: color-mix(in srgb, var(--tone-bad) 13%, transparent); }
 .board-patch-hunk { margin-block: var(--bk-1); color: var(--muted-foreground); background: var(--wash); }
 .board-patch-hunk:first-child { margin-top: 0; }
+/* file: a file the agent placed (./bricks-file.tsx). An image fitted to the brick, pressed open to its full size in place
+   (never wider than the brick: nothing on a board scrolls sideways); text and code numbered by the sheet, wrapping as a
+   patch does; markdown in the chat's own prose. */
+.board-file-picture { display: block; width: 100%; padding: 0; border: 0; background: transparent; border-radius: var(--radius-inner); cursor: zoom-in; }
+.board-file-picture[data-size='full'] { cursor: zoom-out; }
+.board-file-picture[data-size='thumb'] { cursor: default; }
+.board-file-picture:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 2px; }
+.board-file-image { display: block; margin-inline: auto; max-width: 100%; height: auto; object-fit: contain; border-radius: var(--radius-small);
+  background: repeating-conic-gradient(var(--wash) 0% 25%, transparent 0% 50%) 50% / 16px 16px; }
+.board-file-picture[data-size='fit'] .board-file-image { max-height: min(60vh, 34rem); }
+.board-file-picture[data-size='thumb'] .board-file-image { max-height: 9.5rem; margin-inline: 0; }
+.board-file-caption { overflow-wrap: anywhere; }
+.board-file-where { overflow-wrap: anywhere; }
+.board-file-text { margin: 0; font-family: var(--font-mono); font-size: var(--bk-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
+  color: var(--foreground); counter-reset: board-file-line; }
+.board-file-text:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 2px; }
+.board-file-text > code { display: block; font: inherit; }
+.board-file-line { display: block; position: relative; padding-left: 5ch; counter-increment: board-file-line; }
+.board-file-line::before { content: counter(board-file-line); position: absolute; left: 0; width: 3.5ch; text-align: right; color: var(--faint); user-select: none; }
+.board-file-markdown { overflow-wrap: anywhere; }
+.board-file-markdown :is(h1, h2, h3, h4) { color: var(--foreground); font-weight: 500; line-height: 1.3; margin-top: var(--bk-3); }
+.board-file-markdown :is(h1, h2, h3, h4):first-child { margin-top: 0; }
+.board-file-markdown h1 { font-size: var(--bk-md); letter-spacing: -.005em; }
+.board-file-markdown h2 { font-size: var(--bk-md); color: var(--muted-foreground); }
+.board-file-markdown :is(h3, h4) { font-size: var(--bk-sm); text-transform: none; }
 .board-row-ref { color: var(--faint); margin-left: var(--bk-15); white-space: nowrap; }
 .board-placement[data-form='side'] form[aria-label='File a ticket'] { gap: var(--bk-2); }
 .board-placement[data-form='side'] form[aria-label='File a ticket'] textarea { min-height: 2.2em; }

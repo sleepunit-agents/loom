@@ -9,6 +9,9 @@ export interface QuotaWindow {
   resetsAt: string | null;
   durationMs: number;
   reserve?: number;
+  /** The model or model series this limit belongs to (a weekly limit of one family, say). Absent or null: the
+   * whole account's. A scoped window counts only for work on its model (windowsFor). */
+  scope?: string | null;
 }
 export interface WindowCapacity {
   name: string;
@@ -72,4 +75,50 @@ export function accountCapacity(windows: readonly QuotaWindow[], now: string): A
   const usage = results.reduce((maximum, window) => Math.max(maximum, window.estimatedUsage ?? 1), 0);
   const level: AccountLevel = !results.length || usage >= 0.85 ? 'almost full' : usage >= 0.5 ? 'getting full' : 'plenty';
   return { hasRoom, level, windows: results };
+}
+
+/** The windows that bind work on one model: the account's own, and those scoped to that model or its series.
+ * With no model, only the account's own: a limit of one model never holds back the others. */
+export function windowsFor<T extends { scope?: string | null }>(windows: readonly T[], model?: { model: string; series?: string }): T[] {
+  return windows.filter(window => window.scope == null || (!!model && (window.scope === model.model || window.scope === model.series)));
+}
+
+/** The most an availability score can be: a window this close to its reset with room left is as good as it gets. */
+export const AVAILABILITY_MAX = 100;
+/** The least fraction of a window counted as left, so that a window about to reset does not divide by nearly nothing. */
+const LEFT_MIN = 1 / AVAILABILITY_MAX;
+export interface WindowAvailability { name: string; score: number | null }
+export interface Availability {
+  /** The worst window's score, or null when any window has no usable estimate (no room, as accountCapacity says). */
+  score: number | null;
+  /** The window that set it. */
+  window: string | null;
+  windows: WindowAvailability[];
+}
+
+/** How available an account is for one start, from accountCapacity's own projection (no second forecast).
+ * Per window: the room left (1 minus the estimated usage) over the fraction of the window left before it
+ * resets. 1 is on pace to use exactly all of it at the reset; above 1 is room that would go unused, below 1 is
+ * spending ahead of pace. The score is the worst window's, since any one of them can stop the work.
+ * Edges: usage at or over 1 scores 0, never below; the fraction left is floored at 1/AVAILABILITY_MAX, so a window
+ * about to reset scores at most AVAILABILITY_MAX; a window at or past its reset, or with a stale, missing or
+ * future reading, has no estimate (accountCapacity) and the whole score is null: no room, as before. */
+export function availability(windows: readonly QuotaWindow[], now: string): Availability {
+  const current = time(now);
+  const capacity = accountCapacity(windows, now);
+  const scored = windows.map((window, index): WindowAvailability => {
+    const estimate = capacity.windows[index].estimatedUsage;
+    if (estimate === null || window.resetsAt === null) return { name: window.name, score: null };
+    const left = (time(window.resetsAt) - current) / window.durationMs;
+    if (!(left > 0)) return { name: window.name, score: null };
+    const room = Math.max(0, 1 - estimate);
+    return { name: window.name, score: Math.min(AVAILABILITY_MAX, room / Math.max(left, LEFT_MIN)) };
+  });
+  if (!scored.length || scored.some(window => window.score === null)) {
+    const missing = scored.find(window => window.score === null);
+    return { score: null, window: missing?.name ?? null, windows: scored };
+  }
+  // The worst window; on equal scores the first named in byte order, so the record does not depend on row order.
+  const worst = scored.reduce((a, b) => b.score! < a.score! || (b.score === a.score && b.name < a.name) ? b : a);
+  return { score: worst.score, window: worst.name, windows: scored };
 }

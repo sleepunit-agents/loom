@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { reviewEndReason } from '../core/conversations/review-result.js';
 import { BODY_EXIT, WORKER_EXIT } from './job-exit.js';
-import { FAILED_REASONS, failsAgain, failureLine, failureLines, failureOf, failureSignal, failureWords, jobFailure, readFailureLine, retryNotBefore, storedFailure, type JobFailure } from './job-failure.js';
+import { FAILED_REASONS, failsAgain, failureLine, failureLines, failureOf, failureSignal, failureWords, jobFailure, readFailureLine, storedFailure, type JobFailure } from './job-failure.js';
 
 it('admits only a fixed reason with bounded detail, and no text', () => {
   for (const reason of FAILED_REASONS) expect(jobFailure.safeParse({ reason }).success).toBe(true);
@@ -46,12 +46,9 @@ it('reads a job row\'s failure, calls a harness failure with none kept unknown, 
   expect(storedFailure({ failedReason: 'api-error', failedDetail: { words: 'PRIVATE' } })).toBeUndefined();
   expect(failureSignal(9)).toBe('SIGKILL'); expect(failureSignal('SIGTERM')).toBe('SIGTERM'); expect(failureSignal(64)).toBeUndefined(); expect(failureSignal('SIGPRIVATE')).toBeUndefined();
 });
-it('knows which reasons the same job would fail on again, and which name a time to wait for', () => {
+it('knows which reasons the same job would fail on again', () => {
   expect(FAILED_REASONS.filter(reason => failsAgain({ reason }))).toEqual(['context-too-large', 'max-turns', 'output-limit']);
   expect(failsAgain(undefined)).toBe(false);
-  expect(retryNotBefore({ reason: 'usage-limit', resetsAt: '2026-11-28T01:00:00.000Z' })).toBe(Date.parse('2026-11-28T01:00:00.000Z'));
-  expect(retryNotBefore({ reason: 'rate-limited', resetsAt: '2026-11-28T01:00:00.000Z' })).toBe(Date.parse('2026-11-28T01:00:00.000Z'));
-  expect(retryNotBefore({ reason: 'usage-limit' })).toBeUndefined(); expect(retryNotBefore({ reason: 'overloaded' })).toBeUndefined(); expect(retryNotBefore(undefined)).toBeUndefined();
 });
 it('tells the parent thread why in plain words after the stage, from the reason and its numbers only', () => {
   const job = { state: 'failed' as const, exitCode: BODY_EXIT.harness as number | null, exitBy: 'body' as 'body' | 'worker' | null, failedReason: null as string | null, failedDetail: null as Record<string, string | number> | null };

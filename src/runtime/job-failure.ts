@@ -169,11 +169,13 @@ export function failureLines() {
  * `sign-in-needed` is not one: two bodies renewing one sign-in at the same moment can have one refused, and
  * the next attempt reads the sign-in the other just wrote (docs/accepted-tradeoffs.md, "Two bodies on one
  * account share one sign-in directory"). A sign-in that is truly gone spends the chain's attempts, as before. */
+/** A reason that says the account ran out of room: it holds its account rather than the job (limit-hold.ts). */
+export const limitFailure = (failure: JobFailure | undefined): boolean =>
+  !!failure && (failure.reason === 'usage-limit' || failure.reason === 'rate-limited');
+/** A used-up window, rather than a bare refusal for now: its hold may be read from the account's windows (limit-hold.ts). */
+export const usedUp = (failure: JobFailure | undefined): boolean => failure?.reason === 'usage-limit';
 export const failsAgain = (failure: JobFailure | undefined): boolean =>
   !!failure && (failure.reason === 'context-too-large' || failure.reason === 'max-turns' || failure.reason === 'output-limit');
-/** For a limit with a known reset time: when the next attempt may first run. Undefined for anything else. */
-export const retryNotBefore = (failure: JobFailure | undefined): number | undefined =>
-  failure && (failure.reason === 'usage-limit' || failure.reason === 'rate-limited') && failure.resetsAt ? Date.parse(failure.resetsAt) : undefined;
 
 function clock(at: string, zone: string): string {
   try {

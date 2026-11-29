@@ -101,6 +101,53 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('keeps every review round before schema 59 as a review that is no loop step, and holds the loop\'s columns to their CHECKs', () => {
+    const old = household(58);
+    old.function('loom_now', () => at);
+    const head = 'a'.repeat(40);
+    old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO jobs(id,agent,state,title,brief,model,started_by_kind,started_by,house_repository,house_file,house_branch,queued_at)
+      VALUES ('j-1','art','done','Review','','m','agent','art','','','','${at}');
+      INSERT INTO changes(id,repository,number,title,body,url,state,draft,author_login,branch,head_commit,base_branch,checks,review,mergeable,waiting_on,opened_at,updated_at)
+      VALUES ('github:acme/app#3','acme/app',3,'Pump','','https://github.com/acme/app/pull/3','open',0,'art-bot','art/t1','${head}','next','passing','not_required','unknown','agent','${at}','${at}');
+      INSERT INTO change_review_rounds(job,change,head_commit,tier,round,requested_at,completed_at,verdict,findings)
+      VALUES ('j-1','github:acme/app#3','${head}','medium',1,'${at}','${at}','CLEAR','Loom line.')`);
+    const before = old.prepare('SELECT * FROM change_review_rounds').get();
+    applyUpgrades(old, 58, () => at, 59);
+    expect(old.prepare('SELECT * FROM change_review_rounds').get()).toEqual({ ...before as object, kind: 'review', step: null, seat: null, author_family: null, family: null,
+      critical: null, major: null, minor: null, nit: null, ruling: null, open_findings: null });
+    for (const set of [`kind='other'`, 'step=0', 'seat=3', 'critical=-1', 'major=1.5', `ruling='CLEAR'`])
+      expect(() => old.exec(`UPDATE change_review_rounds SET ${set}`), set).toThrow(/CHECK/);
+    const pinned = open(); pinned.exec(shipped(59));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
+  it('keeps every usage window before schema 58 as the whole account\'s, and indexes the attempts that ended on a limit', () => {
+    const old = household(57);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO members(id,role,joined_at) VALUES ('m-1','owner','${at}');
+      INSERT INTO model_accounts(id,owner,label,provider,has_room) VALUES ('acct-1','m-1','Claude','anthropic',1);
+      INSERT INTO model_account_windows(account,window,usage,usage_read_at,resets_at,duration_ms) VALUES ('acct-1','week',0.4,'${at}','2026-12-01T00:00:00.000Z',604800000)`);
+    applyUpgrades(old, 57, () => at, 58);
+    expect(old.prepare('SELECT account,window,scope FROM model_account_windows').all()).toEqual([{ account: 'acct-1', window: 'week', scope: null }]);
+    old.exec(`INSERT INTO model_account_windows(account,window,usage,usage_read_at,resets_at,duration_ms,scope) VALUES ('acct-1','week-opus',0.9,'${at}','2026-12-01T00:00:00.000Z',604800000,'opus')`);
+    expect(() => old.exec(`UPDATE model_account_windows SET scope='' WHERE window='week'`)).toThrow(/CHECK/);
+    expect(old.prepare('SELECT count(*) AS n FROM jobs WHERE limited_until IS NOT NULL').get()).toEqual({ n: 0 });
+    const plan = old.prepare(`EXPLAIN QUERY PLAN SELECT account FROM jobs WHERE limited_until IS NOT NULL AND limited_until > ?`).all('x') as { detail: string }[];
+    expect(plan.map(row => row.detail).join(' ')).toMatch(/jobs_limited_idx/);
+    // No job queued before waits on a hold; the starts on an account are counted through their own index.
+    expect(old.prepare('SELECT count(*) AS n FROM jobs WHERE held_until IS NOT NULL').get()).toEqual({ n: 0 });
+    expect(() => old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO jobs(id,agent,state,title,brief,model,started_by_kind,started_by,house_repository,house_file,house_branch,queued_at,held_until)
+      VALUES ('j','art','queued','t','','m','agent','art','','','','${at}','soon')`)).toThrow(/CHECK/);
+    const starts = old.prepare(`EXPLAIN QUERY PLAN SELECT claimed_at FROM jobs WHERE account IN ('acct-1') AND claimed_at IS NOT NULL AND claimed_at >= ?`).all('x') as { detail: string }[];
+    expect(starts.map(row => row.detail).join(' ')).toMatch(/jobs_account_claimed_idx/);
+    const pinned = open(); pinned.exec(shipped(58));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('gives every board and blueprint kept before schema 57 the focus layout, and holds the layout to the fixed list', () => {
     const old = household(56);
     old.function('loom_now', () => at);

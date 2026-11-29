@@ -28,6 +28,14 @@ shared schema, and can still be lent near reset when the forecast is safe.
 This service is trusted internal code. Public account field visibility remains the
 query door's responsibility. No decrypted credentials are stored here.
 
+A window may carry `scope`: the model or model series the provider applies that
+limit to. Absent or null, it is the whole account's. Placement counts a scoped
+window only when it places that model (or a model of that series). The
+account's summary (`hasRoom`, usage, level) and its usage history count only
+the account's own windows, so one model's limit never closes the others
+(`windowsFor`, `src/runtime/quota.ts`). None of the shipped readers report a
+scoped window yet.
+
 ## Model-account reads
 
 The shared GraphQL query root exposes `modelAccounts`. It never exposes the raw

@@ -11,13 +11,14 @@ function privateAccount(viewer: Viewer, fields: Record<string, AnyColumn>) {
   const allowed = sqlRule(rules.ownedByMember('owner'), viewer, fields);
   return sql`${{ getSQL: () => allowed }}`;
 }
-/** Only names and coarse capacity cross the public summary door. */
+/** Only names and coarse capacity cross the public summary door. A window's scope is read so that the summary
+ * counts only the account's own windows (runtime/quota.ts, windowsFor), never one model's limit. */
 export function readAccountCapacityRows(db: DataDatabase, viewer: Viewer, account?: string) {
   if (!sqlHolds(db, rules.accountSummary, viewer)) return [];
   return db.query.modelAccounts.findMany({
     where: account === undefined ? undefined : f => eq(f.id, account),
     columns: { id: true, label: true, hasRoom: true }, orderBy: f => asc(f.label),
-    with: { modelAccountWindowsByAccount: { columns: { window: true, usage: true, usageReadAt: true, resetsAt: true, durationMs: true, reserve: true } } },
+    with: { modelAccountWindowsByAccount: { columns: { window: true, usage: true, usageReadAt: true, resetsAt: true, durationMs: true, reserve: true, scope: true } } },
   }).sync();
 }
 export function readModelAccounts(db: DataDatabase, viewer: Viewer, detailId?: string) {

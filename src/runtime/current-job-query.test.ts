@@ -4,11 +4,11 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { afterEach, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { GraphQLString } from 'graphql/index.js';
 import { FakeClock } from '../core/clock.js';
 import { createDataSchema } from '../core/data/database.js';
-import { agents, jobs, members, memberAgents, projects, projectMembers, projectAgents, tokens, boxes, agentModels, agentBoxes, agentRunSettings, modelAccounts, modelAccountBoxes, modelAccountWindows } from '../core/data/schema.js';
+import { agents, jobs, members, memberAgents, projects, projectMembers, projectAgents, tokens, boxes, agentModels, agentBoxes, agentRunSettings, modelAccounts, modelAccountBoxes, modelAccountLogins, modelAccountWindows } from '../core/data/schema.js';
 import { httpWorkerControl } from './worker-http.js';
 import { sharedRoot } from '../shared-root.js';
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -90,6 +90,28 @@ it('reads placement on a visible job and keeps private decisions with their jobs
   expect(await (await f.post('alice', query)).json()).toEqual({data: {jobHistory: []}});
   const older = '{ jobHistory(agent:"art", id:"owned", first:1) { id prefers placementDecision { box } } }';
   expect(await (await f.post('alice', older)).json()).toEqual({data: {jobHistory: [{id: 'owned', prefers: null, placementDecision: null}]}});
+});
+it('reads each placement considered with its score, naming the account by its label, and only where usage may be read', async () => {
+  const f = fixture();
+  // A real placement: the worker live, the account signed in on it with a current reading.
+  f.db.update(boxes).set({ lastSeenAt: f.now() }).run();
+  f.db.update(modelAccounts).set({ usageReadSucceeded: true }).run();
+  f.db.insert(modelAccountLogins).values({ account: 'account', box: 'worker', harness: 'fake', place: 'containers', state: 'signed-in', checkedAt: f.now(), since: f.now(), learnedFrom: 'check' }).run();
+  const { decidePlacement } = await import('./placement.js');
+  const { placement, decision } = decidePlacement(f.db, { agent: 'art', now: f.now(), roles: [{ model: 'model', provider: 'provider', harness: 'fake', series: 's' }] });
+  expect(placement).toMatchObject({ box: 'worker', account: 'account' });
+  f.db.update(jobs).set({placementDecision: decision}).where(eq(jobs.id, 'private-bob')).run();
+  const query = '{ jobHistory(agent:"art", id:"private-bob", first:1) { placementDecision { box options { model account score window out } } } }';
+  // 0.8 of the week left over half of it left: 1.6.
+  expect(await (await f.post('bob', query)).json()).toEqual({data: {jobHistory: [{placementDecision: [{box: 'worker', options: [
+    {model: 'model', account: 'Account', score: 1.6, window: 'week', out: null}]}]}]}});
+  const { JobSummaries, jobSummaryFields } = await import('./job-summary.js');
+  const summaries = new JobSummaries(f.db, () => ({ jobs: () => sql`1` }) as never);
+  const hidden = jobSummaryFields(summaries, () => false).jobHistory.resolve(undefined, { agent: 'art', id: 'private-bob' });
+  expect(hidden[0].placementDecision).toEqual([{box: 'worker', outcome: 'taken', reason: expect.any(String)}]);
+  // The stored reason, which every reader of the job gets, carries no score and no window.
+  const stored = f.db.select({ decision: jobs.placementDecision }).from(jobs).where(eq(jobs.id, 'private-bob')).get()!.decision!;
+  for (const row of stored) { expect(row.reason).not.toMatch(/\d/); expect(row.reason).not.toMatch(/week/i); }
 });
 it('offers only Home summary columns and does not accept raw execution fields', async () => {
   const f = fixture(), body = await (await f.post('house', '{ __type(name:"CurrentJobSummary") { fields { name } } }')).json();
