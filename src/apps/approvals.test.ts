@@ -173,3 +173,14 @@ it('rolls back the answer, operation, audit and question resolution if answer de
   expect(service.allow(row.id, 'jonathan').state).toBe('used');
   expect(db.select().from(inbox).all()).toHaveLength(2);
 });
+
+it('refuses cached automatic merge allowances across heads even without a review loop, until an owner allows', () => {
+  const earlier=service.request(proposal());
+  const laterTarget=target.replace(/a{40}$/, 'b'.repeat(40));
+  const cached=service.request({...proposal(),target:laterTarget});
+  service.allow(cached.id,'jonathan','Standing do rule',undefined,true);
+  service.deny(earlier.id,'jonathan');
+  expect(service.use(cached.id,'art','merge',laterTarget).ok).toBe(false);
+  const reconsidered=service.request(proposal());service.allow(reconsidered.id,'jonathan');
+  expect(service.use(cached.id,'art','merge',laterTarget).ok).toBe(true);
+});

@@ -1,5 +1,5 @@
 import {shellCommandRecord} from './shell-command-record.js';
-import {sameCommandForm,shellRequestRecord} from './approval-answer.js';
+import {sameCommandForm,shellRequestRecord,automaticAllowance,lastApprovalAnswer} from './approval-answer.js';
 import { parseMergeTarget } from './merge-target.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
@@ -148,6 +148,10 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
         const row = expire(get(id));
         if (row.agent !== agent || row.kind !== kind || row.target !== target || literalShell !== isShell(row) || row.state !== 'allowed' || row.operation) {
           record(row, 'refused-use', 'Agent, kind, target or allowance does not match');
+          return { ok: false, approval: row };
+        }
+        if (kind === 'merge' && automaticAllowance(row) && lastApprovalAnswer(db,agent,kind,target)?.event === 'deny') {
+          record(row, 'refused-use', 'An owner denied this pull request; an automatic allowance cannot override that answer');
           return { ok: false, approval: row };
         }
         db.update(approvals).set({ state: 'used', usedAt: now() }).where(eq(approvals.id, id)).run();
