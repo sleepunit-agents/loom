@@ -134,3 +134,9 @@ export function reviewSession(db: DataDatabase, cv: typeof conversations.$inferS
   if (origin && asked && !asked.target && asked.role?.id === BUILD_ROLE && jobMatchesConversation(origin, origin.cv) && origin.cv.agent === cv.agent &&
       origin.cv.project === cv.project && origin.cv.member === cv.member && origin.cv.direct === cv.direct) return origin.cv;
 }
+
+/** A note can reach a running session with an originating member thread. Frozen reviews stay isolated. */
+export function acceptsSessionNotes(db:DataDatabase,cv:typeof conversations.$inferSelect){
+  const request=reviewRequest(cv);
+  return !!request&&!request.target&&!!reviewThread(db,cv);
+}

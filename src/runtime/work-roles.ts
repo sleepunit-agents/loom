@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { householdId, slug } from '../slug.js';
+import { SHA256_HEX } from '../core/sha256-hex.js';
 import { lineName } from '../core/line-name.js';
 import type { ModelPurpose, ModelRole } from './placement.js';
 import { familyOf } from '../core/conversations/review-loop.js';
@@ -28,7 +29,7 @@ export function frozenRoleRevision(role: WorkRole) {
  * hash; recognize an added model anywhere, or a group appended to the previous list. */
 export function matchesFrozenRole(role: WorkRole, revision: string) {
   const withModels = (models: string[]) => roleRevision({ ...role, models });
-  if (/^[a-f0-9]{64}$/.test(revision)) {
+  if (SHA256_HEX.test(revision)) {
     return roleRevision(role) === revision || role.models.some((_,index) =>
       withModels(role.models.filter((_,i) => i !== index)) === revision || withModels(role.models.slice(0,index)) === revision);
   }

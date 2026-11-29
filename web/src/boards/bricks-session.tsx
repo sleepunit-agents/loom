@@ -21,8 +21,8 @@ const lasted = (from: string, to: number) => { const m = Math.max(0, Math.round(
  * and its final report once there is one (the server's sessionReport read); and why it failed, where it did. */
 export function Session({ params, form, act, raise }: BodyProps) {
   const conversation = words(params.session);
-  const read = useDataQuery<{ jobs: SessionJob[]; cv: { agent: string; label: string | null; venue: string } | null }>(
-    'query BrickSession($c:String!){jobs:conversationJobUsage(conversation:$c){id title state queuedAt usage{model harness tools{name count}}} cv:conversationsSingle(where:{id:{eq:$c}}){agent label venue}}',
+  const read = useDataQuery<{ jobs: SessionJob[]; sessionAcceptsNotes:boolean; cv: { agent: string; label: string | null; venue: string } | null }>(
+    'query BrickSession($c:String!){sessionAcceptsNotes(conversation:$c) jobs:conversationJobUsage(conversation:$c){id title state queuedAt usage{model harness tools{name count}}} cv:conversationsSingle(where:{id:{eq:$c}}){agent label venue}}',
     { c: conversation }, { keep: true });
   const job = [...(read.data?.jobs ?? [])].sort((a, b) => a.queuedAt.localeCompare(b.queuedAt)).at(-1);
   const agent = read.data?.cv?.agent ?? '';
@@ -83,7 +83,7 @@ export function Session({ params, form, act, raise }: BodyProps) {
         </Section>
       )}
       {!big && handoff && <SessionLatestStep conversation={conversation} job={job.id} />}
-      {big && handoff && running(job.state) && <form onSubmit={async e=>{
+      {big && read.data?.sessionAcceptsNotes && running(job.state) && <form onSubmit={async e=>{
         e.preventDefault(); if(!note.trim() || busy)return;
         setBusy(true);setError('');setSent(false);
         try { await memberOperation('conversation.sessionNote',{conversation,words:note});setNote('');setSent(true); }

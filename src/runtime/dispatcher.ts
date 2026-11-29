@@ -4,7 +4,7 @@
 import { PAIR_THREAD } from './pair-thread.js';
 import { BUILD_ROLE, frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewSession, reviewBriefExpired, NO_SECOND_FAMILY, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
 import { familyOf, secondSeatFamilies } from '../core/conversations/review-loop.js';
-import { placeByFamily } from './review-families.js';
+import { placeByFamily, REVIEW_USAGE_WAIT_MS } from './review-families.js';
 import { handoffDeadline } from '../core/conversations/handoff-words.js';
 import { commsKeepDays } from '../core/data/comms-days.js';
 import {eligibleModels,frozenRoleRevision,matchesFrozenRole,rolePurpose,roleRevision,type WorkRole} from './work-roles.js';
@@ -193,8 +193,8 @@ export class Dispatcher {
           const exhausted = loop?.seat === 2 && never.length > 0 && candidates.roles.every(role => never.includes(familyOf(role.harness) ?? ''));
           const reason = exhausted
             ? `${NO_SECOND_FAMILY} in role ${selected!.id}. Tried ${families!.join(', ')}. Seat one used ${never.join(', ')}.`
-            : loop && readingFailed && Date.parse(at) - Date.parse(job.queuedAt) >= 15 * 60_000
-              ? 'Review placement timed out after 15 minutes in the queue because account usage could not be read.' : undefined;
+            : loop && readingFailed && Date.parse(at) - Date.parse(job.queuedAt) >= REVIEW_USAGE_WAIT_MS
+              ? `Review placement timed out after ${REVIEW_USAGE_WAIT_MS / 60_000} minutes in the queue because account usage could not be read.` : undefined;
           const recorded = reason ? decision.map(entry => ({ ...entry, reason })) : decision;
           if (JSON.stringify(job.placementDecision) !== JSON.stringify(recorded))
             this.db.update(jobs).set({ placementDecision: recorded }).where(eq(jobs.id, job.id)).run();

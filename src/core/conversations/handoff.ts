@@ -6,7 +6,7 @@ import type { Viewer } from '../../policy.js';
 import {fileLoopApproval} from './review-result.js';
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
-import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
+import {acceptsSessionNotes,reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
 import {authorOf,buildSession,heldFindings,needsTwoFamilies,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
@@ -17,7 +17,7 @@ import {linkHandoffTickets} from './handoff-tickets.js';
 import {taskVisibility} from '../data/visibility.js';
 import {handoffPeersAssigned,handoffTarget} from './handoff-access.js';
 import {MESSAGE_WORDS_MAX} from './words.js';
-import {chainColumns,handoffWatchId,onward,setHandoffWatch,stopHandoffWatch,type Chain} from './wakes.js';
+import {briefChain,chainColumns,handoffWatchId,onward,setHandoffWatch,stopHandoffWatch,type Chain} from './wakes.js';
 /** A current native body hands a brief to another assigned agent. Labels and
  * parent place come from its live conversation, never from caller claims. */
 import {and,desc,eq,getTableColumns,inArray,like,sql} from 'drizzle-orm';
@@ -154,7 +154,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  };
  const noteSession=(viewer:Viewer,id:string)=>{
   const child=cvs.conversation(id);
-  if(!child||!buildSession(child)||!reviewThread(db,child))return;
+  if(!child||!acceptsSessionNotes(db,child))return;
   if(viewer.kind==='member'){
    const scope=sqlVisibility(viewer,['conversations']);
    if(!db.select({id:conversations.id}).from(conversations).where(and(eq(conversations.id,id),scope.conversations(getTableColumns(conversations)))).get())return;
@@ -188,15 +188,18 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const p=prepared as {job:string;sourceId:string;sealed:string;trace:()=>unknown};
    if(!db.select({id:jobs.id}).from(jobs).where(and(eq(jobs.id,p.job),eq(jobs.conversation,child.id),inArray(jobs.state,unendedJobStates))).get())throw new OperationError('conflict','That session has ended');
    const member=ctx.viewer.kind==='member';
+   const work=current(ctx.viewer);
+   const origin=work&&self?.chain?.(work);
+   const chain=origin&&work?onward(origin,work.cv.id):member&&ctx.viewer.id===child.member?briefChain(db,child.id):undefined;
    const item=cvs.send({conversation:child.id,toKind:'agent',to:child.agent,source:'handoff',sourceId:p.sourceId,fromKind:member?'person':'agent',
-    fromId:member?ctx.viewer.id:child.agent,onWordKind:'member',onWord:child.member!,member:child.member,project:child.project,agent:child.agent,words:p.sealed});
+    fromId:member?ctx.viewer.id:child.agent,...(chain?chainColumns(chain,child.member!):{onWordKind:'member' as const,onWord:member?ctx.viewer.id:child.member!}),member:child.member,project:child.project,agent:child.agent,words:p.sealed});
    p.trace();ctx.changed('inbox',item.id);ctx.changed('jobTrace',child.id);
    return {item:item.id};
   },
  }));
  operations.register(operation({name:'conversation.reviewHistory',write:false,doors:['http'],
   input:z.object({change:z.string().min(1).max(300)}).strict().describe('Read the completed rounds and retained finding and referee lines for the pull request this build session continues.'),
-  output:z.object({rounds:z.array(z.object({step:z.number(),seat:z.number().nullable(),kind:z.string(),family:z.string().nullable(),verdict:z.string().nullable(),lines:z.array(z.string())}))}),
+  output:z.object({rounds:z.array(z.object({contract:z.string().nullable(),step:z.number(),seat:z.number().nullable(),kind:z.string(),family:z.string().nullable(),verdict:z.string().nullable(),lines:z.array(z.string())}))}),
   may(viewer,input){const w=current(viewer);return !!w&&!!self?.ownerWork?.(w)&&ownChange(db,w.cv,input.change);},
   async prepare(input,ctx){
    const work=requireCurrent(ctx.viewer);

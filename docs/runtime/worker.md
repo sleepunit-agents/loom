@@ -2561,16 +2561,9 @@ session may merge. Each rule, and why it is so:
   (credentials, permission rules) follow point 5: they may merge on the loop and
   wait for Art's or Jonathan's go before they are installed, which loom does not
   enforce here.
-- A member can send a note from a running build's session brick. Its coordinator can
-  send the same mail with `conversation.sessionNote`. The session receives quoted
-  text and its trace records the note. The operation checks that the job is still
-  running when it writes.
 - When a build turn ends after receiving a BLOCKING round without asking for its
   successor, Loom flags the member. The notice identifies the change and the missing
   review or referee. When a change closes or merges, its pending merge cards are withdrawn.
-- The owner approval and pull bricks display retained ruling and finding lines for
-  the card. A replacement build session can read earlier rounds of its own change
-  through `conversation.reviewHistory`, including the retained contract.
 - **Shown on the pull brick.** Every round, the referee's included, is a row of
   "Loom's reviews" with its session chip, the reviewer's family and loom's count;
   a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No

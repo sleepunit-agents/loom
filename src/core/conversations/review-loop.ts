@@ -246,7 +246,7 @@ export function carriesMigration(db: DataDatabase, change: string): boolean {
 export function needsTwoFamilies(db: DataDatabase, change: string): boolean {
   const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
   return !files.length || files.length >= FILES_LISTED || files.some(({ path }) =>
-    migrationPath(path) || /(?:approval|permission|credential|sign[-_]?in|authenticat|secret|policy|review[-_]loop)/i.test(path)
+    migrationPath(path) || /(?:approval|permission|credential|sign[-_]?in|(?:^|[/_-])auth(?:[./_-]|$)|authenticat|secret|policy|review[-_](?:loop|families))/i.test(path)
       || /^src\/core\/conversations\/(?:review-|handoff\.)/.test(path));
 }
 

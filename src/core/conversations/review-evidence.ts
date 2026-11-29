@@ -3,6 +3,7 @@ import type { DataDatabase } from '../data/database.js';
 import { changeReviewRounds as rounds, inbox, jobs } from '../data/schema.js';
 import { commsKeepDays } from '../data/comms-days.js';
 import { handoffDeadline, handoffEnvelope } from './handoff-words.js';
+import { contractDeadline, openReviewContract } from './review-contract.js';
 import type { WordsKey } from './words.js';
 
 export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/\b(?:MUST-FIX|POLISH|WRONG)\b/i.test(line));
@@ -10,7 +11,7 @@ export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/\
 /** Each seat keeps only its own lines. Old referee rounds can still have their answer in the sealed result mail. */
 export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string,change:string,through:number,latestOnly:boolean,retain?:(at:number)=>void,scope?:{member:string|null;agent:string;project:string|null}){
   const rows=db.select({job:rounds.job,step:rounds.step,kind:rounds.kind,seat:rounds.seat,family:rounds.family,ruling:rounds.ruling,
-    verdict:rounds.verdict,at:rounds.completedAt,words:rounds.openFindings,conversation:jobs.conversation,member:jobs.member,project:jobs.project,agent:jobs.agent})
+    verdict:rounds.verdict,at:rounds.completedAt,contract:rounds.contract,words:rounds.openFindings,conversation:jobs.conversation,member:jobs.member,project:jobs.project,agent:jobs.agent})
     .from(rounds).innerJoin(jobs,eq(jobs.id,rounds.job)).where(and(eq(rounds.change,change),lte(rounds.step,through),isNotNull(rounds.completedAt)))
     .orderBy(asc(rounds.step),asc(rounds.seat)).all();
   const latest=Math.max(0,...rows.filter(row=>row.kind==='review').map(row=>row.step!));
@@ -38,7 +39,9 @@ export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string
         }
       }catch{ /* Unreadable or expired evidence leaves the verdict visible. */ }
     }
-    result.push({step:row.step!,kind:row.kind,seat:row.seat,family:row.family,verdict:row.ruling??row.verdict,lines});
+    const contract=scope?await openReviewContract(db,key,row.contract,now):null;
+    if(contract!==null)retain?.(contractDeadline(row.contract,commsKeepDays(db)));
+    result.push({contract,step:row.step!,kind:row.kind,seat:row.seat,family:row.family,verdict:row.ruling??row.verdict,lines});
   }
   return result;
 }

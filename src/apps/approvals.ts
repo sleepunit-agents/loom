@@ -64,7 +64,7 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
   return {
     /** `loopStop`: the review loop's own stop card (review-result.ts, fileLoopApproval). Only that caller passes it; the
      * service writes it on the immutable request event, which no request input can, so a card's words never make one. */
-    request(input: ApprovalRequest, machineOwner?: string, literalShell = false, loopStop = false) {
+    request(input: ApprovalRequest, machineOwner?: string, literalShell = false, loopStop = false, evidenceStep?: number) {
       const value = request.parse(input);
       if (value.kind === 'merge' && !parseMergeTarget(value.target)) throw new Error('A merge approval must name one exact commit');
       if ((value.kind === 'setting' || value.kind === 'dangerous') && (!value.operation || !value.changeSummary)) throw new Error('A proposed change needs an operation and before/after summary');
@@ -77,8 +77,13 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
           fromKind: 'agent', fromId: row.agent, conversation: row.conversation, project: row.project, agent: row.agent, member: row.member,
           words: row.ask, why: row.why, answers: 'yes-no', ifYes: row.ifYes, ifNo: row.ifNo,
           waitsOnKind: 'approval', waitsOnId: row.id, refs: [row.id] });
-        record(row, 'request', literalShell ? shellCommandRecord : loopStop && row.kind === 'merge' ? loopStopRecord : ''); return row;
+        record(row, 'request', literalShell ? shellCommandRecord : loopStop && row.kind === 'merge' ? loopStopRecord : evidenceStep ? 'Review loop evidence through step '+evidenceStep : ''); return row;
       });
+    },
+    retainLoopEvidence(id:string,step:number){
+      const note='Review loop evidence through step '+step;
+      if(!db.select({seq:approvalRecord.seq}).from(approvalRecord).where(and(eq(approvalRecord.approval,id),eq(approvalRecord.note,note))).get())
+        record(get(id),'request',note);
     },
     /** A deduplicated request keeps its own retry identity on the existing card, without answering it. */
     retainRequestReceipt(id: string, key: string) {

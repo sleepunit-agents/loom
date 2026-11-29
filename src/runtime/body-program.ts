@@ -310,6 +310,10 @@ export async function bodyProgram(input: {
       const activity = 'If you claim a project ticket, post meaningful updates for its readers through loom_command work.postUpdate. Use input {"task":"t-17","post":{"action":"open","title":"…","words":"…"}}. Save value.thread with the ticket checkpoint and reply there with {"action":"reply","thread":"…","words":"…"}. Give each update a stable command id and reuse it on retry. Share only information for the project audience.';
       context.unshift(activity); continued.unshift(activity);
     }
+    if(job.review && !frozen && job.venue==='handoff'){
+      const history='If you are continuing a build, call conversation.reviewHistory with {change:"github:owner/repo#7"} for the earlier contracts, findings and referee rulings on your pull request.';
+      context.unshift(history);continued.unshift(history);
+    }
     if(coordinating){
       const activity = 'Post a short update to your agent card when you pick up work, discover something worth sharing, or finish. Use loom_command with operation "conversation.activityPost", a distinct id for each post (reuse it on retry), and input {"action":"open","words":"…","title":"…"} for a new activity. Write the post in your own voice. Give it a short thread title that summarizes what you picked up. Rename it later if the work takes a clearer shape. Keep value.thread from the receipt. Reply with {"action":"reply","thread":"…","words":"…"} or rename with {"action":"rename","thread":"…","title":"…"}. Attach related work with optional refs such as ["t-17","github:house/loom#7"] on an opener or reply. Returning to an activity? Reply to its thread.';
       context.unshift(activity);continued.unshift(activity);
@@ -320,7 +324,7 @@ export async function bodyProgram(input: {
         'When the work is for one or more tickets, also give tickets, a list of their ids such as ["t-17"]: loom records the session against each so the ticket can show the work done for it later. An id you cannot read refuses the handoff. Loom never reads ticket ids out of words.',
         'Make words self-contained. Include the repository and commit for repository work. To schedule a role or Codex job, supply notBefore as a UTC timestamp within the private brief retention period.',
         'When conversation.handoffOptions reports frozenReviews.available, have a pull request or a commit reviewed with conversation.review, not a role handoff: input {"clientId":"…","label":"…","target":{"change":"owner/repo#7"} or {"repository":"owner/repo","commit":"<full 40-character id>"},"contract":"…"}. Loom pins the exact commit and its diff, gives the reviewer a read-only copy and no credential that can push, and returns its answer here with the verdict it filed. In contract give only what to review against (the ticket, the spec section, the acceptance criteria), never your own reasoning about the change.',
-        'Role and Codex results return to this thread. Check progress with conversation.handoffStatus, passing value.conversation from the receipt as input.conversation. To cancel a scheduled handoff before it gets a job, call conversation.handoffCancel with the same child conversation. For help inside this job, use native subagents when your harness provides them.',
+        'Role and Codex results return to this thread. Check progress with conversation.handoffStatus, passing value.conversation from the receipt as input.conversation. Use conversation.sessionNote with {conversation,words} to send a quoted update to your running build. To cancel a scheduled handoff before it gets a job, call conversation.handoffCancel with the same child conversation. For help inside this job, use native subagents when your harness provides them.',
       ].join(' ');
       context.unshift(delegation);continued.unshift(delegation);
     }

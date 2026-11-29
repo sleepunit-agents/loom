@@ -30,9 +30,9 @@ const files=[{path:'src/pump.ts',additions:2,deletions:1}];
 
 /** A household whose agent has three model families, a pull request of its own for ticket t-1781, and a build session for
  * that ticket, running, that drives the pull request's loop. `families` names the harnesses signed in on the worker. */
-async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy'], models = role.models){
+async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy'], models = role.models, initialFiles=files){
  // What loom's poll of GitHub reads: the pull request as the test last set it, so a poll never moves it back.
- const pulls=new Map<string,ReturnType<typeof fixtureChange>>([[change,fixtureChange({files})]]);
+ const pulls=new Map<string,ReturnType<typeof fixtureChange>>([[change,fixtureChange({files:initialFiles})]]);
  const f=await bodyFixture(clean,{workRoles:[{...role,models}],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
   {model:'rev-claude',provider:'openai',harness:'claude',series:'rev'},{model:'rev-codex',provider:'openai',harness:'codex',series:'rev'},{model:'rev-gemini',provider:'openai',harness:'agy',series:'rev'}],
   changes:{read:async()=>[...pulls.values()],reviewBindings:{acme:'github-acme'},reviewBase:async()=>base}});
@@ -53,7 +53,7 @@ async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','c
  db.insert(s.agentAccounts).values({agent:'art',service:'github',login:'art-bot'}).run();
  db.insert(s.tasks).values({id:ticket,title:'Double the fictional pump rate',project:'pond',ownerKind:'household',createdByKind:'member',createdBy:'alice',createdAt:now(),changedAt:now()}).run();
  const put=(pull:ReturnType<typeof fixtureChange>)=>{pulls.set(pull.id,pull);return root.services.changes.put(pull);};
- put(fixtureChange({files}));
+ put(fixtureChange({files:initialFiles}));
  db.insert(s.secrets).values({name:'github-acme',description:'Fictional forge credential',changedAt:now(),changedBy:'alice'}).run();
  db.insert(s.secretChanges).values({id:'github-acme-added',secret:'github-acme',action:'add',by:'alice',at:now()}).run();
  root.writes.run(()=>root.services.secrets.requests.setRule({secret:'github-acme',answer:'auto',minutes:5,agents:[{agent:'art',when:'at_start'}]}));
@@ -219,6 +219,24 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  const cards=f.db.select().from(s.approvals).all();
  expect(cards).toHaveLength(1);
  expect(cards[0]).toMatchObject({kind:'merge',target:`${change}@${f.head()}`,agent:'art',conversation:f.build,askedFrom:f.build,member:'alice',project:'pond',state:'pending'});
+ const evidence=async(token:string)=>{const resp=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},
+  body:JSON.stringify({query:'query($id:String!){loopApprovalEvidence(approval:$id){words}}',variables:{id:cards[0].id}})});return (await resp.json()).data?.loopApprovalEvidence;};
+ const owner=await evidence(bodyCredentials.member);
+ expect(owner).toHaveLength(1);
+ expect(owner[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
+ expect(owner[0].words).toContain('- MAJOR src/pump.ts:10 the rate is wrong.');
+ expect(owner[0].words).toContain('codex');
+ const bob='n'.repeat(64);
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(bob),label:'Other member',kind:'owner',member:'bob',createdAt:f.now()}).run();
+ expect(await evidence(bob)).toEqual([]);
+ const continued=f.root.services.conversations.open({agent:'art',member:'alice',project:'pond',venue:'handoff',place:reviewPlace('job','continued',{id:'build',revision:'r1'}),label:'Continued',direct:false});
+ f.db.insert(s.conversationTasks).values({conversation:continued.id,task:ticket}).run();
+ f.db.update(s.jobs).set({conversation:continued.id}).where(eq(s.jobs.id,'build-job')).run();
+ const history=await f.op('conversation.reviewHistory',{change},'past-rounds');
+ expect(history.status,JSON.stringify(history.body)).toBe(200);
+ expect(JSON.stringify(history.body.value)).toContain(CONTRACT);
+ expect(JSON.stringify(history.body.value)).toContain('MUST-FIX src/pump.ts:10 a real defect.');
+ f.db.update(s.jobs).set({conversation:f.build}).where(eq(s.jobs.id,'build-job')).run();
  // No fifth round from the session, and the rule is the owner's, not the loop's.
  const fifth=await f.ask({},'r-fifth');
  expect(fifth.status).toBe(409);expect(JSON.stringify(await fifth.json())).toContain('no further round');
@@ -800,4 +818,36 @@ it('tells the member once when a build ends after a blocking verdict without ask
  await end();await end();
  expect(notices()).toHaveLength(1);
  expect(notices()[0].words).toContain('did not request the next review round');
+});
+
+it('raises a medium approval-code review and preserves its two-family receipt on retry',async()=>{
+ const f=await fixture(undefined,undefined,[{path:'src/apps/approval-rules.ts',additions:1,deletions:1}]);
+ expect(f.db.select({path:s.changeFiles.path}).from(s.changeFiles).all()).toEqual([{path:'src/apps/approval-rules.ts'}]);
+ const request={tier:'medium',clientId:'sensitive'};
+ const response=await f.ask(request,'first');
+ expect(response.status,JSON.stringify(await response.clone().json())).toBe(200);
+ const first=(await response.json()).value;
+ expect(first).toMatchObject({tier:'high',reason:expect.stringContaining('two model families'),second:{conversation:expect.any(String)}});
+ expect((await (await f.ask(request,'again')).json()).value).toEqual(first);
+ f.clock.advance(60000);f.alive();
+ const a=await f.next('seat-one'),b=await f.next('seat-two');
+ expect([a.conversation,b.conversation]).toEqual([first.conversation,first.second.conversation]);
+ expect(a.harness).not.toBe(b.harness);
+});
+
+it('delivers a member and coordinator note as quoted mail and sealed trace entries while the build runs',async()=>{
+ const f=await fixture();
+ f.db.update(s.jobs).set({state:'running',endedAt:null,heardAt:f.now()}).where(eq(s.jobs.id,'job')).run();
+ for(const [token,words] of [[bodyCredentials.member,'Member update'],[bodyCredentials.body,'Coordinator update']]){
+  const input={conversation:f.build,words};
+  const sent=await f.op('conversation.sessionNote',input,words,token);
+  expect(sent.status,JSON.stringify(sent.body)).toBe(200);
+  expect((await f.op('conversation.sessionNote',input,words,token)).body.value).toEqual(sent.body.value);
+  const item=f.db.select().from(s.inbox).where(eq(s.inbox.id,String(sent.body.value?.item))).get()!;
+  expect(item.conversation).toBe(f.build);
+  expect(await f.key.open(Buffer.from(handoffEnvelope(item.words)!.cipher,'base64'))).toContain(JSON.stringify(words));
+ }
+ expect(f.db.select().from(s.jobTrace).where(eq(s.jobTrace.job,'build-job')).all()).toHaveLength(2);
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'build-job')).run();
+ expect((await f.op('conversation.sessionNote',{conversation:f.build,words:'Late'},'late',bodyCredentials.member)).status).toBe(409);
 });
