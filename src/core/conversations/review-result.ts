@@ -1,3 +1,4 @@
+import { BUILD_ROLE } from './review-place.js';
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
@@ -207,6 +208,32 @@ export function reviewEndReason(job:Pick<typeof jobs.$inferSelect,'state'|'exitC
   return job.state==='lost'?'worker contact was lost':job.state==='stopped'?'the job was stopped':stage?(why?stage+': '+why:stage):why??'the job ended without returning findings';
 }
 
+/** A build can finish its fix after the parent's once-only watch fired on an earlier turn.
+ * Tell the member when this turn received the last blocking round and never requested its successor.
+ * Read the admitted verdict mail, not the build's reply or an assumption that GitHub already saw its push. */
+function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: string) {
+  if (!cv.member || reviewRequest(cv)?.role?.id !== BUILD_ROLE) return;
+  const { db } = service;
+  const received = db.select({ source: inbox.sourceId }).from(inbox).where(and(eq(inbox.job, job),
+    eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), like(inbox.sourceId, 'review:%'))).all();
+  for (const { source } of received) {
+    const child = db.select().from(conversations).where(eq(conversations.id, source!.slice('review:'.length))).get();
+    const request = child && reviewRequest(child);
+    if (!request?.loop || !request.target?.change || reviewSession(db, child!)?.id !== cv.id) continue;
+    const pull = db.select().from(changes).where(eq(changes.id, request.target.change)).get();
+    if (pull?.state !== 'open' || pull.project !== cv.project || pull.agent !== cv.agent) continue;
+    const steps = loopSteps(db, pull.id), last = steps.at(-1);
+    if (last?.step !== request.loop.step || last.outcome !== 'BLOCKING') continue;
+    const next = nextStep(steps);
+    if (next.kind !== 'review' && next.kind !== 'referee') continue;
+    service.threads.conversations.send({ toKind: 'person', to: cv.member, member: cv.member,
+      project: cv.project, agent: cv.agent, source: 'notice', fromKind: 'unknown',
+      sourceId: JSON.stringify(['review-loop-stopped', cv.id, pull.id, last.step]),
+      words: `The build session ended after receiving BLOCKING round ${last.step} for ${pull.repository}#${pull.number}. It did not request the next ${next.kind === 'referee' ? 'referee' : 'review round'}. Resume the build session to request it at the current head.`,
+      refs: [cv.id, pull.id] });
+  }
+}
+
 /** `late`: the sweep's filing of a frozen review left unfiled (unfiledFrozenReviewEnds): no verdict, whatever it says. */
 export async function reportReviewEnd(service:CommsMessages, id:string, allowed:(member:string,agent:string,project:string|null)=>boolean,
   commit:(write:()=>void)=>void, late=false) {
@@ -237,7 +264,7 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
       return worker+' returned no result for “'+cv.label+'”'+(placementReason?'. '+placementReason:' ('+reason+').');})();
   const deliver=await prepareSessionEnd(service,cv,thread,job,end.words+'\n\n'+said,facts);
   // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
-  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id)deliver();});
+  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,id);}});
 }
 
 /** A frozen review's ending, filed and relayed once its job has ended, whichever way it ended (Jobs.end tells loom of

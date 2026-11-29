@@ -735,3 +735,17 @@ it('reports approval filing failure truthfully and retries the still-pending res
  expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
  expect(mailed(f,final.receipt.conversation)).toHaveLength(1);expect(failures()).toHaveLength(1);
 });
+
+it('tells the member once when a build ends after a blocking verdict without asking again',async()=>{
+ const f=await fixture(),one=await round(f,{},blocking(1),'unanswered-round');
+ f.push();
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,'build-job')).run();
+ const end=()=>reportAgain(f,'build-job');
+ const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().filter(row=>row.words?.includes('BLOCKING round'));
+ await end();
+ expect(notices()).toHaveLength(0); // The verdict is still waiting to start the fix turn.
+ f.db.update(s.inbox).set({job:'build-job',state:'done'}).where(eq(s.inbox.id,mailed(f,one.receipt.conversation)[0].id)).run();
+ await end();await end();
+ expect(notices()).toHaveLength(1);
+ expect(notices()[0].words).toContain('did not request the next review round');
+});

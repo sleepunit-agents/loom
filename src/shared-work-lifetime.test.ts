@@ -46,3 +46,14 @@ it.each(['head','project'] as const)('does not reset a cached change whose %s ch
  const f=await fixture();f.db.update(changes).set(label==='head'?{headCommit:'b'.repeat(40)}:{project:'other'}).run();
  f.setTime(f.now()+60000);f.drain();expect(f.db.select().from(approvals).get()?.state).toBe('expired');expect(f.db.select().from(changes).get()?.waitingOn).toBe('agent');
 });
+
+it.each(['closed','merged'] as const)('withdraws pending merge cards on every head of a %s pull',async state=>{
+ const f=await fixture(),priorHead='b'.repeat(40);
+ const ask=(target:string)=>f.service.request({...f.card,target,conversation:f.thread.conversation});
+ const pending=ask(f.card.target.replace(/@.+$/,'@'+priorHead)),other=ask(f.card.target.replace('#1@','#10@'));
+ f.writes.run(()=>f.db.update(changes).set({state}).run());
+ f.drain();
+ expect(f.service.get(pending.id).state).toBe('withdrawn');
+ expect(f.service.record(pending.id).map(row=>row.event)).toEqual(['request','withdraw']);
+ expect(f.service.get(other.id).state).toBe('pending');
+});
