@@ -412,14 +412,16 @@ it.each(['blocking','pending','migration','no-verdict','second-fix','denied','cl
  resolve.mockRestore();
 });
 
-it('serializes concurrent high-tier completion: exactly one final mail and migration approval, including duplicate delivery',async()=>{
+it.each(['clear','none'] as const)('serializes concurrent high-tier completion: exactly one final mail and approval, including duplicate delivery (%s)',async(mode)=>{
  const f=await fixture();
  f.put(fixtureChange({files:[...files,{path:'migrations/001.sql',additions:1,deletions:0}]}));
+ if(mode==='none')await round(f,{},'No verdict.','prior-none');
  const receipt=(await (await f.ask({tier:'high'},'together')).json()).value as {conversation:string;second:{conversation:string}};
  f.clock.advance(60_000);f.alive();
  const first=await f.next('concurrent-first'),second=await f.next('concurrent-second');
  expect([first.conversation,second.conversation]).toEqual([receipt.conversation,receipt.second.conversation]);
- await runBody(f,first,'VERDICT: CLEAR');await runBody(f,second,'VERDICT: CLEAR');
+ const reply=mode==='clear'?'VERDICT: CLEAR':'No verdict.';
+ await runBody(f,first,reply);await runBody(f,second,reply);
  // Both endings must have prepared against the same pending state before either may commit.
  let arrivals=0,release!:()=>void;
  const barrier=new Promise<void>(resolve=>{release=resolve;});
@@ -430,9 +432,9 @@ it('serializes concurrent high-tier completion: exactly one final mail and migra
  f.gate(async()=>{});
  const words=await Promise.all([opened(f,first.conversation),opened(f,second.conversation)]);
  expect(words.filter(word=>word.includes('other seat of this round is still running'))).toHaveLength(1);
- expect(words.filter(word=>word.includes('Loom filed it as one'))).toHaveLength(1);
+ expect(words.filter(word=>word.includes(mode==='clear'?'Loom filed it as one':'Loom filed the merge as an approval'))).toHaveLength(1);
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`}]);
- expect(store(f).filter(row=>row.completedAt!==null)).toHaveLength(2);
+ expect(store(f).filter(row=>row.completedAt!==null)).toHaveLength(mode==='clear'?2:3);
  await Promise.all([finish(first.id,'end-first'),finish(second.id,'end-second')]);
  expect(mailed(f,first.conversation)).toHaveLength(1);expect(mailed(f,second.conversation)).toHaveLength(1);
  expect(f.db.select().from(s.approvals).all()).toHaveLength(1);

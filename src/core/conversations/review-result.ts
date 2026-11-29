@@ -1,7 +1,7 @@
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
-import { approvals, changes, conversations, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
+import { approvals, changes, changeReviewRounds, conversations, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
 import type { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
 import { jobMatchesConversation,reviewRequest,reviewThread,reviewBriefExpired,REVIEW_ROLE_CHANGED } from './review-place.js';
@@ -217,6 +217,8 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
   //  - it is already filed: a filed record holds no answer (its CHECK), and its round was filed in the same write.
   // A write that finds the record moved under it (a late answer or tree, never seen: both need a claimed job) is
   // decided again from what is there now; one that keeps moving throws, and is asked again (shared-root.ts).
+  const loopSnapshot=(change:string)=>JSON.stringify([loopSteps(db,change),db.select({job:changeReviewRounds.job,completedAt:changeReviewRounds.completedAt,
+    verdict:changeReviewRounds.verdict,ruling:changeReviewRounds.ruling}).from(changeReviewRounds).where(eq(changeReviewRounds.change,change)).orderBy(changeReviewRounds.job).all()]);
   for(let attempt=0;attempt<3;attempt++){
     const job=db.select().from(jobs).where(eq(jobs.id,ended.id)).get();
     if(!job||!(ENDED as readonly string[]).includes(job.state))return;
@@ -246,7 +248,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const {openFindings:_sealed,...asFiled}=kept;
     // Encryption yields: another seat can finish before this write. Compare the whole loop snapshot
     // inside the write and prepare again if it moved, so exactly the final seat announces completion.
-    const snapshot=loop&&target.change?JSON.stringify(loopSteps(db,target.change)):undefined;
+    const snapshot=loop&&target.change?loopSnapshot(target.change):undefined;
     const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...asFiled}):undefined;
     const told=steps&&loop?await loopTold(service,target,steps,{job:job.id,family:kept.family,lines:(lines??[]).map(one=>one.line)}):undefined;
     const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
@@ -258,7 +260,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       const now=record();
       if(now?.filedAt){filed=true;return;}
       if((now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
-      if(snapshot!==undefined&&target.change&&JSON.stringify(loopSteps(db,target.change))!==snapshot)return;
+      if(snapshot!==undefined&&target.change&&loopSnapshot(target.change)!==snapshot)return;
       const at=service.now();
       db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
