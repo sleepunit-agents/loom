@@ -181,8 +181,8 @@ export function commsQueryFields(service: CommsQueries): GraphQLFieldConfigMap<u
   // A wake's marker (wakes.ts): loom's fixed facts about what woke the conversation, and on whose word it works.
   const wake = new GraphQLObjectType({ name: 'CommsWakeView', fields: {
     event: { type: new GraphQLNonNull(GraphQLString) }, trigger: { type: new GraphQLNonNull(GraphQLString) },
-    ...Object.fromEntries(['outcome', 'change', 'session', 'word', 'chainAt'].map(name => [name, { type: GraphQLString }])),
-    number: { type: GraphQLInt }, links: { type: GraphQLInt }, capped: { type: GraphQLBoolean },
+    ...Object.fromEntries(['outcome', 'change', 'session', 'word', 'chainAt', 'held'].map(name => [name, { type: GraphQLString }])),
+    number: { type: GraphQLInt }, links: { type: GraphQLInt },
   } });
   const message = new GraphQLObjectType<MessageView, { viewer: Viewer }>({ name: 'CommsMessageView', fields: {
     wake: { type: wake, resolve: row => wakeFacts(row) },

@@ -14,21 +14,20 @@
  * works on that member's word, as if they had just spoken; mail on no chain (a schedule nobody in a chain asked for,
  * a guest, a bridge message) never does. */
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, notInArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, like } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns, conversationTasks, changeTasks } from '../data/schema.js';
+import { changeChecks, changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
+import { frozenReview, reviewRequest } from './review-place.js';
+import { COMMIT } from '../../apps/merge-target.js';
 import { appendThreadMessage } from './message-store.js';
 import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/triggers.js';
 
-/** How many wakes one conversation takes on a chain's word in an hour. A review loop round is one or two wakes (a
- * verdict per seat), a handed-off session one, a watched pull request one: the busiest chain seen so far (the
- * review loop on #2398, four rounds with two seats and a referee, beside its build session) made well under one
- * every ten minutes. Twelve is one every five minutes, on average, for a whole hour: room for real work, and a
- * stop within the hour for two bodies that keep waking each other. Past it a wake is still delivered and drawn,
- * but on no chain. Its turn works on the member's word as any turn in their conversation does, so it may report,
- * answer a peer or note its own body; but every door that sets a watch asks for the chain (a role or Codex handoff,
- * conversation.review, a pull-request watch), so nothing it does can wake the conversation again until the member
- * writes. The cap bounds wakes, not the member's word. */
+/** How many wakes one conversation takes in an hour. A review loop round is one or two wakes (a verdict per seat), a
+ * handed-off session one, a watched pull request one: the busiest chain seen so far (the review loop on #2398, four
+ * rounds with two seats and a referee, beside its build session) made well under one every ten minutes. Twelve is one
+ * every five minutes, on average, for a whole hour: room for real work, and a stop within the hour for two bodies that
+ * keep waking each other. Past it a watch still fires (it is once-only) and its marker is drawn, saying it did not wake
+ * the conversation, but no mail is sent: nothing starts a turn, on anybody's word, until the member writes there. */
 export const WAKES_PER_HOUR = 12;
 const HOUR_MS = 60 * 60_000;
 
@@ -98,34 +97,34 @@ export function briefChain(db: DataDatabase, child: string): Chain | undefined {
   return brief ? parse(brief) : undefined;
 }
 
-/** How many wakes this conversation has had in the hour before `now`: watches that fired into it. */
+/** The word a handed-off conversation's brief carried, if any: what its results carry back when they are on no chain. */
+export function briefWord(db: DataDatabase, child: string): { kind: 'member' | 'outside'; id: string } | undefined {
+  const brief = db.select({ kind: inbox.onWordKind, id: inbox.onWord }).from(inbox).where(and(eq(inbox.conversation, child), eq(inbox.source, 'handoff'),
+    eq(inbox.toKind, 'agent'), eq(inbox.fromKind, 'agent'))).orderBy(asc(inbox.seq)).limit(1).get();
+  return brief?.kind && brief.id ? { kind: brief.kind, id: brief.id } : undefined;
+}
+
+/** The trigger log row written in the write that delivers a wake's mail: what the hourly cap counts. A watch that fired
+ * without waking (past the cap, or set on no chain) has none. */
+export const WOKE_LOG = 'woke';
+export const logWoke = (db: DataDatabase, at: string, trigger: string, item: string): void => logTrigger(db, at, trigger, WOKE_LOG, item);
+/** How many wakes this conversation has had in the hour before `now`: watches whose firing put mail in its inbox. */
 export function wakesInHour(db: DataDatabase, conversation: string, now: string): number {
   const since = new Date(Date.parse(now) - HOUR_MS).toISOString();
   return db.select({ seq: triggerLog.seq }).from(triggerLog).innerJoin(triggers, eq(triggers.id, triggerLog.trigger))
-    .where(and(eq(triggers.conversation, conversation), or(eq(triggerLog.event, 'reply-wake'),
-      and(eq(triggerLog.event, 'fired'), notInArray(triggers.id, db.select({id: triggerLog.trigger}).from(triggerLog).where(eq(triggerLog.event, 'reply-ended'))))), gte(triggerLog.at, since),
-      inArray(triggers.sourceKind, ['job', 'pull-request']), like(triggers.watches, '%:%'))).all()
-    .length;
+    .where(and(eq(triggers.conversation, conversation), eq(triggerLog.event, WOKE_LOG), gte(triggerLog.at, since))).all().length;
 }
-/** The chain a wake into this conversation carries, or nothing: none when the watch was set on no chain, and none when
- * the conversation has had WAKES_PER_HOUR wakes in the last hour (`capped`). Asked before the wake is counted. */
-export function wakeChain(db: DataDatabase, conversation: string, now: string, chain: Chain | undefined): { chain?: Chain; capped: boolean } {
-  if (!chain) return { capped: false };
-  return wakesInHour(db, conversation, now) >= WAKES_PER_HOUR ? { capped: true } : { chain, capped: false };
+/** Why a watch's firing wakes nobody, or nothing when it wakes the conversation: `unchained` when it carries no member's
+ * chain (a watch set on none), `capped` when the conversation has had WAKES_PER_HOUR wakes in the last hour. A wake that
+ * is held sends no mail at all (deliverWake), so no turn runs on anybody's word. Asked before the wake is counted. */
+export function wakeHeld(db: DataDatabase, conversation: string, now: string, chain: Chain | undefined): 'unchained' | 'capped' | undefined {
+  if (!chain) return 'unchained';
+  return wakesInHour(db, conversation, now) >= WAKES_PER_HOUR ? 'capped' : undefined;
 }
+/** The member's notice when the cap holds a wake: the one place they hear the loop has stopped. */
+export const cappedWords = (conversation: string, what: string): string =>
+  `Conversation ${conversation} has had ${WAKES_PER_HOUR} wakes in the last hour, so ${what} did not wake it: loom sent no mail and nothing runs there until you write there again.`;
 
-// A reply can reach the parent before its job ends. Count it at delivery,
-// count a separate failure wake, but never count a clean end again. The receipt keeps the relay decision for the end marker.
-export function recordReplyWake(db: DataDatabase, child: string, at: string, capped: boolean) {
-  const watch = handoffWatch(db, child);
-  if (watch) logTrigger(db, at, watch.id, 'reply-wake', capped ? 'capped' : 'delivered');
-}
-export function finishReplyWake(db: DataDatabase, child: string, at: string): boolean {
-  const receipt = db.select({note:triggerLog.note}).from(triggerLog).where(and(eq(triggerLog.trigger,handoffWatchId(child)),
-    eq(triggerLog.event,'reply-wake'))).get();
-  if (receipt) logTrigger(db, at, handoffWatchId(child), 'reply-ended', 'Clean end of the relayed reply');
-  return receipt?.note === 'capped';
-}
 /** The fixed facts a wake marker shows: ids and loom's own words, never anybody's. Kept in the marker's `tool` column
  * as JSON; the page draws "Woken · #2401 merged · 11:42", with chips to the pull request and the session, and on
  * whose word the chain runs. */
@@ -136,10 +135,11 @@ export type WakeFacts = {
    * (done, failed, lost, stopped); for a review its verdict (CLEAR, BLOCKING, SHIP, FIX, NONE). */
   outcome?: string;
   change?: string; number?: number; session?: string; trigger: string;
-  /** The member on whose word the woken turn works, and when their chain started; absent when the wake is on no chain. */
+  /** The member on whose word the woken turn works, and when their chain started: present exactly when loom sent the
+   * wake's mail. */
   word?: string; chainAt?: string; links?: number;
-  /** The conversation had WAKES_PER_HOUR wakes in the hour: this one is on nobody's word. */
-  capped?: true;
+  /** Why loom sent no mail, so nothing ran (wakeHeld): past the hourly cap, or a watch set on no chain. */
+  held?: 'capped' | 'unchained';
 };
 export const markerClient = (trigger: string): string => 'wake:' + trigger;
 /** Read a marker's facts back, for the page: only a loom notice with the marker's tool and client id is one. */
@@ -148,8 +148,9 @@ export function wakeFacts(row: Pick<typeof messages.$inferSelect, 'kind' | 'send
   try { const facts = JSON.parse(row.tool) as WakeFacts; return typeof facts?.event === 'string' && typeof facts.trigger === 'string' ? facts : null; }
   catch { return null; }
 }
-/** Draw a wake in the conversation: a `wake` turn and a marker in its thread, once per watch (the marker's client id
- * is the watch's). Nothing when the conversation has no thread (only a loom conversation has one). */
+/** Draw a wake in the conversation: a marker in its thread, once per watch (the marker's client id is the watch's), and
+ * a `wake` turn when loom sent its mail (`item`). A held wake (facts.held) is drawn with no turn: nothing woke. Nothing
+ * when the conversation has no thread (only a loom conversation has one). */
 export function drawWake(db: DataDatabase, at: string, conversation: string, facts: WakeFacts, item: string | null, turn = true): void {
   const thread = db.select({ id: threads.id }).from(threads).where(eq(threads.conversation, conversation)).get();
   if (!thread) return;
@@ -159,7 +160,7 @@ export function drawWake(db: DataDatabase, at: string, conversation: string, fac
     tool: JSON.stringify(facts), inboxItem: item}, [facts.trigger, facts.change, facts.session].filter((id): id is string => !!id));
   // A schedule's firing records its own wake turn (Conversations.send, `turn` false); a session's end is recorded here.
   const cv = db.select({ turnCount: conversations.turnCount }).from(conversations).where(eq(conversations.id, conversation)).get();
-  if (!cv || !turn) return;
+  if (!cv || !turn || !item) return;
   db.insert(turns).values({ conversation, seq: cv.turnCount + 1, at, kind: 'wake', fromKind: 'schedule', fromId: facts.trigger }).run();
   db.update(conversations).set({ turnCount: cv.turnCount + 1, lastAt: at }).where(eq(conversations.id, conversation)).run();
 }
@@ -184,6 +185,26 @@ export function stopHandoffWatch(db: DataDatabase, at: string, child: string, wh
   if (!watch) return;
   stoppedOutside(db, at, watch.id, why);
 }
+/** Deliver a session's end or a review's verdict to the conversation that watched it, in the write that files it: the
+ * one rule for every such wake. Only a standing watch wakes anybody: it fires here, once. Then the wake is held
+ * (wakeHeld: no chain, or past the cap) or loom sends its mail (`send`, given the chain's inbox columns), logs it
+ * `woke` and draws the marker on it. A held wake sends no mail, draws its marker as held, and past the cap tells the
+ * member. Answers the mail, or nothing: no watch standing (stopped, fired already, never set) is no wake and no mail. */
+export function deliverWake(db: DataDatabase, at: string, input: { parent: string; child: Pick<typeof conversations.$inferSelect, 'id' | 'label' | 'member'>;
+  event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string): void;
+  send(columns: ReturnType<typeof chainColumns>): typeof inbox.$inferSelect }): typeof inbox.$inferSelect | undefined {
+  const watch = handoffWatch(db, input.child.id);
+  if (!watch || !input.child.member) return undefined;
+  firedOutside(db, at, watch.id, input.event);
+  const brief = briefChain(db, input.child.id), chain = brief && onward(brief, input.child.id);
+  const held = wakeHeld(db, input.parent, at, chain);
+  const item = held ? undefined : input.send(chainColumns(chain!, input.child.member));
+  if (item) logWoke(db, at, watch.id, item.id);
+  if (held === 'capped') input.tell(cappedWords(input.parent, `the end of “${input.child.label}”`));
+  drawWake(db, at, input.parent, { ...input.facts, session: input.child.id, trigger: watch.id,
+    ...(item ? { word: input.child.member, chainAt: chain!.startedAt, links: chain!.chain.length } : { held }) }, item?.id ?? null);
+  return item;
+}
 /** The chain a trigger was set inside, kept in its log (CHAIN_LOG). */
 export function triggerChain(db: DataDatabase, trigger: string): Chain | undefined {
   const row = db.select({ note: triggerLog.note }).from(triggerLog).where(and(eq(triggerLog.trigger, trigger), eq(triggerLog.event, CHAIN_LOG))).orderBy(desc(triggerLog.seq)).get();
@@ -192,39 +213,76 @@ export function triggerChain(db: DataDatabase, trigger: string): Chain | undefin
 }
 export const recordTriggerChain = (db: DataDatabase, at: string, trigger: string, chain: Chain): void => logTrigger(db, at, trigger, CHAIN_LOG, JSON.stringify([chain.chain, chain.startedAt]));
 
+/** The pull requests a session asked loom to review: the changes its own jobs asked a frozen review of. That is the one
+ * record that ties a pull request to the session itself (loom does not see who pushed a branch, and a ticket or an
+ * agent is shared with other sessions); a session that asked no review has none. */
+export function sessionPulls(db: DataDatabase, session: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'startedAt'>): { id: string; number: number; repository: string; state: string; checks: string }[] {
+  const asked = new Set(db.select({ id: jobs.id }).from(jobs).where(eq(jobs.conversation, session.id)).all().map(row => row.id));
+  if (!asked.size) return [];
+  const ids = new Set<string>();
+  for (const cv of db.select({ venue: conversations.venue, place: conversations.place }).from(conversations).where(and(eq(conversations.agent, session.agent),
+    eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), gte(conversations.startedAt, session.startedAt))).all()) {
+    const change = frozenReview(cv)?.change, parent = reviewRequest(cv)?.parent;
+    if (change && parent && asked.has(parent)) ids.add(change);
+  }
+  return ids.size ? db.select({ id: changes.id, number: changes.number, repository: changes.repository, state: changes.state, checks: changes.checks })
+    .from(changes).where(inArray(changes.id, [...ids])).orderBy(asc(changes.id)).all() : [];
+}
 /** A session's end in loom's words, from the durable record: its label, how its job ended and with what exit, and the
- * pull requests of its tickets this agent has, with their state and checks. */
+ * pull requests it asked loom to review (sessionPulls), with their state and checks. */
 export function sessionEndWords(db: DataDatabase, child: typeof conversations.$inferSelect, job: Pick<typeof jobs.$inferSelect, 'state' | 'exitCode'>): { words: string; pulls: { id: string; number: number }[] } {
-  const tickets = db.select({ task: conversationTasks.task }).from(conversationTasks).where(eq(conversationTasks.conversation, child.id)).all().map(row => row.task);
-  const pulls = tickets.length ? db.selectDistinct({ id: changes.id, number: changes.number, repository: changes.repository, state: changes.state, checks: changes.checks, openedAt: changes.openedAt })
-    .from(changes).innerJoin(changeTasks, eq(changeTasks.change, changes.id)).where(and(inArray(changeTasks.task, tickets), eq(changes.agent, child.agent))).orderBy(desc(changes.openedAt)).limit(3).all() : [];
+  const pulls = sessionPulls(db, child);
   const said = pulls.map(pull => `${pull.repository.replace(/^github:/, '')}#${pull.number} (${pull.state}, checks ${pull.checks})`);
   return { pulls: pulls.map(({ id, number }) => ({ id, number })),
     words: `[From loom, not a person speaking: the session “${child.label.replace(/[\[\]“”]/g, '')}” (conversation ${child.id}) ended: ${job.state}${job.exitCode === null ? '' : `, exit ${job.exitCode}`}.`
-      + `${said.length ? ` Pull requests of its tickets: ${said.join('; ')}.` : ''}]` };
+      + `${said.length ? ` Pull requests it asked loom to review: ${said.join('; ')}.` : ''}]` };
 }
-/** A pull request's end in loom's words, from the durable record, and the facts the marker shows; nothing when it has
- * not ended (it is open with checks running, or loom does not follow it). */
-export function changeEnd(db: DataDatabase, id: string): { key: string; event: 'merged' | 'closed' | 'checks'; outcome: string; number: number; words: string } | undefined {
-  const row = db.select().from(changes).where(eq(changes.id, id)).get();
+/** A pull request's end as the record shows it now, or nothing when it has not ended: open with any check still running
+ * (GitHub's rollup says `failing` as soon as one check fails, while others run), or with no checks reported yet. */
+export type ChangeEnd = { event: 'merged' | 'closed' | 'checks'; outcome: 'passing' | 'failing' | 'running' | 'none'; head: string };
+export function changeEnd(db: DataDatabase, id: string): ChangeEnd | undefined {
+  const row = db.select({ state: changes.state, checks: changes.checks, head: changes.headCommit }).from(changes).where(eq(changes.id, id)).get();
   if (!row) return undefined;
-  const name = `${row.repository.replace(/^github:/, '')}#${row.number}`;
-  if (row.state === 'merged' || row.state === 'closed') return { key: row.state, event: row.state, outcome: row.checks, number: row.number,
-    words: `[From loom, not a person speaking: the pull request ${name} you watch was ${row.state} (its checks: ${row.checks}).]` };
-  // Checks still running, or none registered yet (a new pull request before CI has reported): no end to wake on.
+  if (row.state === 'merged' || row.state === 'closed') return { event: row.state, outcome: row.checks, head: row.head };
   if (row.checks === 'running' || row.checks === 'none') return undefined;
-  return { key: `checks:${row.headCommit}:${row.checks}`, event: 'checks', outcome: row.checks, number: row.number,
-    words: `[From loom, not a person speaking: the checks of the pull request ${name} you watch finished at ${row.headCommit.slice(0, 12)}: ${row.checks}.]` };
+  if (db.select({ name: changeChecks.name }).from(changeChecks).where(and(eq(changeChecks.change, id), eq(changeChecks.state, 'running'))).limit(1).get()) return undefined;
+  return { event: 'checks', outcome: row.checks, head: row.head };
 }
-/** The event id of a pull request's end: the same end seen again is the same event (TempoSources.changeEnd). */
-export const changeEndEvent = (id: string, key: string): string => `change-end:${createHash('sha256').update(JSON.stringify(['change-end', id, key])).digest('hex')}`;
+/** The event id of a pull request's end: the same end seen again is the same event (TempoSources.changeEnd). It carries
+ * the end itself after its hash, in loom's own enums and the head's hex, so the firing tells of the end Tempo observed
+ * (changeEndOf), never of whatever the record says by the time the firing runs. */
+export const changeEndEvent = (id: string, end: ChangeEnd): string =>
+  `change-end:${createHash('sha256').update(JSON.stringify(['change-end', id, end.event, end.outcome, end.head])).digest('hex').slice(0, 32)}:${end.event}:${end.outcome}:${end.head}`;
+const ENDS = new Set<string>(['merged', 'closed', 'checks']), OUTCOMES = new Set<string>(changes.checks.enumValues);
+/** The end an event id was raised for (changeEndEvent), or nothing for one that is not such an id or not this change's. */
+export function changeEndOf(id: string, event: string): ChangeEnd | undefined {
+  const [kind, , what, outcome, head, ...rest] = event.split(':');
+  if (kind !== 'change-end' || rest.length || !ENDS.has(what) || !OUTCOMES.has(outcome) || !COMMIT.test(head ?? '')) return undefined;
+  const end = { event: what, outcome, head } as ChangeEnd;
+  return changeEndEvent(id, end) === event ? end : undefined;
+}
+/** An end in loom's words, for the pull request `name` (owner/repo#n). */
+export function changeEndWords(name: string, end: ChangeEnd): string {
+  return end.event === 'checks' ? `[From loom, not a person speaking: the checks of the pull request ${name} you watch finished at ${end.head.slice(0, 12)}: ${end.outcome}.]`
+    : `[From loom, not a person speaking: the pull request ${name} you watch was ${end.event} (its checks at ${end.head.slice(0, 12)}: ${end.outcome}).]`;
+}
 /** The trigger log row that keeps the end a pull request already had when a watch on it was set. The engine treats it as
  * seen (triggers.ts, event), so a watch fires on an end that comes after it is set, never on one already there: "the
- * first observation establishes a baseline rather than firing old work", as for every other change watch. */
+ * first observation establishes a baseline rather than firing old work", as for every other change watch. Once loom
+ * sees the pull request with no end (checks running again at the same head, say), the baseline is spent
+ * (BASELINE_SPENT_LOG): the same end reached again is a new one. */
 export const BASELINE_LOG = 'baseline';
+export const BASELINE_SPENT_LOG = 'baseline-spent';
 export function recordChangeBaseline(db: DataDatabase, at: string, trigger: string, change: string): void {
   const end = changeEnd(db, change);
-  if (end) logTrigger(db, at, trigger, BASELINE_LOG, changeEndEvent(change, end.key));
+  if (end) logTrigger(db, at, trigger, BASELINE_LOG, changeEndEvent(change, end));
+}
+/** Spend the baselines of the watches on `change` that still hold one, when the record shows it with no end. */
+export function spendChangeBaselines(db: DataDatabase, at: string, change: string): void {
+  for (const t of db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.enabled, true), eq(triggers.sourceKind, 'pull-request'), eq(triggers.watches, wakeWatch.changeEnd(change)))).all()) {
+    const rows = db.select({ seq: triggerLog.seq, event: triggerLog.event }).from(triggerLog).where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, [BASELINE_LOG, BASELINE_SPENT_LOG]))).orderBy(desc(triggerLog.seq)).limit(1).get();
+    if (rows?.event === BASELINE_LOG) logTrigger(db, at, t.id, BASELINE_SPENT_LOG, '');
+  }
 }
 /** Record the watch on a session a loom conversation handed off or a review it asked for, in the write that hands it:
  * a once-only trigger naming the asking conversation, asked for by its member, and the chain it was set inside. It is

@@ -90,7 +90,7 @@ export function installSharedTempo(db: DataDatabase, clock: Clock, writes: DataW
         if (conversation.member) throw new Error('The conversation at this trigger’s place belongs to other work');
         return jobStore.admitProgram(trigger, conversation.id, words);
       },
-      placeFiring: (trigger, at) => placeFiring(db, trigger, at),
+      placeFiring: (trigger, at, occurrence) => placeFiring(db, trigger, at, occurrence),
       worksFor(trigger) {
         if (trigger.member === null || trigger.toKind !== 'agent') return undefined;
         const sharing = sharedSharing(db), member = isHouseholdOwner({ kind: 'member', id: trigger.member }, sharing) ? undefined : trigger.member;

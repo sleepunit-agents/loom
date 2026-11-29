@@ -20,7 +20,7 @@ import { Reply } from './reply';
 import { conversationText } from './conversation-text';
 
 const fields =
-  'hasFiles clientId run seq kind sender at words wordsKeepUntil inboxItem tool cardState delivery verdict notice{error} stepInfo{parent exit limit t0 t1} stepDetails{detail body result items{text state}} wake{event trigger outcome change number session word chainAt links capped}';
+  'hasFiles clientId run seq kind sender at words wordsKeepUntil inboxItem tool cardState delivery verdict notice{error} stepInfo{parent exit limit t0 t1} stepDetails{detail body result items{text state}} wake{event trigger outcome change number session word chainAt links held}';
 export const historyQuery =
   'query PairLog($id:String!,$before:Int){thread:commsThread(id:$id){id member agent project conversation working readSeq} rows:commsMessages(thread:$id,beforeSeq:$before,limit:50){' +
   fields +

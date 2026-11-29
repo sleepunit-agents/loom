@@ -1,6 +1,7 @@
 /** A wake in the conversation (src/core/conversations/wakes.ts): a marker, not a message from anybody. It says what woke
  * the agent and when, links the pull request, the session and the watch's own brick, and says on whose word the woken
- * turn works: the member whose chain it is on, or nobody's (a watch set on no chain, or past the hourly cap). */
+ * turn works. A wake loom held (past the hourly cap, or a watch set on no chain) sent no mail: the marker says it did not
+ * wake the conversation and that nothing runs until the member writes. */
 import type { CommsWake } from '../pieces/comms-view/model';
 
 const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -14,19 +15,19 @@ export function wakeWhat(w: CommsWake): string {
     default: return 'session ' + (w.outcome ?? 'ended');
   }
 }
-/** On whose word the woken turn works. */
+/** On whose word the woken turn works, or why nothing was woken. */
 export function wakeWord(w: CommsWake): string {
   if (w.word) return 'On ' + w.word + '’s word' + (w.chainAt ? ', in the chain they started at ' + clock(w.chainAt) : '') + (w.links ? ' · link ' + w.links : '');
-  return w.capped ? 'Past the hourly cap of wakes: on nobody’s word until you write' : 'On nobody’s word: it can report, not act';
+  return (w.held === 'capped' ? 'Past the hourly limit of wakes' : 'Its watch was set on no chain') + ': loom sent no mail, and nothing runs until you write here';
 }
 const chip = (place: object, label: string) => (
   <button type="button" className="board-chip pair-wake-chip" data-place={JSON.stringify(place)}>{label}</button>
 );
 export function WakeMarker({ wake, at }: { wake: CommsWake; at: string }) {
   return (
-    <div role="note" className="pair-wake" aria-label={'Woken: ' + wakeWhat(wake)}>
+    <div role="note" className="pair-wake" aria-label={(wake.word ? 'Woken: ' : 'Not woken: ') + wakeWhat(wake)}>
       <p className="pair-wake-line">
-        Woken · {wakeWhat(wake)} · <time dateTime={at}>{clock(at)}</time>{' '}
+        {wake.word ? 'Woken' : 'Not woken'} · {wakeWhat(wake)} · <time dateTime={at}>{clock(at)}</time>{' '}
         {wake.change && chip({ brick: 'pull', params: { change: wake.change } }, 'Pull request')}
         {wake.session && chip({ brick: 'session', params: { session: wake.session } }, 'Session')}
         {chip({ brick: 'trigger', params: { trigger: wake.trigger } }, 'Watch')}

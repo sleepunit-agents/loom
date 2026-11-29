@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import {eq} from 'drizzle-orm';
+import {and,eq} from 'drizzle-orm';
 import {afterEach,expect,it,vi} from 'vitest';
 import {bodyCredentials,bodyFixture,credentialHash} from '../test/fixtures/conversation-body.js';
 import {FakeClock} from './core/clock.js';
@@ -7,6 +7,7 @@ import {dataDatabase} from './core/data/database.js';
 import * as s from './core/data/schema.js';
 import {bodyConversationClient} from './runtime/conversation-client.js';
 import {reviewPlace} from './core/conversations/review-place.js';
+import {handoffEnvelope} from './core/conversations/handoff-words.js';
 import {bodyProgramTools} from './runtime/body-program-tools.js';
 import {Jobs} from './runtime/jobs.js';
 import {sharedRoot} from './shared-root.js';
@@ -59,12 +60,13 @@ it.each(['codex','role','expired'] as const)('rechecks an overnight %s handoff a
   db.update(s.modelAccounts).set({hasRoom:true}).where(eq(s.modelAccounts.id,'paid')).run();
   expect(await poll('capacity-after-expiry')).toBeNull();
   expect(db.select().from(s.jobs).where(eq(s.jobs.conversation,child)).get()?.endedNote).toBe('The scheduled handoff brief expired.');
-  const message=await vi.waitFor(()=>{
-   const result=db.select().from(s.messages).where(eq(s.messages.clientId,'review:'+child)).get();
+  // The session's end is mail to the parent naming no thread message (core/conversations/wakes.ts): loom's words, sealed.
+  const mail=await vi.waitFor(()=>{
+   const result=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'),eq(s.inbox.sourceId,'review:'+child))).get();
    expect(result).toBeDefined();return result!;
   });
-  expect(message.thread).toBe(f.thread.id);
-  expect(await f.key.open(message.words!)).toContain('The scheduled handoff brief expired.');
+  expect(mail.thread).toBeNull();
+  expect(await f.key.open(Buffer.from(handoffEnvelope(mail.words)!.cipher,'base64'))).toContain('The scheduled handoff brief expired.');
   return;
  }
  const assignment=await poll('due');
@@ -85,7 +87,10 @@ it.each(['codex','role','expired'] as const)('rechecks an overnight %s handoff a
  expect(replies).toHaveLength(1);
  expect(replies[0]).toMatchObject({thread:f.thread.id,run:assignment.id});
  expect(await f.key.open(replies[0].words!)).toBe(result.words);
- expect(db.select().from(s.inbox).where(eq(s.inbox.sourceId,'review:'+child)).all()).toHaveLength(1);
+ // The reply is in the thread as given; the parent hears of it when the session's job has ended, not before.
+ expect(db.select().from(s.inbox).where(eq(s.inbox.sourceId,'review:'+child)).all()).toHaveLength(0);
+ expect((await post('runtime/finish',bodyCredentials.runner,'finish-child',{job:assignment.id,exitCode:0,logTail:''})).status).toBe(200);
+ await vi.waitFor(()=>expect(db.select().from(s.inbox).where(eq(s.inbox.sourceId,'review:'+child)).all()).toHaveLength(1));
  expect(db.select().from(s.jobs).where(eq(s.jobs.id,'holder')).get()?.state).toBe('running');
 });
 

@@ -331,8 +331,12 @@ export class TriggerEngine {
     if (!eventId) throw new Error('Source event needs an identifier');
     this.db.transaction(() => {
       for (const t of this.active().filter(t => t.sourceKind === kind && t.watches === watches)) {
-        // Seen already: observed before, or the state its source was in when the trigger was set (a `baseline` row).
-        if (this.db.select().from(triggerLog).where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline']), eq(triggerLog.note, eventId))).get()) continue;
+        // Seen already: observed before, or the state its source was in when the trigger was set (a `baseline` row) while
+        // no later `baseline-spent` row says the source has since left that state (core/conversations/wakes.ts).
+        const rows = this.db.select({ seq: triggerLog.seq, event: triggerLog.event, note: triggerLog.note }).from(triggerLog)
+          .where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline', 'baseline-spent']))).all();
+        const spent = Math.max(0, ...rows.filter(row => row.event === 'baseline-spent').map(row => row.seq));
+        if (rows.some(row => row.note === eventId && (row.event === 'observed' || (row.event === 'baseline' && row.seq > spent)))) continue;
         this.log(t.id, 'observed', eventId);
       }
     }); this.tick();

@@ -1,7 +1,7 @@
 /** A frozen review's citations of the container's copy become links to the reviewed commit (t-2428). Fictional repository. */
 import { describe, expect, it } from 'vitest';
 import { linkReviewCitations } from './review-citations.js';
-import { frozenReviewEnding, frozenReviewWords } from './review-result.js';
+import { frozenReviewEnding, frozenReviewWords, FROZEN_ANSWER_WITHHELD } from './review-result.js';
 
 const head = 'd365a59d187be822d6b181534fbea51a496fbca8';
 const target = { repository: 'acme/app', head };
@@ -81,6 +81,8 @@ describe('the relay and the verdict', () => {
     const answer = 'VERDICT: CLEAR\n/review/tree/a.ts:1';
     expect(frozenReviewEnding(done, 'same', answer, 'America/Chicago').verdict).toBe('NONE');
     const words = frozenReviewWords({ repository: 'acme/app', head }, { verdict: 'NONE', reason: 'none' }, answer);
-    expect(words).toContain(`which loom did not take as a verdict:\n\nVERDICT: CLEAR\n[a.ts:1](${blob}a.ts#L1)`);
+    // An answer loom did not take is not relayed at all: its text reaches no turn as if it were a result.
+    expect(words).toBe('Frozen review of acme/app@d365a59d187b: NO VERDICT. none\n\n' + FROZEN_ANSWER_WITHHELD);
+    expect(words).not.toContain('VERDICT: CLEAR');
   });
 });

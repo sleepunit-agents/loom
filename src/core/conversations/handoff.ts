@@ -3,7 +3,7 @@ import {fileLoopApproval} from './review-result.js';
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
 import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
-import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads} from '../data/schema.js';
+import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
 import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
@@ -102,15 +102,18 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   return [...seen];
  };
  /** An owner's private thread at work on its member's word: a loom conversation of one member, whose job works on that
-  * member's word and is on a chain that member started (wakes.ts): their own message, or a wake or result of the work
-  * that message began (docs/runtime/worker.md, "Wakes and the member's chain"). The member being the conversation's is
-  * not enough: a schedule nobody in a chain asked for wakes a job here on nobody's word. */
+  * member's word. What reads a handoff (handoffOptions, handoffStatus) asks no more. */
  const ownerThread=(work:Work)=>{
   const person=self?.word(work);
-  if(!work.cv.member || work.cv.venue!=='loom' || person?.kind!=='member' || person.id!==work.cv.member || !self?.ownerWork?.(work) || !self.chain?.(work))return false;
+  if(!work.cv.member || work.cv.venue!=='loom' || person?.kind!=='member' || person.id!==work.cv.member || !self?.ownerWork?.(work))return false;
   const thread=db.select({archivedAt:threads.archivedAt}).from(threads).where(eq(threads.conversation,work.cv.id)).get();
   return !!thread && !thread.archivedAt;
  };
+ /** And on a chain that member started (wakes.ts): their own message, or a wake or result of the work that message
+  * began (docs/runtime/worker.md, "Wakes and the member's chain"). Every door that sets a watch asks this (a role or
+  * Codex handoff, conversation.review): a schedule nobody in a chain asked for, or a turn on no chain, starts nothing
+  * that could wake the conversation again. */
+ const ownerChain=(work:Work)=>ownerThread(work)&&!!self?.chain?.(work);
  const peerAllowed=(work:Work,agent:string)=>{
   const cv=work.cv;
   if(agent===cv.agent || !handoffTarget(db,agent))return false;
@@ -165,7 +168,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const delivery=db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,work.cv.id),eq(inbox.thread,origin.id),
     eq(inbox.source,'handoff'),eq(inbox.sourceId,'review:'+input.conversation),eq(inbox.toKind,'agent'),eq(inbox.to,work.cv.agent))).limit(1).get();
    const brief=child.handoffNotBefore && !latest ? briefFor(child) : undefined;
-   return {jobState:latest?.state??null,resultDelivered:!!delivery,...(child.handoffNotBefore?{notBefore:child.handoffNotBefore}:{}),
+   // Delivered: its mail sent, or its watch fired (a wake held past the cap or on no chain is told in the thread, not as mail).
+   const fired=db.select({state:triggers.state}).from(triggers).where(eq(triggers.id,handoffWatchId(input.conversation))).get()?.state==='fired';
+   return {jobState:latest?.state??null,resultDelivered:!!delivery||fired,...(child.handoffNotBefore?{notBefore:child.handoffNotBefore}:{}),
     ...(brief?.state==='resolved' && brief.resolution===cancelledSchedule?{cancelled:true as const}:{})};
   },
  }));
@@ -198,7 +203,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   may(viewer,input){
    const found=current(viewer);if(!found)return false;
    // To itself: the rule is the composition's and is asked in full when the note is prepared and written.
-   if(input.harness || input.role)return ownerThread(found);
+   if(input.harness || input.role)return ownerChain(found);
    if(input.to)return !!self;
    return !!input.agent && peerAllowed(found,input.agent);
   },
@@ -281,7 +286,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    linkHandoffTickets(db,target.id,tickets);
    const word=self?.word({job});
    // On a member's chain the brief carries it on, and a role or Codex session is watched: its end wakes this conversation.
-   const chain=cv.member&&ownerThread({job,cv})?self?.chain?.({job,cv}):undefined;
+   const chain=cv.member&&ownerChain({job,cv})?self?.chain?.({job,cv}):undefined;
    const item=cvs.send({conversation:target.id,toKind:'agent',to:recipient,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words:prepared as string,
     ...(chain?chainColumns(onward(chain,cv.id),cv.member!):word?{onWordKind:word.kind,onWord:word.id}:{})});
    if(delegated&&cv.member&&cv.venue==='loom'&&chain){setHandoffWatch(db,service.now(),cv,target,onward(chain,cv.id));ctx.changed('triggers',handoffWatchId(target.id));}
@@ -347,7 +352,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  const reviewsDone=(steps:readonly Step[])=>steps.filter(step=>step.kind==='review'&&step.outcome!=='NONE'&&!step.pending).length;
  /** The asker: an owner's private thread, or a build session asking of its own pull request (review-loop.ts). Either way
   * the job must have been woken on an owner's word: one test (ownerWork, shared-root.ts), not a copy of it. */
- const asker=(work:Work|undefined)=>!work?undefined:ownerThread(work)?'owner' as const:buildSession(work.cv)&&!!self?.ownerWork?.(work)?'build' as const:undefined;
+ const asker=(work:Work|undefined)=>!work?undefined:ownerChain(work)?'owner' as const:buildSession(work.cv)&&!!self?.ownerWork?.(work)?'build' as const:undefined;
  /** A build session's request, held to its own pull request at its head: a commit, another change, or any head but the
   * one loom last read is refused. */
  const confined=(work:Work,input:ReviewInput,found:{change:string|null;head:string})=>{

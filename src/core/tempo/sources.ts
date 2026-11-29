@@ -4,7 +4,7 @@ import type { DataDatabase } from '../data/database.js';
 import { approvals, changes, changeChecks, changePeople, changeTasks, inbox, jobs, secretRequests, triggers, triggerLog } from '../data/schema.js';
 import { jobUnended } from '../data/job-states.js';
 import type { TriggerEngine } from './triggers.js';
-import { changeEnd, changeEndEvent } from '../conversations/wakes.js';
+import { changeEnd, changeEndEvent, spendChangeBaselines } from '../conversations/wakes.js';
 
 /** Stable watch names shared by the source writers and trigger creators. */
 export const tempoWatch = {
@@ -107,8 +107,9 @@ export class TempoSources {
     // Asked of the record only when a watch waits on this pull request's end: nothing else hears of one.
     if (!this.db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.enabled, true), eq(triggers.sourceKind, 'pull-request'), eq(triggers.watches, tempoWatch.changeEnd(id)))).get()) return;
     const end = changeEnd(this.db, id);
-    if (!end) return;
-    this.engine.event('pull-request', tempoWatch.changeEnd(id), changeEndEvent(id, end.key));
+    // No end now: an end the watch's baseline kept is behind it, and reaching it again is a new end (wakes.ts).
+    if (!end) { this.db.transaction(() => spendChangeBaselines(this.db, (this.db.$client.prepare('SELECT loom_now() AS at').get() as {at: string}).at, id)); return; }
+    this.engine.event('pull-request', tempoWatch.changeEnd(id), changeEndEvent(id, end));
   }
 
   approval(id: string): void {

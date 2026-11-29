@@ -22,7 +22,7 @@ export interface CommsMessage {
 }
 export interface CommsWake {
   event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict'; trigger: string; outcome?: string | null; change?: string | null; number?: number | null;
-  session?: string | null; word?: string | null; chainAt?: string | null; links?: number | null; capped?: boolean | null;
+  session?: string | null; word?: string | null; chainAt?: string | null; links?: number | null; held?: 'capped' | 'unchained' | null;
 }
 export type Status = 'live' | 'loading' | 'offline' | 'denied';
 /** `settling`: the rows and counts are the previous folder's, search's or page's, shown while the next loads.

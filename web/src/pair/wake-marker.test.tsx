@@ -25,12 +25,12 @@ it('draws a merged pull request as a marker with chips to the pull request and t
   expect(drawn.places).toEqual([{ brick: 'pull', params: { change: 'github:sleepunit-agents/loom#2401' } }, { brick: 'trigger', params: { trigger: 'tr-1' } }]);
 });
 
-it('draws a session\'s end with a chip to its session, and says when a wake is on nobody\'s word', async () => {
-  const drawn = await draw({ event: 'ended', outcome: 'failed', session: 'cv-child', trigger: 'wake-1' });
-  expect(drawn.text).toMatch(/^Woken · session failed · /);
-  expect(drawn.text).toContain('On nobody’s word: it can report, not act');
+it('draws a held session\'s end as not woken, with a chip to its session, and says nothing runs until the member writes', async () => {
+  const drawn = await draw({ event: 'ended', outcome: 'failed', session: 'cv-child', trigger: 'wake-1', held: 'unchained' });
+  expect(drawn.text).toMatch(/^Not woken · session failed · /);
+  expect(drawn.text).toContain('Its watch was set on no chain: loom sent no mail, and nothing runs until you write here');
   expect(drawn.places).toEqual([{ brick: 'session', params: { session: 'cv-child' } }, { brick: 'trigger', params: { trigger: 'wake-1' } }]);
-  expect(wakeWord({ event: 'verdict', trigger: 't', capped: true })).toBe('Past the hourly cap of wakes: on nobody’s word until you write');
+  expect(wakeWord({ event: 'verdict', trigger: 't', held: 'capped' })).toBe('Past the hourly limit of wakes: loom sent no mail, and nothing runs until you write here');
 });
 
 it('names each kind of wake in loom\'s words', () => {

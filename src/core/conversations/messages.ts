@@ -8,7 +8,7 @@ import { inboxContentChanged } from '../tempo/volume.js';
 import { randomUUID } from 'node:crypto';
 /** Trusted private-message service. External doors authenticate and authorize;
  * encrypted words never enter operation receipts or the plaintext Inbox. */
-import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { messageFiles, conversations, deletedThreads, inbox, inboxRefs, messages, threads, turns, digests } from '../data/schema.js';
 import type { WordsKey } from './words.js';
@@ -308,6 +308,11 @@ export class CommsMessages {
       this.db.update(inbox).set({ thread: null, messageSeq: null,
         state: sql`case when ${inbox.state} in ('waiting', 'taken') then 'resolved' else ${inbox.state} end`,
         resolution: 'Thread deleted', changedAt: at }).where(eq(inbox.thread, threadId)).run();
+      // A session's end and a pull request's wake are mail in the thread's conversation that names no message
+      // (core/conversations/wakes.ts): their words go with the thread too, and they start no turn after it.
+      this.db.update(inbox).set({ words: null, state: sql`case when ${inbox.state} in ('waiting', 'taken') then 'resolved' else ${inbox.state} end`,
+        resolution: 'Thread deleted', changedAt: at }).where(and(eq(inbox.conversation, thread.conversation), isNull(inbox.thread),
+        eq(inbox.toKind, 'agent'), inArray(inbox.source, ['handoff', 'trigger']))).run();
       eraseConversationSessions(this.db, thread.conversation);
       eraseThreadJobTrace(this.db, thread.conversation);
       this.db.delete(threads).where(eq(threads.id, threadId)).run();

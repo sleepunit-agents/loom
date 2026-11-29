@@ -5,7 +5,8 @@ import {and,eq,like} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import {bodyConversationClient} from './runtime/conversation-client.js';
-import {handoffWatchId,memberChain,wakeChain,wakeFacts,wakesInHour,fireHandoffWatch,drawWake,setHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {changeEndEvent,handoffWatchId,logWoke,memberChain,wakeHeld,wakeFacts,wakesInHour,fireHandoffWatch,drawWake,setHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {placeFiring} from './shared-place-triggers.js';
 import {logTrigger} from './core/tempo/triggers.js';
 import {lateMailJoins} from './shared-place-mail.js';
 import {mergeTargetFor} from './apps/merge-target.js';
@@ -56,7 +57,7 @@ const addPump7=(f:F,set:Partial<typeof s.changes.$inferInsert>)=>{const at=new D
 const setChangeWatch=(f:F,id:string)=>f.root.http.request('/api/tempo/set',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.body},body:JSON.stringify({id,input:{
  ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:'+PUMP7,lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Wake when #7 ends',instructions:'',conversation:f.thread.conversation}})});
 /** Hand a build session off from the parent body, run it to its end with a reply, and wait for its wake. */
-async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:string,token=bodyCredentials.body,mark='c',exitCode=0){
+async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:string,token=bodyCredentials.body,mark='c',exitCode=0,reply:string|null='Opened a fictional pull request.'){
  const response=await f.call('handoff',{role:'build',label:'Build the fictional pump page',clientId,words:'Open a pull request for t-1.'},clientId,token);
  expect(response.status,await response.clone().text()).toBe(200);
  const child=(await response.json()).value.conversation as string;
@@ -72,9 +73,27 @@ async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:
  const sdk=bodyConversationClient({url:'https://loom.invalid',token:body,job:assignment.id,conversation:child,signal:new AbortController().signal,clock:f.clock,fetch:async(url,init)=>f.root.http.request(new Request(String(url),init))});
  clean.push(()=>sdk.close());
  expect((await sdk.takeAndAccept(async()=>{})).accepted).toBe(1);
- await sdk.reply({clientId:'done',words:'Opened a fictional pull request.',model:'builder'});
+ if(reply!==null){
+  await sdk.reply({clientId:'done',words:reply,model:'builder'});
+  // The reply is in the thread as it was given, and is no mail: nothing wakes the parent before the session has ended.
+  expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'),eq(s.inbox.sourceId,'review:'+child))).all()).toHaveLength(0);
+ }
  const finish=await f.root.http.request('/api/runtime/finish',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.runner},body:JSON.stringify({id:'finish-'+clientId,input:{job:assignment.id,exitCode,logTail:''}})});
  expect(finish.status).toBe(200);
+ // A session that gave nothing is tried again: its end is its last attempt's, and only that wakes the parent.
+ for(let n=0;n<5;n++){
+  const retry=f.db.select().from(s.jobs).where(and(eq(s.jobs.conversation,child),eq(s.jobs.state,'queued'))).get();
+  if(!retry)break;
+  expect(markers(f).find(row=>wakeFacts(row)?.session===child)).toBeUndefined();
+  f.clock.advance(Math.max(1000,(retry.retryAt?Date.parse(retry.retryAt):0)-f.clock.now()+1000));
+  // The parent's own job is still running meanwhile: it is heard from, as a live body is.
+  f.db.update(s.jobs).set({heardAt:new Date(f.clock.now()).toISOString()}).where(eq(s.jobs.state,'running')).run();
+  const again=(await (await f.next('poll-'+clientId+'-'+n)).json()).value;
+  expect(again).toMatchObject({conversation:child});
+  bodyFor(f,again.id,String.fromCharCode(108+n));
+  const ended=await f.root.http.request('/api/runtime/finish',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.runner},body:JSON.stringify({id:'finish-'+clientId+'-'+n,input:{job:again.id,exitCode,logTail:''}})});
+  expect(ended.status).toBe(200);
+ }
  const marker=await committed(f,()=>markers(f).find(row=>wakeFacts(row)?.session===child),'the session\'s wake marker');
  return {child,brief,marker,job:assignment.id};
 }
@@ -89,10 +108,11 @@ it('carries a member-started chain through a handoff, its wake and a follow-on h
  const watch=f.db.select().from(s.triggers).where(eq(s.triggers.id,handoffWatchId(first.child))).get()!;
  expect(watch).toMatchObject({conversation:f.thread.conversation,sourceKind:'job',watches:'handoff:'+first.child,lifespan:'once',askedByKind:'member',askedBy:'alice',state:'fired',enabled:false});
  const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,watch.id)).all().map(row=>row.event);
- expect(log).toEqual(['set','chain','reply-wake','observed','fired','reply-ended']);
- // Link 2: the session replied and ended cleanly, so its reply is the one wake (no second end mail), on the chain.
+ expect(log).toEqual(['set','chain','observed','fired','woke']);
+ // Link 2: the session's end is the one wake, on the chain: loom's end words, then the reply it gave.
  const wakes=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).all();
  expect(wakes).toHaveLength(1);
+ expect(wakes[0].thread).toBeNull();
  expect(parsed(wakes[0])).toEqual({chain:[f.thread.conversation,first.child],startedAt:started.at,word:['member','alice']});
  expect(wakeFacts(first.marker)).toMatchObject({event:'ended',outcome:'done',session:first.child,trigger:watch.id});
  expect(first.marker.inboxItem).toBe(wakes[0].id);
@@ -122,7 +142,8 @@ it('refuses handoff and review to a body a schedule nobody in a chain asked for 
  expect(memberChain(f.db,{id:f.thread.conversation,venue:'loom',member:'alice'},[wake.id])).toBeUndefined();
  expect((await f.call('handoff',{role:'build',label:'Follow-up',clientId:'nobody',words:'Start another job.'},'nobody')).status).toBe(403);
  expect((await f.call('review',{clientId:'r',label:'Review',target:{repository:'fictional/pump',commit:'a'.repeat(40)},contract:'t-1'},'nobody-review')).status).toBe(403);
- expect((await f.call('handoffOptions',{},'nobody-options')).status).toBe(403);
+ // What only reads a handoff asks no chain: the owner's thread may still list its options.
+ expect((await f.call('handoffOptions',{},'nobody-options')).status).toBe(200);
  expect(f.db.select().from(s.conversations).where(eq(s.conversations.venue,'handoff')).all()).toHaveLength(0);
  // Nor does it set a pull-request watch: every door that sets a watch asks for the chain, so a turn on none wakes nothing.
  expect((await setChangeWatch(f,'nobody-watch')).status).toBe(403);
@@ -184,36 +205,75 @@ it('lets a chain wake answer no owner-approval card and bypass none',async()=>{
  expect((await rule.json()).value.tier).toBe('ask');
 });
 
-it('caps the reply of a session that exits cleanly',async()=>{
+/** Fake `n` earlier wakes into the member's conversation: watches that fired and sent mail. */
+const priorWakes=(f:F,n:number)=>{
+ const cv=f.root.services.conversations.conversation(f.thread.conversation),at=new Date(f.clock.now()).toISOString();
+ for(let i=0;i<n;i++){const child={id:'cv-prior-'+i,label:'Prior handoff'};setHandoffWatch(f.db,at,cv,child,undefined);fireHandoffWatch(f.db,at,child.id,'finished');logWoke(f.db,at,handoffWatchId(child.id),'in-prior-'+i);}
+ return cv;
+};
+const opened=async(f:F,item:typeof s.inbox.$inferSelect)=>{const env=JSON.parse(item.words!.slice(item.words!.indexOf('{')));return f.root.services.comms.key.open(Buffer.from(env.cipher,'base64'));};
+
+it('sends no mail past the hourly cap: the session\'s end is drawn as not woken, and the member is told',async()=>{
  const f=await roleFixture();
  await f.send('Build t-1.','start');
- const cv=f.root.services.conversations.conversation(f.thread.conversation),at=new Date(f.clock.now()).toISOString();
- for(let n=0;n<WAKES_PER_HOUR;n++){
-  const child={id:'cv-prior-'+n,label:'Prior handoff'};
-  setHandoffWatch(f.db,at,cv,child,undefined);
-  fireHandoffWatch(f.db,at,child.id,'finished');
- }
- const {marker}=await handOffAndEnd(f,'build-capped');
- expect(wakeFacts(marker)).toMatchObject({capped:true});
- const mail=f.db.select().from(s.inbox).where(eq(s.inbox.id,marker.inboxItem!)).get()!;
- expect(memberChain(f.db,cv,[mail.id])).toBeUndefined();
- // The relayed reply was the wake, counted once; its clean end is not counted again.
- expect(wakesInHour(f.db,cv.id,new Date(f.clock.now()).toISOString())).toBe(WAKES_PER_HOUR+1);
+ const cv=priorWakes(f,WAKES_PER_HOUR);
+ const {marker,child}=await handOffAndEnd(f,'build-capped');
+ expect(wakeFacts(marker)).toMatchObject({event:'ended',held:'capped',session:child});
+ expect(wakeFacts(marker)?.word).toBeUndefined();
+ expect(marker.inboxItem).toBeNull();
+ // Nothing that could start a turn: no mail to the agent, no wake turn.
+ expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,cv.id),eq(s.inbox.toKind,'agent'),eq(s.inbox.source,'handoff'))).all()).toHaveLength(0);
+ expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,cv.id),eq(s.turns.kind,'wake'))).all()).toHaveLength(0);
+ expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.sourceId,'wake-capped:'+child))).get()?.words).toContain('did not wake it');
+ // The held wake is no wake: the count stays at the cap.
+ expect(wakesInHour(f.db,cv.id,new Date(f.clock.now()).toISOString())).toBe(WAKES_PER_HOUR);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,handoffWatchId(child))).get()).toMatchObject({state:'fired'});
 });
 
-it('counts a relayed reply and a separate failed end as two wakes, a clean end as one',async()=>{
+it('wakes once for a session whatever its exit, with loom\'s end words and its reply, and only after its end',async()=>{
  const f=await roleFixture();
  await f.send('Build t-1, then t-2.','start');
  const cv=f.root.services.conversations.conversation(f.thread.conversation),now=()=>new Date(f.clock.now()).toISOString();
- const clean=await handOffAndEnd(f,'build-clean');
- expect(wakeFacts(clean.marker)).toMatchObject({event:'ended',outcome:'done'});
+ const mail=(child:string)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,cv.id),eq(s.inbox.source,'handoff'),eq(s.inbox.sourceId,'review:'+child))).all();
+ // One that gave no reply, through its retries: loom's words, in the mail, not a reply written in the thread as if the
+ // session had said it, and nothing before its last attempt has ended.
+ const silent=await handOffAndEnd(f,'build-silent',bodyCredentials.body,'k',0,null);
+ expect(await opened(f,mail(silent.child)[0])).toContain('returned no result for “Build the fictional pump page”');
+ expect(f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),like(s.messages.clientId,'review:'+silent.child+'%'))).all()).toHaveLength(0);
+ expect(silent.marker.inboxItem).toBe(mail(silent.child)[0].id);
  expect(wakesInHour(f.db,cv.id,now())).toBe(1);
+ const done=await handOffAndEnd(f,'build-clean');
+ expect(wakeFacts(done.marker)).toMatchObject({event:'ended',outcome:'done'});
+ expect(mail(done.child)).toHaveLength(1);
+ const words=await opened(f,mail(done.child)[0]);
+ expect(words).toContain('ended: done, exit 0.');
+ expect(words).toContain('Its reply:\n\nOpened a fictional pull request.');
+ expect(wakesInHour(f.db,cv.id,now())).toBe(2);
+ // A session that replied and then failed is one wake too, the same shape.
  const failed=await handOffAndEnd(f,'build-failed',bodyCredentials.body,'d',1);
  expect(wakeFacts(failed.marker)).toMatchObject({event:'ended',session:failed.child});
- // The failed session's reply is one wake and loom's end mail about its failure another.
+ expect(mail(failed.child)).toHaveLength(1);
+ expect(await opened(f,mail(failed.child)[0])).toMatch(/ended: \w+, exit 1\.[\s\S]*Its reply:\n\nOpened a fictional pull request\./);
  expect(wakesInHour(f.db,cv.id,now())).toBe(3);
 });
 
+it('sends nothing for a session whose watch was stopped, and names no pull request it did not ask loom to review',async()=>{
+ const f=await roleFixture();
+ await f.send('Build t-1.','start');
+ // A pull request of this agent for the same ticket, opened by some other session: not this one's.
+ const at=new Date(f.clock.now()).toISOString();
+ f.db.insert(s.tasks).values({id:'t-1',title:'Fictional',project:'pond',ownerKind:'member',owner:'alice',createdByKind:'member',createdBy:'alice',createdAt:at,changedAt:at}).onConflictDoNothing().run();
+ addPump7(f,{checks:'passing'});
+ f.db.insert(s.changeTasks).values({change:PUMP7,task:'t-1'}).onConflictDoNothing().run();
+ const response=await f.call('handoff',{role:'build',label:'Stopped',clientId:'stopped',words:'Build t-1.',tickets:['t-1']},'stopped');
+ expect(response.status,await response.clone().text()).toBe(200);
+ const child=(await response.json()).value.conversation as string;
+ f.db.update(s.triggers).set({enabled:false,state:'stopped'}).where(eq(s.triggers.id,handoffWatchId(child))).run();
+ const {sessionEndWords}=await import('./core/conversations/wakes.js');
+ const words=sessionEndWords(f.db,f.root.services.conversations.conversation(child),{state:'done',exitCode:0});
+ expect(words.pulls).toEqual([]);
+ expect(words.words).not.toContain('pump#7');
+});
 it('makes a wake that arrives during a running turn wait for that turn',async()=>{
  const f=await bodyFixture(clean);
  await f.send('Start here.','start');
@@ -244,22 +304,24 @@ it('fires a watch once however often its end is delivered, and draws one marker'
  expect(f.db.select().from(s.triggerLog).where(and(eq(s.triggerLog.trigger,first!.id),eq(s.triggerLog.event,'fired'))).all()).toHaveLength(1);
 });
 
-it(`holds the hourly cap of ${WAKES_PER_HOUR} wakes per conversation: past it a wake carries no chain`,async()=>{
+it(`holds the hourly cap of ${WAKES_PER_HOUR} wakes per conversation: past it a wake is held`,async()=>{
  const f=await bodyFixture(clean);
  const at=()=>new Date(f.clock.now()).toISOString(),cv=f.root.services.conversations.conversation(f.thread.conversation),chain={chain:[cv.id,'cv-x'],startedAt:at()};
  for(let n=0;n<WAKES_PER_HOUR;n++){
   f.db.insert(s.conversations).values({id:'cv-'+n,agent:'art',venue:'handoff',place:'p'+n,label:'Child '+n,member:'alice',project:'pond',startedAt:at(),lastAt:at(),turnCount:0}).run();
-  expect(wakeChain(f.db,cv.id,at(),chain)).toEqual({chain,capped:false});
-  setHandoffWatch(f.db,at(),cv,{id:'cv-'+n,label:'Child'},chain);fireHandoffWatch(f.db,at(),'cv-'+n,'e'+n);
+  expect(wakeHeld(f.db,cv.id,at(),chain)).toBeUndefined();
+  setHandoffWatch(f.db,at(),cv,{id:'cv-'+n,label:'Child'},chain);fireHandoffWatch(f.db,at(),'cv-'+n,'e'+n);logWoke(f.db,at(),handoffWatchId('cv-'+n),'in-'+n);
   f.clock.advance(60_000);
  }
- expect(wakeChain(f.db,cv.id,at(),chain)).toEqual({capped:true});
+ expect(wakeHeld(f.db,cv.id,at(),chain)).toBe('capped');
+ // A wake on no chain is held whatever the count.
+ expect(wakeHeld(f.db,'cv-elsewhere',at(),undefined)).toBe('unchained');
  // A schedule's firing into the same conversation is no wake and counts for nothing.
  f.db.insert(s.triggers).values({id:'clock',ownerKind:'agent',owner:'art',sourceKind:'time',lifespan:'until-stopped',targetKind:'inbox',toKind:'agent',to:'art',note:'Clock',enabled:true,state:'standing',createdAt:at(),changedAt:at(),conversation:cv.id,askedByKind:'agent',askedBy:'art',askedAt:at()}).run();
  logTrigger(f.db,at(),'clock','fired','time:x');
  // An hour after the first, it has room again.
  f.clock.advance(60*60_000-WAKES_PER_HOUR*60_000+1);
- expect(wakeChain(f.db,cv.id,at(),chain)).toEqual({chain,capped:false});
+ expect(wakeHeld(f.db,cv.id,at(),chain)).toBeUndefined();
 });
 
 it('wakes a member\'s conversation once when a watched pull request merges, on the chain it was set inside',async()=>{
@@ -342,4 +404,72 @@ it('refuses a loom-conversation trigger that is not a body\'s pull-request watch
  expect((await set({sourceKind:'pull-request',watches:'change:github:fictional/pump#7',lifespan:'once'},'any-change')).status).not.toBe(200);
  expect((await set({sourceKind:'pull-request',watches:'change-end:github:fictional/pump#7',lifespan:'until-stopped'},'standing')).status).not.toBe(200);
  expect(f.db.select().from(s.triggers).all()).toHaveLength(0);
+});
+
+it('waits for every check: a failing rollup with a check still running is no end, and a rerun back to the baseline is a new one',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7\'s checks are done.','start');
+ addPump7(f,{checks:'passing',waitingOn:'you'});
+ const set=await setChangeWatch(f,'watch-rerun');
+ expect(set.status,await set.clone().text()).toBe(200);
+ const id=(await set.json()).value.id as string,tempo=f.root.services.tempo;
+ const wakes=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'trigger'))).all();
+ // The same head is run again: one check fails at once while another runs. GitHub's rollup says failing already.
+ f.db.update(s.changes).set({checks:'failing'}).where(eq(s.changes.id,PUMP7)).run();
+ f.db.insert(s.changeChecks).values([{change:PUMP7,name:'unit',state:'failing'},{change:PUMP7,name:'e2e',state:'running'}]).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakes()).toHaveLength(0);
+ // The run finishes green, the end the baseline kept; but loom saw it leave that end, so this is a new one.
+ f.db.update(s.changes).set({checks:'passing'}).where(eq(s.changes.id,PUMP7)).run();
+ f.db.delete(s.changeChecks).where(eq(s.changeChecks.change,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakes()).toHaveLength(1);
+ expect(wakes()[0].words).toContain('finished at cccccccccccc: passing');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired'});
+});
+
+it('tells of the end Tempo observed, not of the pull request as it is by the time the firing runs',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7 is done.','start');
+ addPump7(f,{});
+ const set=await setChangeWatch(f,'watch-held');
+ expect(set.status,await set.clone().text()).toBe(200);
+ const id=(await set.json()).value.id as string;
+ const observed=changeEndEvent(PUMP7,{event:'checks',outcome:'failing',head:'c'.repeat(40)});
+ // By the time it runs, a new head has been pushed and its checks are running.
+ f.db.update(s.changes).set({headCommit:'d'.repeat(40),checks:'running'}).where(eq(s.changes.id,PUMP7)).run();
+ const trigger=f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()!;
+ const how=placeFiring(f.db,trigger as never,new Date(f.clock.now()).toISOString(),id+':'+observed) as {told:string;drew:(item:string|null,at:string)=>void};
+ expect(how.told).toContain('finished at cccccccccccc: failing');
+ how.drew(null,new Date(f.clock.now()).toISOString());
+ expect(markers(f).map(wakeFacts)).toMatchObject([{event:'checks',outcome:'failing',number:7}]);
+ // An occurrence that is no such end is stopped, never told as some other end.
+ expect(placeFiring(f.db,trigger as never,new Date(f.clock.now()).toISOString(),id+':change-end:forged')).toMatchObject({stop:expect.stringContaining('no end')});
+});
+
+it('holds a watched pull request\'s wake past the hourly cap: no mail, no turn, the member told',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7 merges.','start');
+ addPump7(f,{});
+ const set=await setChangeWatch(f,'watch-capped');
+ expect(set.status,await set.clone().text()).toBe(200);
+ const id=(await set.json()).value.id as string,tempo=f.root.services.tempo;
+ priorWakes(f,WAKES_PER_HOUR);
+ f.db.update(s.changes).set({state:'merged',checks:'passing'}).where(eq(s.changes.id,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'trigger'))).all()).toHaveLength(0);
+ expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,f.thread.conversation),eq(s.turns.kind,'wake'))).all()).toHaveLength(0);
+ expect(markers(f).map(wakeFacts)).toMatchObject([{event:'merged',held:'capped',trigger:id}]);
+ expect(markers(f).map(wakeFacts)[0]?.word).toBeUndefined();
+ expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.sourceId,'wake-capped:'+id))).get()?.words).toContain('did not wake it');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
+});
+
+it('refuses a watch on a pull request that has merged or closed already',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7 is done.','start');
+ addPump7(f,{state:'merged',checks:'running'});
+ const set=await setChangeWatch(f,'watch-ended');
+ expect(set.status).toBe(400);
+ expect(await set.text()).toContain('no end left');
 });
