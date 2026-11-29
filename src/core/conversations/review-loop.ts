@@ -27,9 +27,13 @@ export function familyOf(harness: string | null | undefined): string | null {
 
 /** The findings of one answer, counted by severity. */
 export interface Severity { critical: number; major: number; minor: number; nit: number }
-/** A severity word: exactly one of the four, in any case, and a whole word. A letter, a digit, `_` or `-` after it makes
- * it another word (`MAJOR-ish`, `NIT-picky`, `Nitpick`), which is not a finding. */
-const SEVERITY = /^(critical|major|minor|nit)(?![\p{L}\p{N}_-])/iu;
+/** A severity word: exactly one of the four, in any case, and a whole word. A letter, a digit or `-` after it, or `_`
+ * joining it to more of a word, makes it another word (`MAJOR-ish`, `NIT-picky`, `Nitpick`, `major_issue`), which is not a
+ * finding. Underscores closing emphasis (`_Major_`, `__MAJOR__:`) end the word like `*` does. */
+const SEVERITY = /^(critical|major|minor|nit)(?!_*[\p{L}\p{N}-])/iu;
+/** An explicit absence after a severity word: no finding (findingLines). Anchored at both ends, so a description that
+ * only starts with one of these words (`nothing guards the rate`, `None of the retries`) is still a finding. */
+const NONE = /^(?:(?:issues?|findings?)\s*:\s*)?\(?(?:none(?:\s+(?:found|identified))?|no\s+(?:issues?|findings?|problems?)(?:\s+(?:found|identified))?|nothing(?:\s+(?:found|identified|to\s+report))?|n\/a|0)\)?[.!]?\s*$/iu;
 /** The longest finding line loom keeps for a referee; a longer one is cut, saying so, and never dropped. */
 export const FINDING_LINE_MAX = 400;
 export interface Finding { severity: keyof Severity; line: string }
@@ -38,7 +42,8 @@ export interface Finding { severity: keyof Severity; line: string }
  * Lines inside a fenced block, quoted lines
  * (`>`, `|`) and the verdict line are not findings. It is loom's measure of the answer, not the reviewer's word: a
  * reviewer that lists its findings in another shape is counted as having none of that shape. File-first lines and
- * `Finding 1 — MAJOR` headings are not supported. A severity followed by an explicit absence (`none`, `none identified`, `n/a`, `0`, or `issues: none found`) is no finding. */
+ * `Finding 1 — MAJOR` headings are not supported. A severity followed by an explicit absence (`none`, `none identified`, `n/a`, `0`,
+ * `issues: none found`, `No issues found`, `no findings`, `nothing`) is no finding (NONE). */
 export function findingLines(answer: string): Finding[] {
   const found: Finding[] = [];
   let fenced = false;
@@ -50,7 +55,7 @@ export function findingLines(answer: string): Finding[] {
     const word = line.replace(/^(?:(?:[-*+]\s+|\d+[.)](?=\s|[*_`])\s*|#{1,6}\s+)|[\s*_`[(])+/u, '');
     const severity = SEVERITY.exec(word)?.[1];
     const rest = severity ? word.slice(severity.length).replace(/^[*_`\])\s:–—-]+/u, '') : '';
-    const none = /^(?:(?:issues?|findings?)\s*:\s*)?\(?(?:none(?:\s+(?:found|identified))?|n\/a|0)\)?[.!]?\s*$/iu.test(rest.replace(/[*_`]+$/u, '').trimEnd());
+    const none = NONE.test(rest.replace(/[*_`]+$/u, '').trimEnd());
     if (severity && !none) found.push({ severity: severity.toLowerCase() as keyof Severity,
       line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
   }
@@ -142,7 +147,7 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
  *   and at once when the round after a referee's FIX is not CLEAR.
  * - `done`: the latest step was CLEAR or a referee's SHIP, at `head`. This alone lets a merge go ahead (loopMergeAllowance).
  * - `approval`: a second referee FIX, or rounds that gave no verdict NONE_IN_A_ROW times in a row or NONE_IN_ALL times
- *   in all, or ORDINARY_ROUNDS_MAX review rounds since the last CLEAR without finishing. Never another round: an owner decides.
+ *   in all, or ORDINARY_ROUNDS_MAX review rounds since the last CLEAR or SHIP without finishing. Never another round: an owner decides.
  * A step that gave no verdict (a failed job, an answer with no verdict line) is no round for convergence and no review
  * by its family; it is asked again (`retry`), but it counts toward the bound, so a reviewer that always fails cannot
  * start jobs without end. */
@@ -160,25 +165,32 @@ export function nextStep(steps: readonly Step[]): Next {
   if (row >= NONE_IN_A_ROW) return { kind: 'approval', why: `${row} rounds in a row gave no verdict.` };
   if (none >= NONE_IN_ALL) return { kind: 'approval', why: `${none} rounds of this change gave no verdict.` };
   const last = steps.at(-1);
-  const clear = steps.reduce((last, step, index) => step.outcome === 'CLEAR' ? index : last, -1);
-  const reviews = steps.slice(clear + 1).filter(step => step.kind === 'review').length;
-  // A push does not reset the budget: only a CLEAR starts a new run of ordinary rounds.
+  const reviews = stretch(steps).filter(step => step.kind === 'review').length;
+  // A push does not reset the budget: only a CLEAR or a referee's SHIP starts a new run of ordinary rounds.
   if (reviews >= ORDINARY_ROUNDS_MAX && last?.outcome !== 'CLEAR' && last?.outcome !== 'SHIP')
-    return { kind: 'approval', why: `${reviews} review rounds since the last CLEAR ended without completing the review.` };
+    return { kind: 'approval', why: `${reviews} review rounds since the last CLEAR or SHIP ended without completing the review.` };
   const base = counted(steps.filter(step => step.outcome !== 'NONE'));
   if (!row) return base;
   // The latest step gave no verdict: it is asked again, whatever the step before it ended as.
   return base.kind === 'referee' ? { ...base, retry: true } : base.kind === 'approval' ? base : { kind: 'review', mustFix: base.kind === 'review' && base.mustFix, retry: true };
 }
-function counted(steps: readonly Step[]): Next {
-  const last = steps.at(-1);
+/** The steps since the last CLEAR or referee SHIP: one stretch of the loop. A CLEAR or SHIP that a later push and round
+ * left behind (CI failed after it, say) ended the stretch before it, so the rounds after it are counted afresh: for the
+ * referee after round 3, for the ordinary-round bound and for the second FIX, which is an owner's approval only within
+ * one stretch. */
+export function stretch<T extends Pick<Step, 'outcome'>>(steps: readonly T[]): T[] {
+  let end = -1;
+  steps.forEach((step, index) => { if (step.outcome === 'CLEAR' || step.outcome === 'SHIP') end = index; });
+  return steps.slice(end + 1);
+}
+function counted(all: readonly Step[]): Next {
+  const last = all.at(-1);
   if (!last) return { kind: 'review', mustFix: false, retry: false };
+  if (last.outcome === 'CLEAR' || last.outcome === 'SHIP') return { kind: 'done', outcome: last.outcome, head: last.head };
+  const steps = stretch(all);
   const referees = steps.filter(step => step.kind === 'referee');
-  if (last.kind === 'referee') {
-    if (last.outcome === 'SHIP') return { kind: 'done', outcome: 'SHIP', head: last.head };
+  if (last.kind === 'referee')
     return referees.length >= 2 ? { kind: 'approval', why: 'A second referee ruled FIX.' } : { kind: 'review', mustFix: true, retry: false };
-  }
-  if (last.outcome === 'CLEAR') return { kind: 'done', outcome: 'CLEAR', head: last.head };
   if (referees.length) return { kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.', retry: false };
   const reviews = steps.filter(step => step.kind === 'review');
   if (reviews.length >= REFEREE_AFTER_ROUND) return { kind: 'referee', why: `Round ${reviews.length} ended without CLEAR.`, retry: false };
@@ -325,12 +337,12 @@ export interface HeldFinding { n: number; step: number; family: string | null; l
 /** Why a round's findings are not in the list: they outlived the household's keep time for words. */
 export const FINDINGS_EXPIRED = (step: number) => `Loom no longer holds the findings of step ${step}: they outlived the household's keep time for words.`;
 /** The findings loom gives a referee (docs/runtime/worker.md, "The review loop"): every finding line (findingLines) of the
- * answers of this change's review rounds since its last CLEAR, in step and seat order, kept sealed on each round when it
+ * answers of this change's review rounds since its last CLEAR or SHIP (`stretch`), in step and seat order, kept sealed on each round when it
  * was filed (`openFindings`). Loom holds them, not the session: a session that asks a referee may add a note to any of
  * them, never leave one out. `filing`: the round being filed now, whose lines are not stored yet. */
 export async function heldFindings(db: DataDatabase, key: WordsKey, change: string, now: string, steps: readonly Step[] = loopSteps(db, change),
   filing?: { job: string; family: string | null; lines: readonly string[] }): Promise<{ findings: HeldFinding[]; expired: string[] }> {
-  const clear = Math.max(0, ...steps.filter(step => step.outcome === 'CLEAR').map(step => step.step));
+  const clear = Math.max(0, ...steps.filter(step => step.outcome === 'CLEAR' || step.outcome === 'SHIP').map(step => step.step));
   const rows = db.select({ job: rounds.job, step: rounds.step, family: rounds.family, verdict: rounds.verdict, completedAt: rounds.completedAt, openFindings: rounds.openFindings })
     .from(rounds).where(and(eq(rounds.change, change), eq(rounds.kind, 'review'))).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
   const findings: HeldFinding[] = [], expired: string[] = [];

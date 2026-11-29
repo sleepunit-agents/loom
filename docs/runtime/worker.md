@@ -2306,7 +2306,13 @@ session may merge. Each rule, and why it is so:
   request is the next step. Its receipt names the step and kind. An identical
   `clientId` retry returns that receipt even while the step is pending; a changed
   request under the same id is refused. A build session cannot ask a new review
-  after an owner denied the change. The review's end
+  after an owner denied the change, at any of its heads, until an owner allows it
+  again: only an owner's explicit answer lifts a denial. Loom's own allowances, the
+  loop's automatic one (`LOOP_ALLOWANCE`) and a standing rule's, are no answer and
+  never lift it (`automaticAllowance`, `src/apps/approval-answer.ts`). *Why:* t-2450,
+  round-4 referee of #2398: an automatic allowance at a later head was read as the
+  change's latest answer, so a session could spend paid reviews after an owner had
+  said no. The review's end
   is mailed to the build session's own conversation (source `handoff`,
   `review:<review conversation>`, sealed like a brief, on its member's word): mail
   from an agent joins no job already admitted, so the session ends its turn, and
@@ -2328,7 +2334,8 @@ session may merge. Each rule, and why it is so:
   takes the first family in the order that is **workable**: it has a machine and an
   account that could run the review at all. A workable family that is only busy now
   (every worker slot in use, a quota window too full, a limit hold, no current
-  reading) is waited for, as any job waits for placement; only a family that could
+  reading, or a signed-in account on a live machine whose last usage reading failed:
+  placement's `readingFailed`) is waited for, as any job waits for placement; only a family that could
   not run it at all (no live machine hosting the agent with a signed-in account for
   it) is skipped. When no family is workable, the review is placed as any review is
   (`src/runtime/review-families.ts`, which asks placement again with full slots not
@@ -2339,7 +2346,10 @@ session may merge. Each rule, and why it is so:
   the others are briefly busy, so "can run now" would make the author's family the
   usual reviewer on a loaded household; busy is a wait, not a skip. "Anywhere when
   none is workable" keeps a loop from waiting on a family the household does not
-  have.
+  have. A failed usage reading is a wait for the same reason (t-2450, round-4
+  referee of #2398): the family's account is there and signed in, only loom cannot
+  count its room until the next reading, and skipping it fell to the author's own
+  family.
 - **A high tier is two reviewers.** `tier: "high"` opens two reviews of the same
   commit and brief (the second under `<clientId>#2`, returned as `second`). The
   second waits until the first seat's job is formed and placed, then tries a family
@@ -2358,11 +2368,14 @@ session may merge. Each rule, and why it is so:
   counts its answer's findings by severity (`findingLines`, `severityCounts`): a
   line whose first word, past a list mark, heading mark or emphasis, is exactly a
   severity word, `CRITICAL`, `MAJOR`, `MINOR` or `NIT`, in any case, bold allowed
-  (`**Major**`, `major:`), and never part of a longer or hyphenated word
-  (`MAJOR-ish`, `NIT-picky` and `Nitpick` are not findings), outside fenced blocks
+  (`**Major**`, `major:`), underscore emphasis too (`_Major_`, `__MAJOR__:`), and
+  never part of a longer or hyphenated word (`MAJOR-ish`, `NIT-picky`, `Nitpick` and
+  `major_issue` are not findings), outside fenced blocks
   and quoted lines. Combined prefixes such as `### 1. CRITICAL`, `- 1. MAJOR`
-  and `**1. MAJOR**` are accepted. `Critical: none` and `Major issues: none found.`
-  are not findings. File-first lines and labels such as `Finding 1 — MAJOR` remain
+  and `**1. MAJOR**` are accepted. A severity followed by an explicit absence is not
+  a finding: `Critical: none`, `Major issues: none found.`, `MAJOR: n/a`,
+  `MAJOR: No issues found.`, `MINOR: no findings`, `NIT: nothing`; the whole rest of
+  the line must be the absence, so `MAJOR: nothing guards the rate` still is one. File-first lines and labels such as `Finding 1 — MAJOR` remain
   unsupported: the brief explicitly requires the severity first.
   The counts are on the round (`critical`, `major`, `minor`,
   `nit`, schema 59) and in loom's own line ("Loom counted …"); the reviewer's words
@@ -2398,7 +2411,7 @@ session may merge. Each rule, and why it is so:
   on the round when it is filed, sealed with the household's words key in an
   envelope carrying the household's keep time for words (`open_findings`). The
   referee is given every one of them from this change's review rounds since its
-  last CLEAR, numbered F1, F2, … in step and seat order (`heldFindings`); a line
+  last CLEAR or referee SHIP, numbered F1, F2, … in step and seat order (`heldFindings`); a line
   longer than 400 characters is cut, saying so, and none is dropped. A round whose
   findings outlived the keep time is named as such. The mail that says a referee is
   next lists them by number; the session may add a note to any (`notes:
@@ -2412,7 +2425,12 @@ session may merge. Each rule, and why it is so:
   numbering, family and step labels, notes, expiry notices, separators and quote
   markers. An oversized request files an owner approval with the reason and returns
   its card id instead of starting a referee. That stops further review requests,
-  including after a push; no finding is silently dropped.
+  including after a push; no finding is silently dropped. An exact retry of that
+  request (the same `clientId` and inputs, from the same conversation) returns its
+  original receipt, card id, commit and reason, whatever the card's state; the card's
+  details carry a digest of the request's keyed hash for that (`escalationKey`), never
+  its inputs. *Why:* t-2450: a retry answered with the stop's refusal told the session
+  its request had failed when it had been filed.
 - **The referee.** A frozen review in a family that has not reviewed the change yet,
   else the family that reviewed it least recently, the author's family last
   (`refereeFamilies`). Its brief (`refereeBrief`, `src/core/conversations/
@@ -2437,7 +2455,13 @@ session may merge. Each rule, and why it is so:
   approval: it is filed as a merge approval for the household's owners, from the
   asking conversation, for the head, and the session's next request is refused.
   *Why:* two referees ruling FIX means the loop cannot settle the question, and a
-  person must. Ordinary review rounds since the last CLEAR are also bounded to
+  person must. The loop's counts start again at its last CLEAR or referee SHIP
+  (`stretch`): the referee after round 3, the second FIX and the ordinary bound all
+  count only the steps since then. A SHIP whose head then failed CI, and the push
+  that fixes it, start a fresh stretch, so a FIX in it is that stretch's first, one
+  more round, not an owner's approval. *Why:* t-2450, round-4 referee of #2398: a
+  whole-history count made the first referee after a SHIP the "second FIX".
+  Ordinary review rounds since the last CLEAR or SHIP are also bounded to
   five, even if the session pushes before every request; the fifth non-CLEAR
   completion files an owner approval instead of allowing a sixth ordinary round.
   Approval cards name the reviewed head even when the branch has moved; they say

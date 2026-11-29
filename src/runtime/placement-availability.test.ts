@@ -1,9 +1,10 @@
 /** Placement picks the most available workable placement (t-2444): fabricated readings only. */
 import Database from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { createDataSchema } from '../core/data/database.js';
 import { agents, members, memberAgents, boxes, boxFacts, agentBoxes, agentModels, jobs, modelAccounts, modelAccountWindows, modelAccountBoxes, modelAccountLogins } from '../core/data/schema.js';
+import { placeByFamily } from './review-families.js';
 import { decidePlacement, HOLD_WAIT_REASON, MODEL_ORDER_BAND, pick, QUOTA_REFRESH_REASON, START_SCORE_STEP, type Workable } from './placement.js';
 
 const opened: Database.Database[] = [];
@@ -243,4 +244,33 @@ it('keeps a machine\'s decision row bounded', () => {
   const row = decidePlacement(db, input).decision[0];
   expect(row.options).toHaveLength(12);
   expect(row.reason).toMatch(/28 more placements not kept/);
+});
+
+it('waits for a review family whose usage reading failed on a live machine where it is signed in, rather than skipping it (t-2450 item 3)', () => {
+  const { db, account } = household();
+  account('claude-acct', 'anthropic', 0.2, 0.5);
+  account('codex-acct', 'openai', 0.2, 0.5);
+  // The worker's last reading of the Codex account failed (account-usage.ts): no room loom can count, signed in all the same.
+  db.update(modelAccounts).set({ hasRoom: false, usageReadSucceeded: false }).where(eq(modelAccounts.id, 'codex-acct')).run();
+  const decide = (asked: Parameters<typeof decidePlacement>[1]) => decidePlacement(db, asked);
+  const codex = decidePlacement(db, { ...input, roles: roles.filter(role => role.harness === 'codex') });
+  expect(codex).toMatchObject({ readingFailed: true });
+  expect(codex.placement).toBeUndefined();
+  // The loop's order is Codex, then the author's Claude: it waits for Codex, and never falls to Claude.
+  const waited = placeByFamily(decide, input, ['codex', 'claude']);
+  expect(waited.placement).toBeUndefined();
+  expect(waited.readingFailed).toBe(true);
+  // Placement with Claude in the roles still places Claude as before: only a review in the loop reads the flag.
+  expect(decidePlacement(db, input).placement?.harness).toBe('claude');
+  // Signed out of Codex: not workable at all, so the next family is tried.
+  db.update(modelAccountLogins).set({ state: 'signed-out' }).where(and(eq(modelAccountLogins.account, 'codex-acct'), eq(modelAccountLogins.harness, 'codex'))).run();
+  expect(placeByFamily(decide, input, ['codex', 'claude']).placement?.harness).toBe('claude');
+  // Signed in again: it waits for Codex again.
+  db.update(modelAccountLogins).set({ state: 'signed-in' }).where(eq(modelAccountLogins.account, 'codex-acct')).run();
+  expect(placeByFamily(decide, input, ['codex', 'claude']).placement).toBeUndefined();
+  // Its only machine has gone quiet: no live machine, so the next family is tried.
+  db.update(modelAccountBoxes).set({ box: 'two' }).where(eq(modelAccountBoxes.account, 'codex-acct')).run();
+  db.update(modelAccountLogins).set({ box: 'two' }).where(eq(modelAccountLogins.account, 'codex-acct')).run();
+  db.update(boxes).set({ lastSeenAt: '2026-11-01T00:00:00.000Z' }).where(eq(boxes.id, 'two')).run();
+  expect(placeByFamily(decide, input, ['codex', 'claude']).placement?.harness).toBe('claude');
 });

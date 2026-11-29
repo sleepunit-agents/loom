@@ -201,6 +201,28 @@ it('files an owner approval for an oversized real referee payload and keeps both
  f.push();expect((await f.ask({},'oversized-after-push')).status).toBe(409);
  await mergeStillAsks(f,'oversized-new-head');
 });
+it('answers an exact retry of an oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
+ const f=await fixture(),input=await oversizedReferee(f);
+ const asked=await f.ask(input,'oversized-original');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
+ const answer=(await asked.json()).value;
+ expect(answer).toMatchObject({kind:'approval',commit:f.head()});
+ const before={approvals:f.db.select().from(s.approvals).all(),conversations:f.db.select().from(s.conversations).all(),jobs:f.db.select().from(s.jobs).all()};
+ // The same request, under another call id: the same receipt, and nothing more filed or started.
+ const retry=await f.ask({...input,clientId:'oversized-original'},'oversized-original-retry');
+ expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);
+ expect((await retry.json()).value).toEqual(answer);
+ expect(f.db.select().from(s.approvals).all()).toEqual(before.approvals);
+ expect(f.db.select().from(s.conversations).all()).toEqual(before.conversations);
+ expect(f.db.select().from(s.jobs).all()).toEqual(before.jobs);
+ // The same id with other inputs, or another id, is a new request, which the stopped loop refuses.
+ expect((await f.ask({...input,clientId:'oversized-original',notes:input.notes.slice(1)},'oversized-original-changed')).status).toBe(409);
+ expect((await f.ask(input,'oversized-other')).status).toBe(409);
+ // Still the original receipt once an owner has answered the card (a denial refuses any new request).
+ f.root.writes.run(()=>f.root.services.approvals.deny(String(answer.approval),'alice'));
+ const answered=await f.ask({...input,clientId:'oversized-original'},'oversized-original-answered');
+ expect(answered.status).toBe(200);expect((await answered.json()).value).toEqual(answer);
+ expect((await f.ask(input,'oversized-after-denial')).status).toBe(403);
+});
 it('ends five ordinary reviews across five heads with an owner card and refuses a sixth round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;
  for(let i=0;i<5;i++){
@@ -208,7 +230,7 @@ it('ends five ordinary reviews across five heads with an owner card and refuses 
   last=await round(f,{},blocking(1),'bounded-'+i);
   expect(last.receipt.kind).toBe('review');
  }
- expect(last.words).toContain('5 review rounds since the last CLEAR');
+ expect(last.words).toContain('5 review rounds since the last CLEAR or SHIP');
  expect(last.words).toContain('Loom filed the merge as an approval for an owner and runs no further round');
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`,conversation:f.build}]);
  const before=f.db.select().from(s.conversations).all();

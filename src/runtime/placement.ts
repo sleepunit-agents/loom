@@ -57,7 +57,7 @@ type QuotaWait = 'full' | 'held' | 'refresh';
 const QUOTA_WAITS: readonly QuotaWait[] = ['full', 'held', 'refresh'];
 const QUOTA_WORDS: Record<QuotaWait, string> = { full: QUOTA_WAIT_REASON, held: HOLD_WAIT_REASON, refresh: QUOTA_REFRESH_REASON };
 const worse = (a: QuotaWait | undefined, b: QuotaWait | undefined) => !a ? b : !b ? a : QUOTA_WAITS.indexOf(a) <= QUOTA_WAITS.indexOf(b) ? a : b;
-type Candidate = { box: string; reason: string; signInBlocked?: boolean; quota?: QuotaWait; options?: PlacementOption[] }
+type Candidate = { box: string; reason: string; signInBlocked?: boolean; quota?: QuotaWait; readingFailed?: boolean; options?: PlacementOption[] }
   | { box: string; placement: Placement; missingPreferred: string[]; workable?: Workable[]; options?: PlacementOption[] };
 export type Decision = { box: string; outcome: 'taken' | 'passed'; reason: string; options?: PlacementOption[] };
 
@@ -111,8 +111,11 @@ function describeFacts(facts: readonly string[]): string {
  * a current reading: a stale or failed one has none) and not be held by a recent limit (limit-hold.ts). Among
  * what is left: machines meeting every preference first, then the most available placement (quota.ts,
  * availability, less START_SCORE_STEP for each start since the account's last reading; chosen by pick).
- * `heldUntil`, when nothing is placed: the latest end of a hold that ruled out a placement otherwise workable. */
-export function decidePlacement(db: DataDatabase, input: PlacementInput): { placement?: Placement; decision: Decision[]; signInBlocked: boolean; quotaLimited: boolean; quotaWaitReason?: string; heldUntil?: string } {
+ * `heldUntil`, when nothing is placed: the latest end of a hold that ruled out a placement otherwise workable.
+ * `readingFailed`, when nothing is placed: a live machine that could host the job has an account signed in for an
+ * allowed model whose last usage reading failed (or that has none yet). The job waits for a reading as before; a frozen
+ * review in the loop reads it as its family being busy, not unable to run it (review-families.ts). */
+export function decidePlacement(db: DataDatabase, input: PlacementInput): { placement?: Placement; decision: Decision[]; signInBlocked: boolean; quotaLimited: boolean; quotaWaitReason?: string; heldUntil?: string; readingFailed?: true } {
   const now = Date.parse(input.now);
   if (!Number.isFinite(now)) throw new Error('Invalid placement time');
   // Whether a machine may be handed this agent's work is policy.ts's (machineMayHost), on the household as it is now.
@@ -174,6 +177,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
     if (!roles.length) return { box: id, reason: 'No allowed model and harness can run this job.' };
     let signInReason: string | undefined;
     let quota: QuotaWait | undefined;
+    let readingFailed = false;
     const options: PlacementOption[] = [], workable: Workable[] = [];
     roles.forEach((role, order) => {
       const enabled = accounts.filter(account => account.provider === role.provider && bindings.some(binding => binding.account === account.id && binding.box === id));
@@ -181,7 +185,8 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
         const login = logins.find(row => row.account === account.id && row.box === id && row.harness === role.harness);
         // The reported end remains binding between worker checks.
         const expired = login?.expiresAt != null && Date.parse(login.expiresAt) <= now;
-        const signedIn = account.usageReadSucceeded && login?.state === 'signed-in' && Date.parse(login.checkedAt) <= now && !expired;
+        const loggedIn = login?.state === 'signed-in' && Date.parse(login.checkedAt) <= now && !expired;
+        const signedIn = account.usageReadSucceeded && loggedIn;
         // The account's own windows, and any scoped to this model or its series (quota.ts, windowsFor).
         const capacity = reportedAccountCapacity(account.hasRoom, account.modelAccountWindowsByAccount, input.now, role);
         const option: PlacementOption = { model: role.model, account: account.id, score: null, window: null };
@@ -200,6 +205,8 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
           const unread = capacity.windows.find(window => window.estimatedUsage === null);
           option.window = full?.name ?? unread?.name ?? null;
           option.out = full ? 'Window too full.' : capacity.windows.length && !unread && !account.hasRoom ? 'Last reading failed.' : 'No current reading.';
+          // Signed in, with no reading loom can use: its account is there, only its reading is not (round 4).
+          if (loggedIn && !account.usageReadSucceeded) readingFailed = true;
           continue;
         }
         if (login?.state === 'signed-out' || expired) {
@@ -225,7 +232,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
     const best = pick(workable);
     if (best) return { box: id, placement: best.placement, workable, options,
       missingPreferred: (input.prefers ?? []).filter(fact => !meetsNeed(facts, fact)) };
-    return { box: id, signInBlocked: !!signInReason, quota, options, reason: (quota && QUOTA_WORDS[quota]) ?? signInReason ?? 'No signed-in account with room for an allowed model.' };
+    return { box: id, signInBlocked: !!signInReason, quota, readingFailed, options, reason: (quota && QUOTA_WORDS[quota]) ?? signInReason ?? 'No signed-in account with room for an allowed model.' };
   });
   const eligible = candidates.filter(candidate => 'placement' in candidate);
   // Machines meeting every preference first; among them the most available placement over all of their placements
@@ -255,7 +262,9 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
   // From each machine's quota state, not from its words, which may carry more after them.
   const quota = candidates.reduce<QuotaWait | undefined>((worst, candidate) => 'reason' in candidate ? worse(worst, candidate.quota) : worst, undefined);
   const signInBlocked = candidates.some(candidate => 'reason' in candidate && candidate.signInBlocked);
-  return { decision, signInBlocked, quotaLimited: quota === 'full' || quota === 'held', ...(quota && { quotaWaitReason: QUOTA_WORDS[quota] }), ...(heldUntil && { heldUntil }) };
+  const readingFailed = candidates.some(candidate => 'reason' in candidate && candidate.readingFailed);
+  return { decision, signInBlocked, quotaLimited: quota === 'full' || quota === 'held', ...(quota && { quotaWaitReason: QUOTA_WORDS[quota] }), ...(heldUntil && { heldUntil }),
+    ...(readingFailed && { readingFailed: true as const }) };
 }
 
 export function selectPlacement(db: DataDatabase, input: PlacementInput): Placement | undefined {

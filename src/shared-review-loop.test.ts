@@ -522,6 +522,31 @@ it('refuses new reviews after an owner denial across heads until a later owner a
  expect((await f.ask({},'allowed-review-new')).status).toBe(200);
 });
 
+it('keeps an owner denial after the loop\'s own automatic allowance at a later head: only an owner\'s answer lifts it (t-2450 item 1)',async()=>{
+ const f=await fixture();
+ const request=()=>f.root.writes.run(()=>f.root.services.approvals.request({...mergeRequest(`${change}@${f.head()}`),kind:'merge',agent:'art',conversation:f.build,askedFrom:f.build,actingFor:'alice',member:'alice',project:'pond'})).value;
+ // A round and a card at the first head, then a push and a CLEAR at the new head; the owner denies the first card after that.
+ await round(f,{},blocking(1),'blocking-first');
+ const denied=request();
+ f.push();
+ await round(f,{},'VERDICT: CLEAR','clear-after-push');
+ f.root.writes.run(()=>f.root.services.approvals.deny(denied.id,'alice'));
+ // The session asks to merge the CLEAR head: the loop allows it on its own (basis LOOP_ALLOWANCE), the newest allow of the change.
+ const automatic=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'automatic-card')).body.value!;
+ expect(automatic.state).toBe('allowed');
+ const record=f.db.select().from(s.approvalRecord).where(eq(s.approvalRecord.approval,String(automatic.id))).all();
+ expect(record.map(row=>row.event)).toContain('allow');
+ // CI fails, the session pushes a fix: the owner's denial still stands, the automatic allowance never lifted it.
+ f.push();
+ const refused=await f.ask({},'review-after-automatic');
+ expect(refused.status).toBe(403);
+ expect((await refused.json()).message).toMatch(/An owner denied this pull request/);
+ // An owner's own allow does.
+ const allowed=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(allowed.id,'alice'));
+ expect((await f.ask({},'review-after-owner-allow')).status).toBe(200);
+});
+
 it('cannot spend a cached automatic allowance after a newer review starts, while an owner can still override',async()=>{
  const f=await fixture();
  await round(f,{},'VERDICT: CLEAR','cached-clear');

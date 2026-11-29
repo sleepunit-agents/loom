@@ -68,6 +68,23 @@ describe('counting and convergence', () => {
     ['MAJOR: 0', null],
     ['MAJOR: 0 retries are allowed.', 'major'],
     ['MAJOR: None of the requests are authenticated.', 'major'],
+    // Underscore emphasis closes the word like `*` does (t-2450 item 5); an underscore joining more of a word does not.
+    ['_MAJOR_ src/x.ts:1 bad', 'major'],
+    ['- __Critical__: the token is logged', 'critical'],
+    ['_**Minor**_ naming', 'minor'],
+    ['- _NIT_: spacing', 'nit'],
+    ['- major_issue src/x.ts:1', null],
+    ['- MAJOR_ish quibble', null],
+    // More shapes of an explicit absence: no finding (t-2450 item 5).
+    ['MAJOR: No issues found.', null],
+    ['- **Critical:** no issues', null],
+    ['- MINOR: no findings', null],
+    ['NIT: nothing', null],
+    ['_MAJOR_: Nothing found.', null],
+    ['MINOR: nothing to report', null],
+    ['MAJOR: No problems identified', null],
+    ['MAJOR: nothing guards the pump rate.', 'major'],
+    ['MAJOR: no retry on a failed read.', 'major'],
     ['* **Critical** path ok', 'critical'],
   ])('reads the supported severity-first shape: %s', (answer, severity) => {
     expect(findingLines(answer)).toEqual(severity ? [{ severity, line: answer }] : []);
@@ -128,9 +145,37 @@ describe('when loom calls the referee', () => {
   it('bounds ordinary rounds across pushes at five, while CLEAR and SHIP may finish', () => {
     const pushed = Array.from({ length: 5 }, (_, i) => step(i + 1, { head: String(i + 1).repeat(40), severity: sev(0, 6 - i) }));
     expect(nextStep(pushed.slice(0, 4)).kind).toBe('referee');
-    expect(nextStep(pushed)).toEqual({ kind: 'approval', why: '5 review rounds since the last CLEAR ended without completing the review.' });
+    expect(nextStep(pushed)).toEqual({ kind: 'approval', why: '5 review rounds since the last CLEAR or SHIP ended without completing the review.' });
     expect(nextStep([...pushed.slice(0, 4), step(5, { outcome: 'CLEAR' })])).toEqual({ kind: 'done', outcome: 'CLEAR', head });
     expect(nextStep([...pushed, step(6, { kind: 'referee', outcome: 'SHIP' })])).toEqual({ kind: 'done', outcome: 'SHIP', head });
+  });
+  it('resets the ordinary round budget at a referee SHIP too: a SHIP, a CI failure and a push start a fresh run (t-2450 item 2)', () => {
+    const shipped = [step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) }), step(3, { kind: 'referee', outcome: 'SHIP' })];
+    const next = Array.from({ length: 5 }, (_, i) => step(i + 4, { head: String(i + 1).repeat(40), severity: sev(0, 9 - i) }));
+    // Two before the SHIP and three after would have been five against the old whole-history count.
+    expect(nextStep([...shipped, ...next.slice(0, 3)])).toMatchObject({ kind: 'referee', why: 'Round 3 ended without CLEAR.' });
+    expect(nextStep([...shipped, ...next.slice(0, 4)]).kind).toBe('referee');
+    expect(nextStep([...shipped, ...next])).toEqual({ kind: 'approval', why: '5 review rounds since the last CLEAR or SHIP ended without completing the review.' });
+  });
+  it('counts referees and reviews from the last CLEAR or SHIP: only a second FIX within one stretch is an owner approval (t-2450 item 2)', () => {
+    const fix = (n: number) => step(n, { kind: 'referee', outcome: 'FIX' });
+    // A referee's FIX, its MUST-FIX round CLEAR; then CI failed, the session pushed, and the rounds at the new head stalled.
+    const cleared = [step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) }), fix(3), step(4, { outcome: 'CLEAR' })];
+    const later = 'c'.repeat(40);
+    // The first round after it is an ordinary round of its own stretch, not "the round on the referee's MUST-FIX list".
+    expect(nextStep([...cleared, step(5, { head: later, severity: sev(0, 2) })])).toEqual({ kind: 'review', mustFix: false, retry: false });
+    const stalled = [...cleared, step(5, { head: later, severity: sev(0, 2) }), step(6, { head: later, severity: sev(0, 2) })];
+    expect(nextStep(stalled)).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 2 did not converge') });
+    // This stretch's first FIX is one more round, never the "second referee FIX" approval.
+    expect(nextStep([...stalled, fix(7)])).toEqual({ kind: 'review', mustFix: true, retry: false });
+    const again = [...stalled, fix(7), step(8, { head: later, severity: sev(0, 1) })];
+    expect(nextStep(again)).toMatchObject({ kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.' });
+    // A second FIX within the stretch still is.
+    expect(nextStep([...again, fix(9)])).toEqual({ kind: 'approval', why: 'A second referee ruled FIX.' });
+    // The same after a referee SHIP that CI then failed: the SHIP ends the stretch.
+    const shipped = [step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) }), fix(3), step(4, { severity: sev(0, 1) }), step(5, { kind: 'referee', outcome: 'SHIP' })];
+    expect(nextStep([...shipped, step(6, { head: later })])).toEqual({ kind: 'review', mustFix: false, retry: false });
+    expect(nextStep([...shipped, step(6, { head: later, severity: sev(0, 2) }), step(7, { head: later, severity: sev(0, 2) }), fix(8)])).toEqual({ kind: 'review', mustFix: true, retry: false });
   });
   it('resets the ordinary round budget at the last CLEAR', () => {
     const first = Array.from({ length: 4 }, (_, i) => step(i + 1));
@@ -272,6 +317,15 @@ describe('the findings loom gives a referee', () => {
     expect(held).toEqual({ expired: [], findings: [{ n: 1, step: 3, family: 'codex', line: '- MAJOR one' }, { n: 2, step: 3, family: 'codex', line: '- MAJOR two' }, { n: 3, step: 6, family: 'claude', line: '- CRITICAL three' }] });
     // Past the household's keep time for words, loom says it no longer holds them, rather than passing them over in silence.
     expect((await heldFindings(db, key, id, '2027-06-01T00:00:00.000Z')).expired).toEqual([FINDINGS_EXPIRED(3), FINDINGS_EXPIRED(6)]);
+  });
+  it('holds only the findings since a referee SHIP, like a CLEAR (t-2450 item 2)', async () => {
+    const { db, round } = household();
+    const sealed = (lines: string[]) => sealHandoff(key, JSON.stringify(lines), at, 7);
+    round(1, { verdict: 'BLOCKING', major: 1, family: 'codex', openFindings: await sealed(['- MAJOR before the SHIP']) });
+    round(2, { verdict: 'BLOCKING', major: 1, family: 'codex', openFindings: await sealed(['- MAJOR also before it']) });
+    round(3, { kind: 'referee', verdict: 'CLEAR', ruling: 'SHIP', family: 'gemini' });
+    round(4, { verdict: 'BLOCKING', major: 1, family: 'codex', openFindings: await sealed(['- MAJOR after the push']) });
+    expect((await heldFindings(db, key, id, at)).findings).toEqual([{ n: 1, step: 4, family: 'codex', line: '- MAJOR after the push' }]);
   });
 });
 

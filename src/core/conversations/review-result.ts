@@ -82,7 +82,7 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
     case 'referee': {
       const held = await heldFindings(db, service.key, target.change!, service.now(), steps, filing);
       const listed = listedFindings(held);
-      return { next: `${next.retry ? failed + ' ' : ''}loom calls a referee next. ${next.why} Ask conversation.review again at the pull request's head. Loom gives the referee every finding of the rounds since the last CLEAR (${held.findings.length}), listed below; you may add a note to any of them as \`notes\` ({finding: n, note}), and leave none out.` +
+      return { next: `${next.retry ? failed + ' ' : ''}loom calls a referee next. ${next.why} Ask conversation.review again at the pull request's head. Loom gives the referee every finding of the rounds since the last CLEAR or SHIP (${held.findings.length}), listed below; you may add a note to any of them as \`notes\` ({finding: n, note}), and leave none out.` +
         (listed ? `\n\n${listed}` : '') };
     }
     case 'approval': return { next: `${next.why} Loom filed the merge as an approval for an owner and runs no further round: there is nothing more to ask. Its answer comes back here.`,

@@ -12,7 +12,7 @@ import {bodyOperationDefaults,type conversationBodyScope} from './core/conversat
 import {operation,OperationError,type Operations} from './core/operations/index.js';
 import {ASKED_FROM_TERMINAL,type approvalService} from './apps/approvals.js';
 import {approvalRuleKind,approvalTier,type approvalRulesService} from './apps/approval-rules.js';
-import {lastApprovalAnswer} from './apps/approval-answer.js';
+import {automaticAllowance,lastApprovalAnswer,LOOP_ALLOWANCE} from './apps/approval-answer.js';
 import {holds,rules as policyRules,workPrincipal,type Viewer} from './policy.js';
 import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
@@ -21,7 +21,6 @@ import {loopMergeRule} from './core/conversations/review-loop.js';
 import {ownerWoken} from './shared-place-mail.js';
 /** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
 export const LOOP_SCOPE='review-loop';
-const LOOP_ALLOWANCE='Review loop permits this exact head on the owner’s word';
 
 /** Who is asking, taken from the credential and never from input.
  *  - A body in its conversation: the conversation's labels, and its principal (policy.ts, `workPrincipal`).
@@ -135,7 +134,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
    const answer=loop?service.record(row.id).filter(event=>event.event==='allow').at(-1):undefined;
    // A cached automatic allowance is not an owner's override of a newer loop state.
-   if(loop?.tier==='ask'&&answer&&(answer.note===LOOP_ALLOWANCE||answer.note.startsWith('Standing '))){
+   if(loop?.tier==='ask'&&answer&&automaticAllowance(answer)){
     service.refuseUse(row.id,row.agent,loop.reason??'The review loop no longer permits this merge');
     ctx.changed('approvals',row.id);return {id:row.id,used:false};
    }
