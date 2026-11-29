@@ -18,6 +18,17 @@ it('ranks a named handoff by any ranked purpose tag it selects, not only the thr
   expect(rolePurpose(role('both', ['coding','planning']), catalog)).toBe('review');
 });
 
+it('ranks by a rank key that also names a harness when the role selects it', () => {
+  const keyed = modelCatalog([
+    {model:'sol', provider:'openai', harness:'codex', series:'gpt-6', ranks:{codex:2, planning:1}},
+    {model:'astra', provider:'openai', harness:'codex', series:'gpt-6', ranks:{codex:1}},
+  ]);
+  expect(rolePurpose(role('c', ['codex']), keyed)).toBe('codex');
+  expect(jobPurpose({review:true, role:role('c', ['codex'])}, keyed)).toBe('codex');
+  expect(rolePurpose(role('p', ['codex','planning']), keyed)).toBe('planning');
+  expect(rolePurpose(role('o', ['openai','codex']), keyed)).toBe('codex');
+});
+
 it('chooses each job kind its purpose', () => {
   expect(jobPurpose({review:true, role:role('build', ['codex'])}, catalog)).toBe('coding');
   expect(jobPurpose({review:true, frozen:true, role:role('build', ['codex'])}, catalog)).toBe('review');

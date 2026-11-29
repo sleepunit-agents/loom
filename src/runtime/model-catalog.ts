@@ -3,8 +3,13 @@
 import { z } from 'zod';
 import type { ModelRole } from './placement.js';
 import { lineName as name } from '../core/line-name.js';
+/** The most models a catalogue names. */
+export const MODEL_CATALOGUE_MAX = 256;
 export const modelCatalogueSchema = z.array(z.object({ model:name, provider:name, harness:name, series:name, tag:name.optional(),
   ranks:z.record(name,z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).optional() }).strict())
+  // The same bound as an owner's reorder (shared-model-rankings.ts), which names every model ranked for its tag:
+  // a longer catalogue could rank a tag no reorder may cover.
+  .max(MODEL_CATALOGUE_MAX)
   .refine(rows => new Set(rows.map(row => row.model)).size === rows.length)
   .superRefine((rows, ctx) => {
     const slots = new Map<string, Set<number>>();

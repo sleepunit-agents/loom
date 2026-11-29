@@ -6,9 +6,10 @@ import { lineName } from './core/line-name.js';
 import { OperationError } from './core/operations/index.js';
 import type { Viewer } from './policy.js';
 import type { ModelRole } from './runtime/placement.js';
+import { MODEL_CATALOGUE_MAX } from './runtime/model-catalog.js';
 import { currentMember } from './shared-sharing.js';
 
-export const modelRankingInput = z.object({ tag: lineName, models: z.array(lineName).min(1).max(256) }).strict();
+export const modelRankingInput = z.object({ tag: lineName, models: z.array(lineName).min(1).max(MODEL_CATALOGUE_MAX) }).strict();
 type Order = z.infer<typeof modelRankingInput>;
 
 export function modelRankings(catalog: readonly ModelRole[]): Array<Order & { ranks: number[] }> {

@@ -156,6 +156,10 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
         throw new OperationError('denied', 'This cannot be undone. Its owner allows it themselves.');
       if (row.kind === 'dangerous' && input.answer === 'allow' && input.confirm !== true && !basis)
         throw new OperationError('invalid', 'This cannot be undone. To allow it, answer again with confirm set to true.');
+      // A ranking card waits for its owner's own answer: a program credential an owner issued is not that owner deciding,
+      // whatever it was granted. Filing one is refused to programs for the same reason (shared-household-proposals.ts).
+      if (input.answer === 'allow' && sources.isProgram(ctx.viewer) && row.operation === 'household.change' && JSON.parse(row.details).change === 'modelRanking')
+        throw new OperationError('denied', 'A model ranking is allowed by its owner themselves, not by a program.');
       const merge = mergeTarget(row);
       if (merge) answerMerge(ctx, proof.member, { basis, reason: input.reason, ...merge, approval: row.id, allow: input.answer === 'allow' });
       else {

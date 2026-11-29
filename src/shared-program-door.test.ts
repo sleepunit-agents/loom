@@ -5,7 +5,7 @@ import {eq} from 'drizzle-orm';
 import {GraphQLString} from 'graphql/index.js';
 import {FakeClock} from './core/clock.js';
 import {createDataSchema} from './core/data/database.js';
-import {members,tokens} from './core/data/schema.js';
+import {agents,members,tokens} from './core/data/schema.js';
 import {sharedRoot} from './shared-root.js';
 import {z} from 'zod';
 import {sharedQueryTables} from './next-data.js';
@@ -15,12 +15,12 @@ import {once} from 'node:events';
 import {WebSocket} from 'ws';
 const clean:(()=>void|Promise<void>)[]=[];afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();vi.restoreAllMocks();});
 const raw={owner:'a'.repeat(64),sam:'b'.repeat(64)},hash=(value:string)=>createHash('sha256').update(value).digest('hex');
-function fixture(fields?:Parameters<typeof sharedRoot>[0]['fields']){
+function fixture(fields?:Parameters<typeof sharedRoot>[0]['fields'],modelRoles?:Parameters<typeof sharedRoot>[0]['modelRoles']){
  const client=new Database(':memory:');clean.push(()=>client.close());const clock=new FakeClock(),at=new Date(clock.now()).toISOString(),db=createDataSchema(client,()=>new Date(clock.now()).toISOString());
  for(const id of ['owner','sam'] as const){db.insert(members).values({id,role:id==='owner'?'owner':'member',joinedAt:at}).run();db.insert(tokens).values({fingerprint:hash(raw[id]),kind:'owner',member:id,label:id,createdAt:at}).run();}
  const grants=new Map<string,ProgramGrants>(),store={read:(id:string)=>grants.get(id),readMany:(ids:readonly string[])=>new Map([...grants].filter(([id])=>ids.includes(id))),write:(id:string,value:ProgramGrants)=>{if(!client.inTransaction)throw Error('Grant write escaped token transaction');grants.set(id,value);return undefined;}};
  // A supplied writer owns the reader too. An old reader option cannot widen it.
- const root=sharedRoot({db,clock,programStore:store,programGrants:()=>undefined,fields,originAllowed:()=>true,reportError:()=>{}});clean.push(()=>root.close());
+ const root=sharedRoot({db,clock,programStore:store,programGrants:()=>undefined,fields,modelRoles,originAllowed:()=>true,reportError:()=>{}});clean.push(()=>root.close());
  const request=(path:string,input:unknown,who='owner')=>root.http.request('http://loom'+path,{method:'POST',headers:{authorization:'Bearer '+(who in raw?raw[who as keyof typeof raw]:who),'content-type':'application/json'},body:JSON.stringify(input)});
  return{client,db,clock,at,grants,root,request};
 }
@@ -101,4 +101,17 @@ it('builds the public catalogue from current generated records and HTTP operatio
  const f=fixture(),service=f.root.services.programSetup!;expect(service.catalogue().records).toEqual([...sharedQueryTables].sort());
  for(const name of ['sessions','signinLinks','tokens'])expect((await f.request('/api/signin/program',{member:'sam',label:'Private record attempt',records:[name],operations:[]})).status).toBe(400);
  const operation={name:'tasks.lateRegistered',input:z.object({}),output:z.boolean(),may:()=>true,run:()=>true};expect(service.catalogue().operations).not.toContain(operation.name);f.root.operations.register(operation);expect(service.catalogue().operations).toContain(operation.name);
+});
+
+it('refuses a program credential granted approvals.answer the allow of a model ranking, while its owner still may',async()=>{
+ const model=(id:string,rank:number)=>({model:id,provider:'test',harness:'codex',series:'test',ranks:{coding:rank}});
+ const f=fixture(undefined,()=>[model('a',1),model('b',2)]);
+ f.db.insert(agents).values({id:'art',about:'Fixture agent',markBg:'#000000',markFg:'#ffffff',faceShape:'pebble',faceEyes:'dot'}).run();
+ const issued=await f.request('/api/signin/program',{member:'owner',label:'Answerer',records:[],operations:['approvals.answer']});expect(issued.status).toBe(200);const {value}=await issued.json();
+ const filed=await(await f.request('/api/household/propose',{input:{change:'modelRanking',input:{tag:'coding',models:['b','a']},why:'Prefer b'},id:'file'})).json();
+ expect(filed.value?.state).toBe('pending');
+ const program=await f.request('/api/approvals/answer',{input:{id:filed.value.id,answer:'allow'},id:'program'},value.token);
+ expect((await program.json()).ok).not.toBe(true);
+ const owner=await(await f.request('/api/approvals/answer',{input:{id:filed.value.id,answer:'allow'},id:'owner'})).json();
+ expect(owner.ok).toBe(true);
 });

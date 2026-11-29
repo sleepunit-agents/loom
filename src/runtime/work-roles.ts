@@ -30,10 +30,15 @@ function names(model: ModelRole, tag: string) {
   return tag === model.provider || tag === model.harness || tag === familyOf(model.harness) || tag === model.series || tag === model.tag;
 }
 const PURPOSES: readonly string[] = ['coding', 'review', 'chat'];
-/** The purpose a named role's work is ranked by: a role tag that some catalogue model is ranked for (or a standard purpose)
- * and that names no model. With none, or more than one, the role's work is ranked as review. */
+/** The purpose a named role's work is ranked by: the one role tag that some catalogue model is ranked for (or a standard
+ * purpose). A tag that also names a model (a harness such as `codex`) still counts when it is ranked, but a ranked tag that
+ * names no model comes first, so `["codex","planning"]` ranks by `planning`. With none, or more than one at the same
+ * standing, the role's work is ranked as review. */
 export function rolePurpose(role: Pick<WorkRole, 'tags'>, catalog: readonly ModelRole[]): ModelPurpose {
-  const purposes = [...new Set(role.tags ?? [])].filter(tag => !catalog.some(model => names(model, tag)) &&
-    (PURPOSES.includes(tag) || catalog.some(model => Object.hasOwn(model.ranks ?? {}, tag))));
+  const tags = [...new Set(role.tags ?? [])];
+  const ranked = (tag: string) => catalog.some(model => Object.hasOwn(model.ranks ?? {}, tag));
+  const naming = (tag: string) => catalog.some(model => names(model, tag));
+  const plain = tags.filter(tag => !naming(tag) && (PURPOSES.includes(tag) || ranked(tag)));
+  const purposes = plain.length ? plain : tags.filter(tag => ranked(tag));
   return purposes.length === 1 ? purposes[0]! : 'review';
 }

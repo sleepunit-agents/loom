@@ -1487,8 +1487,10 @@ looked at in nor the machines' order changes the answer:
 
 The initial ranks come from each model's `ranks` in program.json's
 `modelCatalogue`, or from the installation adapter on older households.
-An owner can reorder a tag on the Subscriptions brick. Answering its approval
-card records the order in the household database. It takes effect on the next
+The catalogue names at most 256 models, the most one reorder may list.
+An owner can reorder a tag on the Subscriptions brick. Only the owner's own
+answer allows that approval card, never a program credential, whatever it was
+granted. Answering it records the order in the household database. It takes effect on the next
 placement and keeps newly added models in their configured rank slots.
 Schema 61 retains `agent_models.position` as the fallback because two agents
 can have different pre-upgrade orders. The same rows still decide which
@@ -1496,7 +1498,9 @@ models each agent may use.
 
 Build handoffs use the coding rank. Frozen and cold reviews use the review
 rank. Other named handoffs use the single purpose tag they select, defaulting
-to review. Ordinary jobs use chat. The winning decision row names the model,
+to review. A ranked tag that also names a model, such as `codex`, counts as a
+purpose; a ranked tag that names no model comes first, so `codex, planning`
+uses the planning rank. Ordinary jobs use chat. The winning decision row names the model,
 purpose and rank when it takes a ranked model. House programs have no account
 and go by machine order alone.
 
