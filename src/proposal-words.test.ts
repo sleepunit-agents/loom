@@ -43,6 +43,7 @@ const kinds: Record<string, Array<[input: unknown, title: string, facts?: string
   boxSettings: [[{ box: 'box-1', name: 'one', hostsAny: true, reportOnly: false, alwaysOn: true, agents: [{ agent: 'art', lent: false }], facts: ['gpu'] }, 'Change the settings of the machine one', ['Always on: Yes', 'Agents it runs: Art']]],
   runSettings: [[{ agent: 'art', houseRepository: 'https://example.com/house.git', houseFile: 'Housefile', houseBranch: 'main', nestedContainers: false, gpu: true, boxes: ['box-1', 'box-2'], ports: [{ address: '127.0.0.1', port: 8080 }] }, 'Change how Art runs',
     ['Needs a graphics card: Yes', 'Machines, in order:\n  1. box-1\n  2. box-2', 'Ports its house may open: 127.0.0.1 port 8080']]],
+  modelRanking: [[{ tag: 'coding', models: ['fable', 'opus'] }, 'Rank models for coding', ['Models, in order:\n  1. fable\n  2. opus']]],
   models: [[{ agent: 'art', models: ['fable', 'opus'] }, 'Change the models Art may use', ['Models, in order:\n  1. fable\n  2. opus']]],
   agentAccounts: [[{ agent: 'art', github: ['art-bot'] }, 'Set Art’s GitHub accounts', ['GitHub accounts: art-bot']]],
   order: [[{ of: 'agents', ids: ['mark', 'art'] }, 'Change the order agents are listed in', ['Order:\n  1. Mark\n  2. Art']]],

@@ -31,6 +31,7 @@ import { applyAgentModels } from './shared-agent-models.js';
 import { registerModelAccountAdmin, subscriptionSetupField } from './shared-model-account-admin.js';
 import { registerMachineReads } from './shared-machine-reads.js';
 import { registerSharedAccountSignIn } from './shared-account-signin.js';
+import { effectiveModelCatalog, modelRankingQueries } from './shared-model-rankings.js';
 import { modelCatalog } from './runtime/model-catalog.js';
 import {registerSharedBodyEnrollment} from './shared-body-enrollment.js';
 import { SecretPrivateInputs } from './pieces/secrets/private-inputs.js';
@@ -182,11 +183,12 @@ export function sharedRoot(options: {
   runtimeJobEnded?(id: string): void;
 }) {
   if(options.secretWrites && (!(options.secretWrites.fingerprintKey instanceof Uint8Array) || options.secretWrites.fingerprintKey.byteLength!==32))throw Error('Invalid secret retry key');
-  const roles = () => modelCatalog(options.modelRoles?.() ?? []);
+  const { db, clock } = options;
+  const roles = () => effectiveModelCatalog(db, modelCatalog(options.modelRoles?.() ?? []));
+  const rankingQueries = modelRankingQueries(db, roles);
   const profiles=wakeToolProfiles.parse(options.wakeToolProfiles??[]);
   const workRoles=workRoleCatalog.parse(options.workRoles??[]);
   roles(); // Refuse invalid startup configuration before opening services.
-  const { db, clock } = options;
   const now = () => new Date(clock.now()).toISOString();
   householdService(db,now).synchronizeFullOwners();
   let closing: Promise<void> | undefined;
@@ -241,7 +243,7 @@ export function sharedRoot(options: {
   const householdQueries=householdAccessQueries(db,householdAccess);
   // Every outside door authenticates here. A body's viewer already says which member its work is for:
   // currentToken writes it where it reads the job (core/data/authentication.ts).
-  const authenticateOutside=(request:Request,options?:Parameters<typeof credentials.authenticate>[1])=>{const auth=credentials.authenticate(request,options);return auth&&{...auth,valid:()=>auth.valid()&&householdQueries.valid(auth.viewer)&&projectQueries.valid(auth.viewer)&&programQueries.valid(auth.viewer)&&kitQueries.valid(auth.viewer)};};
+  const authenticateOutside=(request:Request,options?:Parameters<typeof credentials.authenticate>[1])=>{const auth=credentials.authenticate(request,options);return auth&&{...auth,valid:()=>auth.valid()&&householdQueries.valid(auth.viewer)&&projectQueries.valid(auth.viewer)&&programQueries.valid(auth.viewer)&&kitQueries.valid(auth.viewer)&&rankingQueries.valid(auth.viewer)};};
   const bodyScope=conversationBodyScope(db,credentials.body,scope=>mayRunPrivateWork(scope,sharedSharing(db)));
   const readInboxTitles=inboxProposalTitles(db,proposalNames,householdProposals.inboxTitles);
   const comms = options.commsKey ? sharedConversations(db, clock, options.commsKey, (viewer,account)=>{
@@ -274,7 +276,7 @@ export function sharedRoot(options: {
   // A file brick's file: a note's, under its note's rule, or a pull request's, read from GitHub with the same credential.
   const fileBricks = boardFiles({ db, note: memory.noteFile, now: () => clock.now(), limit: githubReads, repository: !options.changes ? undefined : 'read' in options.changes ? options.changes.file
     : githubFileReader(sharedForgeSecrets(options.changes.github), options.changes.github.request) });
-  const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches, ...boardFileFields(fileBricks)}, () => !closing, authenticateOutside, work => meter?.enabled()
+  const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...rankingQueries.fields,...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches, ...boardFileFields(fileBricks)}, () => !closing, authenticateOutside, work => meter?.enabled()
     ? meter.runAsync('request', 'graphql.socket', async () => await work()) : work(),viewer=>credentials.program(viewer)?.records,viewer=>{const work=bodyJob(viewer);return !work || !jobHeld(db,work.job);}, viewer => mayReadProgramWork(db, viewer, bodyJob(viewer)?.job), comms ? {key: comms.service.key, now: comms.service.now} : undefined);
   credentialWrite=action=>{if(db.$client.inTransaction)throw Error('Credential usage must own its transaction');if(db.transaction(action))data.credentialUsageChanged();};
   startupCleanups.push(()=>{void data.close().catch(()=>report(new Error('Data startup cleanup failed')));});

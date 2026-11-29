@@ -540,6 +540,12 @@ const upgrades: readonly (readonly string[])[] = [
       AND (r.note='Review loop permits this exact head on the owner’s word' OR r.note LIKE 'Standing %'))
     AND NOT EXISTS (SELECT 1 FROM approval_record r WHERE r.approval=approvals.id AND r.event='deny')`],
 
+  // 61: household-approved model order within a catalogue tag.
+  [`CREATE TABLE model_ranking_orders (
+    tag text PRIMARY KEY NOT NULL,
+    models text NOT NULL,
+    CONSTRAINT "model_ranking_orders_models_array" CHECK(json_valid("model_ranking_orders"."models") and json_type("model_ranking_orders"."models") = 'array')
+  )`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

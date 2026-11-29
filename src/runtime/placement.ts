@@ -81,8 +81,11 @@ const text = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.fro
 export function pick(workable: readonly Workable[]): Workable | undefined {
   if (!workable.length) return undefined;
   const best = Math.max(...workable.map(one => one.score));
-  return workable.filter(one => one.score >= best / MODEL_ORDER_BAND).reduce((a, b) =>
-    ((b.rank ?? Infinity) - (a.rank ?? Infinity) || b.order - a.order || a.score - b.score || b.boxOrder - a.boxOrder || text(b.placement.account, a.placement.account)) < 0 ? b : a);
+  return workable.filter(one => one.score >= best / MODEL_ORDER_BAND).reduce((a, b) => {
+    if (a.rank !== b.rank) return (b.rank ?? Infinity) < (a.rank ?? Infinity) ? b : a;
+    const tie = b.order - a.order || a.score - b.score || b.boxOrder - a.boxOrder || text(b.placement.account, a.placement.account);
+    return tie < 0 ? b : a;
+  });
 }
 
 /** How many jobs were claimed on each account after its latest window reading: starts the readings cannot show yet. */

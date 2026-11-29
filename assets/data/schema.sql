@@ -1404,6 +1404,12 @@ CREATE TABLE `measuring_settings` (
 	CONSTRAINT "measuring_settings_keep_days_range" CHECK("measuring_settings"."keep_days" between 0 and 3650)
 );
 
+CREATE TABLE `model_ranking_orders` (
+	`tag` text PRIMARY KEY NOT NULL,
+	`models` text NOT NULL,
+	CONSTRAINT "model_ranking_orders_models_array" CHECK(json_valid("model_ranking_orders"."models") and json_type("model_ranking_orders"."models") = 'array')
+);
+
 CREATE TABLE `blueprints` (
 	`id` text PRIMARY KEY NOT NULL,
 	`agent` text NOT NULL,

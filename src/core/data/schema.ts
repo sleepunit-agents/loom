@@ -2740,7 +2740,14 @@ export const boardChanges = sqliteTable('board_changes', {
   check('board_changes_detail_json', sql`${t.detail} is null or json_valid(${t.detail})`),
 ]);
 
+/** The approved relative order of models present when a tag was last reordered. */
+export const modelRankingOrders = sqliteTable('model_ranking_orders', {
+  tag: text('tag').primaryKey(),
+  models: text('models', { mode: 'json' }).$type<string[]>().notNull(),
+}, t => [check('model_ranking_orders_models_array', sql`json_valid(${t.models}) and json_type(${t.models}) = 'array'`)]);
+
 export const plumbing = {
+  modelRankingOrders,
   blueprints, boardThreads, boards, boardPlacements, boardChanges,
   messageFiles, jobTrace, conversationTasks,
   projectClaimDirections, taskBacklogEvents,

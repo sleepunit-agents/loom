@@ -23,7 +23,7 @@ afterEach(async () => { for (const close of clean.splice(0).reverse()) await clo
 const credentials = { sam: 'a'.repeat(64), lee: 'b'.repeat(64), art: 'c'.repeat(64) };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const visual = { about: 'Fixture agent', markBg: '#000000', markFg: '#ffffff', faceShape: 'pebble' as const, faceEyes: 'dot' as const };
-function fixture(memory?: SharedMemoryOptions, verbose?: (statement:string)=>void, commsKey?:Parameters<typeof sharedRoot>[0]['commsKey']) {
+function fixture(memory?: SharedMemoryOptions, verbose?: (statement:string)=>void, commsKey?:Parameters<typeof sharedRoot>[0]['commsKey'], modelRoles?:Parameters<typeof sharedRoot>[0]['modelRoles']) {
   // The live-scope tracker's own reads (LOOM_LIVE_SCOPE=shadow) are not the statements any test here counts.
   const client = new Database(':memory:',{verbose:verbose&&(sql=>{if(!trackerStatement(String(sql)))verbose(String(sql));})}); clean.push(() => { client.close(); });
   const clock = new FakeClock(), at = new Date(clock.now()).toISOString(), db = createDataSchema(client, () => new Date(clock.now()).toISOString());
@@ -31,7 +31,7 @@ function fixture(memory?: SharedMemoryOptions, verbose?: (statement:string)=>voi
   db.insert(agents).values([{ id: 'art', ...visual }, { id: 'mark', ...visual }]).run();
   for (const member of ['sam', 'lee'] as const) db.insert(tokens).values({ fingerprint: hash(credentials[member]), label: member, kind: 'owner', member, createdAt: at }).run();
   db.insert(tokens).values({ fingerprint: hash(credentials.art), label: 'Art', kind: 'agent', agent: 'art', createdAt: at }).run();
-  const root = sharedRoot({ db, clock, memory, commsKey, originAllowed: () => true, reportError: () => {} }); clean.push(() => root.close());
+  const root = sharedRoot({ db, clock, memory, commsKey, modelRoles, originAllowed: () => true, reportError: () => {} }); clean.push(() => root.close());
   let seq = 0;
   const call = async (path: string, input: unknown, actor: keyof typeof credentials, id = 'r'+(++seq)) => {
     const response = await root.http.request('http://loom/api/'+path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer '+credentials[actor] }, body: JSON.stringify({ input, id }) });
@@ -1691,4 +1691,32 @@ it('reviews goal edits against the current goal and keeps earlier roster-only pr
  f.root.services.projects.save({...pond,name:'Waterworks',goal:'Repair the well'});
  expect((await allow(competing)).body.ok).toBe(false);
  expect(f.db.select().from(projects).get()?.goal).toBe('Repair the well');
+});
+
+
+it('reads model rankings for members and applies an owner reorder only on the approval card', async () => {
+  const model = (id: string, rank: number) => ({model:id, provider:'test', harness:'codex', series:'test', ranks:{coding:rank}});
+  const catalogue = [model('a',2), model('b',3)];
+  const f = fixture(undefined, undefined, undefined, () => catalogue);
+  const read = async (actor: keyof typeof credentials) => {
+    const response = await f.root.http.request('http://loom/graphql', {method:'POST', headers:{
+      'content-type':'application/json', authorization:'Bearer '+credentials[actor],
+    }, body:JSON.stringify({query:'{ modelRankings { tag models } }'})});
+    return (await response.json()).data.modelRankings;
+  };
+  const propose = (models: string[], actor: keyof typeof credentials) => f.call('household/propose', {
+    change:'modelRanking', input:{tag:'coding', models}, why:'Prefer b for coding',
+  }, actor);
+  expect(await read('lee')).toEqual([{tag:'coding', models:['a','b']}]);
+  for (const actor of ['lee','art'] as const) expect((await propose(['b','a'], actor)).body.ok).toBe(false);
+  expect((await propose(['b','b'], 'sam')).body.code).toBe('invalid');
+  const filed = await propose(['b','a'], 'sam');
+  expect(filed.body.value?.state).toBe('pending');
+  expect(await read('sam')).toEqual([{tag:'coding', models:['a','b']}]);
+  const id = filed.body.value!.id;
+  expect((await f.call('approvals/answer', {id, answer:'allow'}, 'lee')).body.ok).toBe(false);
+  expect((await f.call('approvals/answer', {id, answer:'allow'}, 'sam')).body.ok).toBe(true);
+  expect(f.db.select().from(approvals).where(eq(approvals.id,id)).get()?.decidedBy).toBe('sam');
+  catalogue.push(model('new',1));
+  expect(await read('lee')).toEqual([{tag:'coding', models:['new','b','a']}]);
 });

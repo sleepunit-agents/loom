@@ -52,6 +52,7 @@ import type {DataDatabase} from './core/data/database.js';
 import {agentKitProjects,projectOutsidePeople,agents,agentAccounts,agentBoxes,agentHousePorts,agentModels,agentRunSettings,approvals,bridgeConnections,memberAgents,members,projects as projectRows,secrets,tokens,boxes,sessions} from './core/data/schema.js';
 import {boxSettingsInput,applyBoxSettings,applyMachineReader} from './shared-box-settings.js';
 import {agentRunSettingsInput,applyAgentRunSettings} from './shared-agent-run-settings.js';
+import {modelRankingInput,modelRankings,saveModelRanking,validateModelRanking} from './shared-model-rankings.js';
 import {agentModelsInput,applyAgentModels} from './shared-agent-models.js';
 import type {ModelRole} from './runtime/placement.js';
 import {secretRules,secretRuleAgents} from './core/data/schema.js';
@@ -100,7 +101,7 @@ const kinds={...kitChanges,project:projectInput,
  measuring:measuringValues,
  // Dangerous, not a setting: it cannot be put back. Named by label because an agent cannot read fingerprints.
  // How things run: a machine's settings, how an agent runs, the models it may use, and its outside accounts.
- boxSettings:boxSettingsInput,machineReader:z.object({box:householdMachine,agent:householdId,allow:z.boolean()}).strict(),runSettings:agentRunSettingsInput,models:agentModelsInput,
+ boxSettings:boxSettingsInput,machineReader:z.object({box:householdMachine,agent:householdId,allow:z.boolean()}).strict(),runSettings:agentRunSettingsInput,models:agentModelsInput,modelRanking:modelRankingInput,
  agentAccounts:z.object({agent:z.string().min(1).max(200),github:z.array(z.string().regex(GITHUB_LOGIN)).max(100).transform(values=>[...new Set(values.map(value=>value.toLowerCase()))].sort())}).strict(),
  // The order people or agents are listed in: every one of them, once.
  order:z.object({of:z.enum(['members','agents']),ids:z.array(z.string().min(1).max(100)).min(1).max(1000)}).strict(),
@@ -155,7 +156,7 @@ const name=(value:Proposal)=>kitChange(value)?kitCardName(value):value.change===
  :value.change==='bodyPolicy'?value.input.agent:value.change==='remove'||value.change==='restore'?value.input.of+' '+value.input.id:value.change==='order'?value.input.of:value.change==='secretRule'||value.change==='secretDescription'?value.input.secret:value.change==='secretDefault'||value.change==='measuring'?'':value.change==='houseSecrets'?value.input.agent
  :value.change==='bridge'?[value.input.action,...('id' in value.input?[value.input.id]:'channel' in value.input?[value.input.platform,value.input.workspace,value.input.channel]:[value.input.platform,value.input.workspace,value.input.user])].join(' ')
  :value.change==='tempoTimings'?value.input.who.kind+' '+value.input.who.id
- :value.change==='machineReader'?value.input.box+':'+value.input.agent:value.change==='boxSettings'?value.input.box:value.change==='runSettings'||value.change==='models'||value.change==='agentAccounts'?value.input.agent
+ :value.change==='modelRanking'?value.input.tag:value.change==='machineReader'?value.input.box+':'+value.input.agent:value.change==='boxSettings'?value.input.box:value.change==='runSettings'||value.change==='models'||value.change==='agentAccounts'?value.input.agent
  :value.change==='tokenRevoke'?value.input.label:value.change==='boxRevoke'?value.input.name:value.change==='browserSignOut'?value.input.device+' of '+value.input.member
  :value.change==='projectMerge'?value.input.from+' into '+value.input.into:value.change==='projectJoin'?value.input.agent+' onto project '+value.input.project
  :value.change==='projectRetire'||value.change==='projectRevive'?value.input.project:value.change==='placeSchedule'?(value.input.action==='set'?value.input.trigger.id:value.input.id):value.input.id;
@@ -216,7 +217,7 @@ const plain=(value:Proposal,context:CardContext)=>proposalCard(value.change,valu
  *  - `placeSchedule`: a repeating schedule somebody who is not an owner asked for in a shared place. The owner
  *    ruled that such a request is asked of an owner; a rule for settings is not an owner reading this
  *    person's words and times. */
-export const alwaysAsks:ReadonlySet<string>=new Set<keyof typeof kinds>(['rule','projectJoin','projectMerge','placeSchedule','kit','kitGrant','projectOutsidePerson','colleague']);
+export const alwaysAsks:ReadonlySet<string>=new Set<keyof typeof kinds>(['modelRanking','rule','projectJoin','projectMerge','placeSchedule','kit','kitGrant','projectOutsidePerson','colleague']);
 // A kit change that cannot be made, said to the owner with what would fix it (shared-kit-cards.ts, kitRefusal).
 type KitProposal=Extract<Proposal,{change:'kit'|'kitGrant'|'projectOutsidePerson'|'colleague'}>;
 const kitBlocked=(value:KitProposal,refused:KitRefusal,names?:CardNames):string=>{
@@ -304,6 +305,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
     boxes:db.select().from(agentBoxes).where(eq(agentBoxes.agent,row.agent)).orderBy(asc(agentBoxes.position)).all().map(entry=>entry.box),
     ports:db.select({address:agentHousePorts.address,port:agentHousePorts.port}).from(agentHousePorts).where(eq(agentHousePorts.agent,row.agent)).orderBy(asc(agentHousePorts.address),asc(agentHousePorts.port)).all()});
   }
+  if(value.change==='modelRanking')return modelRankings(runtime.roles()).find(row=>row.tag===value.input.tag)??null;
   if(value.change==='models')return sorted({agent:value.input.agent,models:db.select().from(agentModels).where(eq(agentModels.agent,value.input.agent)).orderBy(asc(agentModels.position)).all().map(row=>row.model)});
   if(value.change==='agentAccounts')return sorted({agent:value.input.agent,github:db.select().from(agentAccounts).where(eq(agentAccounts.agent,value.input.agent)).all().map(row=>row.login.toLowerCase()).sort()});
   if(value.change==='tokenRevoke'){const row=liveToken(value.input.label);return row?sorted({label:row.label,kind:row.kind,for:row.member??row.agent??row.box}):null;}
@@ -345,6 +347,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
    }
    // Run settings are checked as the owner who allowed the card: which machines that person may offer the agent.
    else if(value.change==='runSettings')applyAgentRunSettings(db,{kind:'member',id:by},value.input);
+   else if(value.change==='modelRanking')saveModelRanking(db,value.input,runtime.roles());
    else if(value.change==='models')applyAgentModels(db,value.input,runtime.roles());
    else if(value.change==='agentAccounts')runtime.setAccounts(value.input);
    else if(value.change==='remove'||value.change==='restore')household.setRemoved(value.input.of,value.input.id,value.change==='remove');
@@ -604,7 +607,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
    // An agent in the household now may propose for itself. Proposing changes nothing: see the file header.
    // One change may also be asked for by a household owner, and by an agent only about itself: letting an
    // agent onto a project (policy.ts, rule `asksToJoin`).
-   const agent=(viewer:Viewer,input:z.infer<typeof asked>)=>kitChange(input)&&householdOwner(db,viewer)?true:input.change==='projectJoin'
+   const agent=(viewer:Viewer,input:z.infer<typeof asked>)=>input.change==='modelRanking'?householdOwner(db,viewer)&&!isProgram(viewer):kitChange(input)&&householdOwner(db,viewer)?true:input.change==='projectJoin'
     ?holds(policyRules.asksToJoin,viewer,{agent:input.input.agent},sharedSharing(db))
     :(input.change!=='colleague'||input.input.agent===viewer.id)&&holds(policyRules.agentItself,viewer,{agent:viewer.id},sharedSharing(db));
    const threadOf=(viewer:Viewer):OriginThread|undefined=>{
@@ -636,12 +639,13 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
        :holds(policyRules.project,ctx.viewer,{id:raw.input.project},sharedSharing(db))?alreadyOnProject(raw.input):undefined;
       if(refused)throw refused;
      }
+     if(raw.change==='modelRanking')validateModelRanking(raw.input,runtime.roles());
      const where=threadOf(ctx.viewer);
      // Provenance is set here from the authenticated caller, never taken from input. A card an owner files
      // is about the agent it names, and is recorded as asked by that owner.
      // A project outside-person card is household-wide. Attribute an owner-filed card to
      // the configured default agent, or the first live agent if the default is unavailable.
-     const cardAgent=raw.change==='projectOutsidePerson'&&ctx.viewer.kind==='member'
+     const cardAgent=(raw.change==='projectOutsidePerson'||raw.change==='modelRanking')&&ctx.viewer.kind==='member'
       ?db.select({id:agents.id}).from(agents).where(isNull(agents.removedAt)).orderBy(desc(eq(agents.id,householdSettings(db).defaultAgent??'')),asc(agents.position),asc(agents.id)).get()?.id
       :'agent' in raw.input?raw.input.agent:undefined;
      if(ctx.viewer.kind==='member'&&!cardAgent)throw new OperationError('invalid','Choose a live agent for this card');
@@ -727,6 +731,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
      }
      else if(value.change==='machineReader')validateMachineReader(db,viewer.id,value.input);
      else if(value.change==='runSettings')validateAgentRunSettings(db,viewer,value.input);
+     else if(value.change==='modelRanking')validateModelRanking(value.input,runtime.roles());
      else if(value.change==='models'){validateAgentModels(value.input.models,runtime.roles());if(!agentExists(value.input.agent))throw new OperationError('invalid','Unknown agent');}
      else if(value.change==='project')projects.validate(value.input);
      else if(value.change==='member')household.validateMember(value.input);
