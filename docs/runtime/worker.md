@@ -1485,6 +1485,15 @@ looked at in nor the machines' order changes the answer:
 4. Then the machine's place in the agent's order.
 5. Then the account id in byte order.
 
+The initial ranks come from each model's `ranks` in program.json's
+`modelCatalogue`, or from the installation adapter on older households.
+An owner can reorder a tag on the Subscriptions brick. Answering its approval
+card records the order in the household database. It takes effect on the next
+placement and keeps newly added models in their configured rank slots.
+Schema 61 retains `agent_models.position` as the fallback because two agents
+can have different pre-upgrade orders. The same rows still decide which
+models each agent may use.
+
 Build handoffs use the coding rank. Frozen and cold reviews use the review
 rank. Other named handoffs use the single purpose tag they select, defaulting
 to review. Ordinary jobs use chat. The winning decision row names the model,

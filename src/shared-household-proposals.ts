@@ -305,7 +305,10 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
     boxes:db.select().from(agentBoxes).where(eq(agentBoxes.agent,row.agent)).orderBy(asc(agentBoxes.position)).all().map(entry=>entry.box),
     ports:db.select({address:agentHousePorts.address,port:agentHousePorts.port}).from(agentHousePorts).where(eq(agentHousePorts.agent,row.agent)).orderBy(asc(agentHousePorts.address),asc(agentHousePorts.port)).all()});
   }
-  if(value.change==='modelRanking')return modelRankings(runtime.roles()).find(row=>row.tag===value.input.tag)??null;
+  if(value.change==='modelRanking'){
+   const row=modelRankings(runtime.roles()).find(row=>row.tag===value.input.tag);
+   return row?sorted(row):null;
+  }
   if(value.change==='models')return sorted({agent:value.input.agent,models:db.select().from(agentModels).where(eq(agentModels.agent,value.input.agent)).orderBy(asc(agentModels.position)).all().map(row=>row.model)});
   if(value.change==='agentAccounts')return sorted({agent:value.input.agent,github:db.select().from(agentAccounts).where(eq(agentAccounts.agent,value.input.agent)).all().map(row=>row.login.toLowerCase()).sort()});
   if(value.change==='tokenRevoke'){const row=liveToken(value.input.label);return row?sorted({label:row.label,kind:row.kind,for:row.member??row.agent??row.box}):null;}
