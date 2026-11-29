@@ -2642,7 +2642,8 @@ believed and deduplicated.
   job once the running one ends. *Why:* a body in the middle of a turn should finish it, not
   have a new event handed to it partway through.
 - *At most twelve an hour per conversation.* Twelve is `WAKES_PER_HOUR`, counted as watch
-  firings into the conversation in the last hour. *Why twelve:* a review round is one or two
+  firings into the conversation in the last hour. A session reply counts when relayed. Its clean
+  end draws the marker for that same wake. A separate failure notice counts at its own delivery. *Why twelve:* a review round is one or two
   wakes and a session is one. The busiest chain seen so far, the review loop on #2398 with
   four rounds, two seats and a referee beside its build session, made well under one wake
   every ten minutes. Twelve averages one every five minutes for a whole hour. That is room
@@ -2690,7 +2691,8 @@ if you will."*
 - *Outside words never gain the member's word.* Loom never reads a chain as the member's
   when any of these holds: it was started by a guest or an outside account, it was started
   in a bridge conversation (even one of the same member's), its start is not a message of
-  theirs, or any piece of the job's mail is off the chain. A schedule nobody in a chain asked
+  theirs, or any piece of the job's mail is off the chain and the member did not speak in that batch.
+  The member’s own message in their private loom conversation starts a fresh chain even alongside scheduled mail. A schedule nobody in a chain asked
   for that fires into a member's conversation is on no chain, so its job is refused handoff
   and review.
 - *The chain can do no more than the member could.* Its word is the member's, so it reaches

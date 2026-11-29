@@ -82,7 +82,7 @@ it('carries a member-started chain through a handoff, its wake and a follow-on h
  const watch=f.db.select().from(s.triggers).where(eq(s.triggers.id,handoffWatchId(first.child))).get()!;
  expect(watch).toMatchObject({conversation:f.thread.conversation,sourceKind:'job',watches:'handoff:'+first.child,lifespan:'once',askedByKind:'member',askedBy:'alice',state:'fired',enabled:false});
  const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,watch.id)).all().map(row=>row.event);
- expect(log).toEqual(['set','chain','observed','fired']);
+ expect(log).toEqual(['set','chain','reply-wake','observed','fired','reply-ended']);
  // Link 2: the session replied and ended cleanly, so its reply is the one wake (no second end mail), on the chain.
  const wakes=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).all();
  expect(wakes).toHaveLength(1);
@@ -170,7 +170,23 @@ it('lets a chain wake answer no owner-approval card and bypass none',async()=>{
  expect(f.db.select().from(s.approvals).where(eq(s.approvals.id,card.id)).get()?.state).toBe('pending');
  // Nor does a standing rule turn the card into a yes for it: the merge the card asks about stays the owner's.
  const rule=await f.root.http.request('/api/approvals/rule',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({id:'rule',input:{kind:'merge',target:mergeTargetFor('github:fictional/pump#7','b'.repeat(40))}})});
- if(rule.status===200)expect((await rule.json()).value).not.toMatchObject({rule:'do'});
+ expect(rule.status,await rule.clone().text()).toBe(200);
+ expect((await rule.json()).value.tier).toBe('ask');
+});
+
+it('caps the reply of a session that exits cleanly',async()=>{
+ const f=await roleFixture();
+ await f.send('Build t-1.','start');
+ const cv=f.root.services.conversations.conversation(f.thread.conversation),at=new Date(f.clock.now()).toISOString();
+ for(let n=0;n<WAKES_PER_HOUR;n++){
+  const child={id:'cv-prior-'+n,label:'Prior handoff'};
+  setHandoffWatch(f.db,at,cv,child,undefined);
+  fireHandoffWatch(f.db,at,child.id,'finished');
+ }
+ const {marker}=await handOffAndEnd(f,'build-capped');
+ expect(wakeFacts(marker)).toMatchObject({capped:true});
+ const mail=f.db.select().from(s.inbox).where(eq(s.inbox.id,marker.inboxItem!)).get()!;
+ expect(memberChain(f.db,cv,[mail.id])).toBeUndefined();
 });
 
 it('makes a wake that arrives during a running turn wait for that turn',async()=>{
@@ -228,7 +244,7 @@ it('wakes a member\'s conversation once when a watched pull request merges, on t
  f.db.insert(s.changes).values({id:'github:fictional/pump#7',repository:'fictional/pump',number:7,title:'Pump page',body:'',url:'https://example.invalid/7',state:'open',draft:false,authorLogin:'art',project:'pond',agent:'art',
   branch:'b',headCommit:'c'.repeat(40),baseBranch:'next',checks:'running',review:'not_required',mergeable:'yes',waitingOn:'ci',openedAt:at(),updatedAt:at()}).run();
  const set=await f.root.http.request('/api/tempo/set',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.body},body:JSON.stringify({id:'watch-7',input:{
-  ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:github:fictional/pump#7',lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Wake when #7 ends',instructions:'',conversation:f.thread.conversation}})});
+  ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:github:fictional/pump#7',lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Wake when #7 ends',instructions:'A trigger instruction to exclude',conversation:f.thread.conversation}})});
  expect(set.status,await set.clone().text()).toBe(200);
  const id=(await set.json()).value.id as string;
  expect(f.db.select().from(s.triggerLog).where(and(eq(s.triggerLog.trigger,id),eq(s.triggerLog.event,'chain'))).get()?.note).toBe(JSON.stringify([[f.thread.conversation],anchor.at]));
@@ -242,6 +258,7 @@ it('wakes a member\'s conversation once when a watched pull request merges, on t
  const wakes=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'trigger'))).all();
  expect(wakes).toHaveLength(1);
  expect(wakes[0].words).toContain('the pull request fictional/pump#7 you watch was merged');
+ expect(wakes[0].words).not.toContain('A trigger instruction to exclude');
  expect(parsed(wakes[0])).toEqual({chain:[f.thread.conversation],startedAt:anchor.at,word:['member','alice']});
  expect(memberChain(f.db,{id:f.thread.conversation,venue:'loom',member:'alice'},[wakes[0].id])).toBeDefined();
  const marker=markers(f);

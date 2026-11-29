@@ -19,7 +19,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, chainColumns, drawWake, fireHandoffWatch, onward, sessionEndWords, stopHandoffWatch, wakeChain, WAKES_PER_HOUR, type WakeFacts } from './wakes.js';
+import { recordReplyWake, finishReplyWake, briefChain, chainColumns, drawWake, fireHandoffWatch, onward, sessionEndWords, stopHandoffWatch, wakeChain, WAKES_PER_HOUR, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -128,9 +128,9 @@ type Relayed = { wake?: Pick<WakeFacts, 'event' | 'outcome' | 'change' | 'number
  * (none past the hourly cap, and the member told so), and the marker drawn. Answers the inbox columns for the mail. */
 function wakeOnEnd(service: CommsMessages, cv: typeof conversations.$inferSelect, parent: string, how: Relayed) {
   const { db } = service, at = service.now(), brief = how.unchained ? undefined : briefChain(db, cv.id);
-  if (!how.wake || !how.job) return { columns: brief ? chainColumns(onward(brief, cv.id), cv.member!) : { onWordKind: 'member' as const, onWord: cv.member! }, draw: () => {} };
   const decided = wakeChain(db, parent, at, brief && onward(brief, cv.id));
-  const watch = fireHandoffWatch(db, at, cv.id, JSON.stringify(['job', how.job.id, how.job.endedAt, how.job.state]));
+  const watch = how.wake && how.job && fireHandoffWatch(db, at, cv.id, JSON.stringify(['job', how.job.id, how.job.endedAt, how.job.state]));
+  if (!how.wake && !how.unchained) recordReplyWake(db, cv.id, at, decided.capped);
   if (decided.capped) service.threads.conversations.send({ toKind: 'person', to: cv.member!, member: cv.member!, source: 'notice', sourceId: `wake-capped:${cv.id}`, fromKind: 'unknown',
     words: `Conversation ${parent} has had ${WAKES_PER_HOUR} wakes in the last hour, so the end of “${cv.label}” woke it on nobody's word: it may report, and hands nothing on and asks no review, until you write there again.`, refs: [parent] });
   const columns = decided.chain ? chainColumns(decided.chain, cv.member!) : { onWordKind: 'member' as const, onWord: cv.member! };
@@ -224,7 +224,7 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
       // The reply was the wake: its marker says the word and chain that reply carries.
       const mail=replied.item?db.select({chain:inbox.chain,chainStartedAt:inbox.chainStartedAt,onWord:inbox.onWord}).from(inbox).where(eq(inbox.id,replied.item)).get():undefined;
       const links=mail?.chain?(JSON.parse(mail.chain) as string[]).length:undefined;
-      if(watch)drawWake(db,at,thread.conversation,{...wake,session:cv.id,trigger:watch.id,...(links&&mail?.onWord&&mail.chainStartedAt?{word:mail.onWord,chainAt:mail.chainStartedAt,links}:{})},replied.item);});
+      if(watch)drawWake(db,at,thread.conversation,{...wake,session:cv.id,trigger:watch.id,...(finishReplyWake(db,cv.id,at)?{capped:true}:{}),...(links&&mail?.onWord&&mail.chainStartedAt?{word:mail.onWord,chainAt:mail.chainStartedAt,links}:{})},replied.item);});
     return;
   }
   if(replied){

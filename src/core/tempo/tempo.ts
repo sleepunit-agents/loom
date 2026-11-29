@@ -74,7 +74,7 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
         }
         for (const member of how.loud?.tell ?? []) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: how.loud!.key, fromKind: 'schedule', words: how.loud!.words, refs: [t.id] });
         const item = options.conversations.send({ toKind: 'agent', to: t.to!, conversation: t.conversation, source: 'trigger', sourceId: occurrence, fromKind: 'schedule', fromId: t.owner ?? undefined,
-          words: `${how.told}\n\n${words}`, agent: t.to!, refs: [t.id], ...(how.onWord ? { onWordKind: how.onWord.kind, onWord: how.onWord.id } : {}),
+          words: how.drew ? how.told : `${how.told}\n\n${words}`, agent: t.to!, refs: [t.id], ...(how.onWord ? { onWordKind: how.onWord.kind, onWord: how.onWord.id } : {}),
           ...(how.chain ? { chain: JSON.stringify(how.chain.chain), chainStartedAt: how.chain.startedAt } : {}) });
         if (how.drew) how.drew((item as { id: string }).id, at);
         return;

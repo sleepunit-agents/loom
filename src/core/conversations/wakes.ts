@@ -14,9 +14,10 @@
  * works on that member's word, as if they had just spoken; mail on no chain (a schedule nobody in a chain asked for,
  * a guest, a bridge message) never does. */
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, max } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, notInArray, or } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns, conversationTasks, changeTasks } from '../data/schema.js';
+import { appendThreadMessage } from './message-store.js';
 import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/triggers.js';
 
 /** How many wakes one conversation takes on a chain's word in an hour. A review loop round is one or two wakes (a
@@ -98,7 +99,8 @@ export function briefChain(db: DataDatabase, child: string): Chain | undefined {
 export function wakesInHour(db: DataDatabase, conversation: string, now: string): number {
   const since = new Date(Date.parse(now) - HOUR_MS).toISOString();
   return db.select({ seq: triggerLog.seq }).from(triggerLog).innerJoin(triggers, eq(triggers.id, triggerLog.trigger))
-    .where(and(eq(triggers.conversation, conversation), eq(triggerLog.event, 'fired'), gte(triggerLog.at, since),
+    .where(and(eq(triggers.conversation, conversation), or(eq(triggerLog.event, 'reply-wake'),
+      and(eq(triggerLog.event, 'fired'), notInArray(triggers.id, db.select({id: triggerLog.trigger}).from(triggerLog).where(eq(triggerLog.event, 'reply-ended'))))), gte(triggerLog.at, since),
       inArray(triggers.sourceKind, ['job', 'pull-request']), like(triggers.watches, '%:%'))).all()
     .length;
 }
@@ -109,6 +111,18 @@ export function wakeChain(db: DataDatabase, conversation: string, now: string, c
   return wakesInHour(db, conversation, now) >= WAKES_PER_HOUR ? { capped: true } : { chain, capped: false };
 }
 
+// A reply can reach the parent before its job ends. Count it at delivery,
+// count a separate failure wake, but never count a clean end again. The receipt keeps the relay decision for the end marker.
+export function recordReplyWake(db: DataDatabase, child: string, at: string, capped: boolean) {
+  const watch = handoffWatch(db, child);
+  if (watch) logTrigger(db, at, watch.id, 'reply-wake', capped ? 'capped' : 'delivered');
+}
+export function finishReplyWake(db: DataDatabase, child: string, at: string): boolean {
+  const receipt = db.select({note:triggerLog.note}).from(triggerLog).where(and(eq(triggerLog.trigger,handoffWatchId(child)),
+    eq(triggerLog.event,'reply-wake'))).get();
+  if (receipt) logTrigger(db, at, handoffWatchId(child), 'reply-ended', 'Clean end of the relayed reply');
+  return receipt?.note === 'capped';
+}
 /** The fixed facts a wake marker shows: ids and loom's own words, never anybody's. Kept in the marker's `tool` column
  * as JSON; the page draws "Woken · #2401 merged · 11:42", with chips to the pull request and the session, and on
  * whose word the chain runs. */
@@ -138,9 +152,8 @@ export function drawWake(db: DataDatabase, at: string, conversation: string, fac
   if (!thread) return;
   const clientId = markerClient(facts.trigger);
   if (db.select({ seq: messages.seq }).from(messages).where(and(eq(messages.thread, thread.id), eq(messages.sender, 'loom'), eq(messages.clientId, clientId))).get()) return;
-  const seq = (db.select({ seq: max(messages.seq) }).from(messages).where(eq(messages.thread, thread.id)).get()?.seq ?? 0) + 1;
-  // No words: the facts are loom's, and held as metadata the page reads (comms-query.ts, `wake`).
-  db.insert(messages).values({ thread: thread.id, seq, kind: 'notice', sender: 'loom', at, clientId, tool: JSON.stringify(facts), inboxItem: item }).run();
+  appendThreadMessage(db, at, {thread: thread.id, kind: 'notice', sender: 'loom', clientId,
+    tool: JSON.stringify(facts), inboxItem: item}, [facts.trigger, facts.change, facts.session].filter((id): id is string => !!id));
   // A schedule's firing records its own wake turn (Conversations.send, `turn` false); a session's end is recorded here.
   const cv = db.select({ turnCount: conversations.turnCount }).from(conversations).where(eq(conversations.id, conversation)).get();
   if (!cv || !turn) return;
