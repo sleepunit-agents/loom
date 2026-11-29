@@ -1,5 +1,6 @@
 import {shellCommandRequest, shellCommandSpend} from './apps/shell-command-approval.js';
 import {parseMergeTarget} from './apps/merge-target.js';
+import {changeAnswers} from './apps/changes-answers.js';
 import {requestApprovalWithRules} from './apps/approval-request.js';
 /** Work commands for an agent's own credential (a current body, or its terminal), never input-selected actors.
  * Prepared settings/dangerous actions stay with their typed proposal producers. */
@@ -81,8 +82,14 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   run(ctx,input){
    refuseHeld(ctx.viewer);
    const context=source(ctx.viewer),binding=merge(context,input.kind,input.target,true);
-   const row=requestApprovalWithRules(db,service,rules,{...input,agent:context.agent,conversation:context.conversation,askedFrom:context.askedFrom,actingFor:context.actingFor,member:context.member,project:binding.project}, 'literalShell' in input);
-   if(binding.change&&row.state==='allowed')ctx.changed('changes',binding.change.id);
+   const request={...input,agent:context.agent,conversation:context.conversation,askedFrom:context.askedFrom,actingFor:context.actingFor,member:context.member,project:binding.project};
+   const bound=current(ctx.viewer),target=input.kind==='merge'?parseMergeTarget(input.target):undefined;
+   const loop=bound&&target?loopMergeRule(db,bound.cv,target.change,target.head,ownerWoken(db,bound.job)):undefined;
+   // The same final decision as approvals.rule: once the loop answers, never consult a standing rule.
+   const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
+   if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
+    changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:'Review loop permits this exact head on the owner’s word'});
+   if(binding.change&&service.get(row.id).state==='allowed')ctx.changed('changes',binding.change.id);
    ctx.changed('approvals',row.id);return {id:row.id,state:service.get(row.id).state};
   },
  }));

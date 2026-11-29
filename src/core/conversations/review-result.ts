@@ -244,6 +244,9 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const same=()=>thread?reviewThread(db,cv)?.id===thread.id:!!session&&reviewSession(db,cv)?.id===session.id;
     const tell=()=>(!!thread||!!session)&&!!cv.member&&fresh&&jobMatchesConversation(job,cv)&&allowed(cv.member,cv.agent,cv.project)&&same();
     const {openFindings:_sealed,...asFiled}=kept;
+    // Encryption yields: another seat can finish before this write. Compare the whole loop snapshot
+    // inside the write and prepare again if it moved, so exactly the final seat announces completion.
+    const snapshot=loop&&target.change?JSON.stringify(loopSteps(db,target.change)):undefined;
     const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...asFiled}):undefined;
     const told=steps&&loop?await loopTold(service,target,steps,{job:job.id,family:kept.family,lines:(lines??[]).map(one=>one.line)}):undefined;
     const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
@@ -255,6 +258,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       const now=record();
       if(now?.filedAt){filed=true;return;}
       if((now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
+      if(snapshot!==undefined&&target.change&&JSON.stringify(loopSteps(db,target.change))!==snapshot)return;
       const at=service.now();
       db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
