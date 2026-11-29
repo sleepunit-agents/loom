@@ -94,6 +94,16 @@ it('uses current shared capacity for coarse levels without fabricating a fresh r
   const detail = (await (await f.post('alice')).json()).data.modelAccounts[0];
   expect(detail).toMatchObject({ level: 'almost full', usage: 0.2, usageReadAt: readAt, resetsAt: resetAt, hasRoom: false });
 });
+it('reports an account\'s level from its own windows only, never from one model\'s scoped limit', async () => {
+  const f = fixture();
+  // The account-wide week has plenty of room; a window scoped to one model is used up.
+  f.db.insert(modelAccountWindows).values({ account: 'private-a', window: 'week-opus', usage: 1, usageReadAt: f.now(),
+    resetsAt: new Date(f.clock.now() + 3.5 * 86400_000).toISOString(), durationMs: 7 * 86400_000, scope: 'opus' }).run();
+  expect((await (await f.post('guest')).json()).data.modelAccounts).toEqual(coarse);
+  // The same window counted as the account's own closes it.
+  f.data.writes.run(() => f.db.update(modelAccountWindows).set({ scope: null }).where(eq(modelAccountWindows.window, 'week-opus')).run());
+  expect((await (await f.post('guest')).json()).data.modelAccounts[0].level).toBe('almost full');
+});
 it('does not accept caller-selected authority or private-column filter arguments', async () => {
   const f = fixture();
   expect(await (await f.post('guest', `{ ${selection} }`, { viewer: { kind: 'member', id: 'house' }, owner: 'alice' })).json()).toEqual({ data: { modelAccounts: coarse } });
