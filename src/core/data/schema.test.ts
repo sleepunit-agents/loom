@@ -45,7 +45,7 @@ describe('the approved data model', () => {
     // The dispatcher retains one anonymous diagnostic across polls and queue expiry.
     expect(actual.jobs.pop()).toBe('sign_in_blocked');
     // Delivery bookkeeping is recorded by the mail service.
-    actual.inbox = actual.inbox.filter(n => !['taken_volume','first_accepted_at'].includes(n));
+    actual.inbox = actual.inbox.filter(n => !['taken_volume','first_accepted_at','review_contract','review_request_hash'].includes(n));
     // The provider read outcome is internal bookkeeping for handoff diagnostics.
     actual.model_accounts = actual.model_accounts.filter(n => n !== 'usage_read_succeeded');
     // Which model a window binds is placement's bookkeeping (runtime/quota.ts, windowsFor; schema 58).

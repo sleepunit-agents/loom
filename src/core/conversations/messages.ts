@@ -1,3 +1,4 @@
+import { expireReviewContracts } from './review-contract.js';
 import { expireArchivedQuestions } from './archived-question-store.js';
 import {isBridgeVenue} from './channel-target.js';
 import { ageCutoff, keepUntilFor, validKeepDays, wordsKept } from './retention.js';
@@ -286,7 +287,7 @@ export class CommsMessages {
     const days = commsKeepDays(this.db);
     if (!validKeepDays(days)) throw new Error('Invalid Comms keep time');
     const at = this.now(), cutoff = ageCutoff(at, days);
-    let expired=0;
+    let expired=expireReviewContracts(this.db,at,days);
     for(const item of privateInboxExpiries(this.db,days))if(item.until<=Date.parse(at)){this.db.update(inbox).set({words:null}).where(eq(inbox.id,item.id)).run();expired++;}
     expired+=expirePrivateBridgeWords(this.db,cutoff);
     expired += expireArchivedQuestions(this.db,at,cutoff);

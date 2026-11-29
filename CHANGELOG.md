@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > (2026-04-23) and this release ship together as `0.5.0`.
 
 ## [Unreleased]
+- Loom runs a pull request's review loop itself: a build session asks frozen reviews of its own pull request and gets each verdict back, reviewers come from another model family than the author's, and when the rounds stop converging loom calls a referee from a family that has not reviewed it yet, and gives it every finding the reviewers left open itself. A CLEAR or a referee SHIP that is the latest round, on the head, with CI green, lets the session merge; a schema migration, a second referee FIX, or rounds that keep giving no verdict become an approval for you, and no standing rule overrides that. The pull brick shows each round's family and count, and marks the referee's.
 - People explains how to choose a default agent before adding a contact to a new household.
 - People checks “Last seen” accounts together when a contact opens, and reads sharing permissions once for the agent filter.
 - Fixed phone dock icons moving under a tap before the selected app opened.

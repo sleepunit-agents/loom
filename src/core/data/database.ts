@@ -515,6 +515,24 @@ const upgrades: readonly (readonly string[])[] = [
    // account since its last reading, which placement counts. No job queued before waits on a hold.
    `ALTER TABLE jobs ADD COLUMN held_until text CONSTRAINT "jobs_held_until_utc" CHECK("jobs"."held_until" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "jobs"."held_until") = "jobs"."held_until" or strftime('%Y-%m-%dT%H:%M:%fZ', "jobs"."held_until") = "jobs"."held_until", 0))`,
    'CREATE INDEX `jobs_account_claimed_idx` ON `jobs` (`account`,`claimed_at`) WHERE "jobs"."account" is not null;'],
+  // 59: what the review loop keeps of a frozen review's round (core/conversations/review-loop.ts; docs/runtime/worker.md,
+  // "Frozen reviews"): review or referee, its loop step and seat, the author's and the reviewer's model family, the
+  // findings loom counted by severity, a referee's ruling, and a review's finding lines, sealed, for a referee. Every
+  // round kept before is a review that is no step.
+  [`ALTER TABLE change_review_rounds ADD COLUMN kind text DEFAULT 'review' NOT NULL CONSTRAINT "change_review_rounds_kind" CHECK("change_review_rounds"."kind" in ('review','referee'))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN step integer CONSTRAINT "change_review_rounds_step" CHECK("change_review_rounds"."step" is null or (typeof("change_review_rounds"."step") = 'integer' and "change_review_rounds"."step" >= 1))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN seat integer CONSTRAINT "change_review_rounds_seat" CHECK("change_review_rounds"."seat" is null or "change_review_rounds"."seat" in (1,2))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN author_family text`,
+   `ALTER TABLE change_review_rounds ADD COLUMN family text`,
+   `ALTER TABLE change_review_rounds ADD COLUMN critical integer CONSTRAINT "change_review_rounds_critical" CHECK("change_review_rounds"."critical" is null or (typeof("change_review_rounds"."critical") = 'integer' and "change_review_rounds"."critical" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN major integer CONSTRAINT "change_review_rounds_major" CHECK("change_review_rounds"."major" is null or (typeof("change_review_rounds"."major") = 'integer' and "change_review_rounds"."major" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN minor integer CONSTRAINT "change_review_rounds_minor" CHECK("change_review_rounds"."minor" is null or (typeof("change_review_rounds"."minor") = 'integer' and "change_review_rounds"."minor" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN nit integer CONSTRAINT "change_review_rounds_nit" CHECK("change_review_rounds"."nit" is null or (typeof("change_review_rounds"."nit") = 'integer' and "change_review_rounds"."nit" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN ruling text CONSTRAINT "change_review_rounds_ruling" CHECK("change_review_rounds"."ruling" is null or "change_review_rounds"."ruling" in ('SHIP','FIX'))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN open_findings text`,
+   `ALTER TABLE change_review_rounds ADD COLUMN contract text`,
+   `ALTER TABLE inbox ADD COLUMN review_contract text`,
+   `ALTER TABLE inbox ADD COLUMN review_request_hash text`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

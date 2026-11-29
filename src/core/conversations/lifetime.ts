@@ -1,3 +1,4 @@
+import { nextReviewContractExpiry } from './review-contract.js';
 import { DAY_MS } from '../day.js';
 import { ageLimit } from './retention.js';
 import {handoffExpiries} from './handoff-words.js';
@@ -35,6 +36,7 @@ export function conversationLifetime(db: DataDatabase, clock: Clock, service: Co
     const archived = db.select({seen:min(archivedQuestions.seenAt),until:min(archivedQuestions.keepUntil)})
       .from(archivedQuestions).where(isNotNull(archivedQuestions.words)).get();
     if (archived?.seen && archived.until) next = Math.min(next, ageLimit(Date.parse(archived.seen),days), Date.parse(archived.until));
+    next=Math.min(next,nextReviewContractExpiry(db,days));
     for(const item of handoffExpiries(db,days))next=Math.min(next,item.until);
     for(const item of privateInboxExpiries(db,days))next=Math.min(next,item.until);
     const bridgeWords=oldestPrivateBridgeWords(db);if(bridgeWords!==undefined)next=Math.min(next,ageLimit(bridgeWords,days));

@@ -1,4 +1,4 @@
-import {jobMatchesConversation,reviewParent,reviewThread} from './review-place.js';
+import {frozenReview,jobMatchesConversation,reviewParent,reviewSession,reviewThread} from './review-place.js';
 import { liveConversationJob } from './index.js';
 import { OperationError } from '../operations/index.js';
 /** Fresh assigned-body provenance. This confers no general registry read or
@@ -14,7 +14,9 @@ export function assignedConversation(db:DataDatabase,id:string,privateAssignment
  if(!job?.conversation||!liveConversationJob(job.state))return;
  const cv=db.select().from(conversations).where(eq(conversations.id,job.conversation)).get();
  if(!cv||!jobMatchesConversation(job,cv))return;
- if(reviewParent(cv)&&!reviewThread(db,cv))return;
+ // A handed-off session answers to its asking thread, or, for a frozen review a build session asked of its own pull
+ // request (review-loop.ts), to that session.
+ if(reviewParent(cv)&&!reviewThread(db,cv)&&!(frozenReview(cv)&&reviewSession(db,cv)))return;
  if(cv.member&&!privateAssignment({member:cv.member,agent:cv.agent,project:cv.project??undefined}))return;
  return {job,cv};
 }

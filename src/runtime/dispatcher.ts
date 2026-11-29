@@ -2,7 +2,9 @@
  * from the authenticated runner; installed callers use this directly. Nothing
  * here executes a process, opens credentials or invents another transport. */
 import { PAIR_THREAD } from './pair-thread.js';
-import { frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewBriefExpired, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
+import { frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewSession, reviewBriefExpired, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
+import { familyOf, secondSeatFamilies } from '../core/conversations/review-loop.js';
+import { placeByFamily } from './review-families.js';
 import { handoffDeadline } from '../core/conversations/handoff-words.js';
 import { commsKeepDays } from '../core/data/comms-days.js';
 import {eligibleModels,roleRevision,type WorkRole} from './work-roles.js';
@@ -12,7 +14,7 @@ import { describePlace, jobRoom, othersMail } from '../shared-place-mail.js';
 import { loomToolsOnly, mayRunPrivateWork } from '../policy.js';
 import { sharedSharing } from '../shared-sharing.js';
 import { wakePlaceTriggers } from '../core/tempo/tempo.js';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
 import { agentModels, agentRunSettings, agentHousePorts, boxes, programFirings, changes, changeReviewRounds, jobNeeds, jobs, inbox, conversations, modelAccountBoxes, modelAccounts, threads, triggers } from '../core/data/schema.js';
 import { Jobs, workingIn, type Job } from './jobs.js';
@@ -126,7 +128,7 @@ export class Dispatcher {
         if (cv && review) {
           if (cv.handoffNotBefore && Date.parse(cv.handoffNotBefore) > Date.parse(at)) continue;
           const brief = this.db.select({at:inbox.at,words:inbox.words}).from(inbox).where(and(
-            eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,JSON.stringify([review.parent,review.clientId])))).get();
+            eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,JSON.stringify([review.parent,review.clientId,...(review.loop?.seat===2?[2]:[])])))).get();
           if (!brief || handoffDeadline(brief,commsKeepDays(this.db)) <= Date.parse(at)) {
             if (this.jobs.unplaceable(job.id,reviewBriefExpired(cv))) ended?.push(job.id);
             continue;
@@ -142,7 +144,9 @@ export class Dispatcher {
           if(this.jobs.unplaceable(job.id,REVIEW_ROLE_CHANGED))ended?.push(job.id);
           continue;
         }
-        if(review && !reviewThread(this.db,cv!)){
+        // A frozen review of a pull request may also be asked by the build session that owns it (review-loop.ts): its end
+        // goes back to that session as mail, so it needs the session, not a thread.
+        if(review && !reviewThread(this.db,cv!) && !(frozen && reviewSession(this.db,cv!))){
           if(this.jobs.unplaceable(job.id,'The originating Comms thread closed.'))ended?.push(job.id);
           continue;
         }
@@ -156,7 +160,23 @@ export class Dispatcher {
         // Prefer an eligible runner that can publish native work events for this room.
         const pairing = cv?.venue==='loom' && PAIR_THREAD.test(cv.place||'') && this.pairingBoxes.size
           ? decidePlacement(this.db,{...candidates,eligibleBoxes:this.pairingBoxes}) : undefined;
-        const {placement,decision,signInBlocked,heldUntil}=pairing?.placement?pairing:decidePlacement(this.db,candidates);
+        // A review in the loop goes to the families its record names, in order (review-families.ts). A high tier's second
+        // seat waits while its first seat can still be placed, then avoids both the author's family and the first
+        // seat's, which it never takes, not even as the fallback. A first seat whose brief ended without a job
+        // has no family to avoid and must not strand the remaining seat.
+        const loop=review?.loop;
+        let families=loop?.families,never:string[]=[];
+        if(loop?.sibling){
+          const first=this.db.select({state:jobs.state,harness:jobs.harness}).from(jobs).where(eq(jobs.conversation,loop.sibling)).orderBy(asc(jobs.queuedAt)).limit(1).get();
+          if(first?.state==='queued')continue;
+          if(!first && this.db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,loop.sibling),
+            eq(inbox.source,'handoff'),eq(inbox.state,'waiting'),isNull(inbox.job))).limit(1).get())continue;
+          const taken=familyOf(first?.harness);
+          families=secondSeatFamilies(loop.author.family,taken);
+          never=taken?[taken]:[];
+        }
+        const decide=(input:typeof candidates)=>decidePlacement(this.db,input);
+        const {placement,decision,signInBlocked,heldUntil}=pairing?.placement?pairing:families?.length?placeByFamily(decide,candidates,families,never):decide(candidates);
         // A job on anybody else's word runs with loom's tools only, and a harness that always has a shell does
         // not run it. When every model the agent has is on such a harness, no machine will ever take the job:
         // it is ended now and says why. Any other job that cannot be placed waits, as before.
@@ -177,6 +197,7 @@ export class Dispatcher {
         // column needs before that (the agent's first model, also on a retry); this records the model,
         // account and harness the worker is actually asked for.
         this.db.update(jobs).set({ placementDecision: decision, model: placement.model, account: placement.account, harness: placement.harness }).where(eq(jobs.id, job.id)).run();
+        if(loop)this.db.update(changeReviewRounds).set({family:familyOf(placement.harness)}).where(eq(changeReviewRounds.job,job.id)).run();
         if (round && source) return { id: claimed.id, box, agent: claimed.agent, conversation: null, thread: null, coldReview: round,
           model: placement.model, account: placement.account, accountChoices: this.accountChoices(box, placement.account), harness: placement.harness,
           brief: '', house: { repository: `https://github.com/${source.repository}.git`, file: '', branch: source.branch } };

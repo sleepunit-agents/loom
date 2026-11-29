@@ -27,7 +27,7 @@ const role={agent:'art',id:'review',description:'Review the supplied change for 
 async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:string,head:string,branch?:string)=>Promise<string>=async()=>base){
  const asked:(string|undefined)[][]=[];
  const f=await bodyFixture(clean,{workRoles:[role],modelRoles:()=>[{model:'first',provider:'openai',harness:'claude',series:'first'},{model:'reviewer',provider:'openai',harness,series:'reviewer'}],
-  changes:{read:async()=>[fixtureChange({body:AUTHOR_DESCRIPTION})],reviewBindings:{acme:'github-acme'},reviewBase:async(...args)=>{asked.push(args);return readBase(...args);}}});
+  changes:{read:async()=>[fixtureChange({body:AUTHOR_DESCRIPTION,files:[{path:'src/pump.ts',additions:1,deletions:1}]})],reviewBindings:{acme:'github-acme'},reviewBase:async(...args)=>{asked.push(args);return readBase(...args);}}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
  db.insert(s.agentModels).values([{agent:'art',model:'first',position:0},{agent:'art',model:'reviewer',position:1}]).run();
  db.insert(s.agentRunSettings).values({agent:'art',houseRepository:'repo',houseFile:'Housefile',houseBranch:'next',nestedContainers:false,gpu:false}).run();
@@ -39,7 +39,7 @@ async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:str
  for(const one of ['claude','codex'])db.insert(s.modelAccountLogins).values({account:'paid',box:'box',harness:one,place:'containers',state:'signed-in',checkedAt:now(),since:now(),learnedFrom:'check'}).run();
  // The pull request belongs to the thread's project, so the owner's body may read it; loom's poll reads it the same.
  db.insert(s.projectRepositories).values({project:'pond',repository:'acme/app'}).run();
- root.services.changes.put(fixtureChange({body:AUTHOR_DESCRIPTION}));
+ root.services.changes.put(fixtureChange({body:AUTHOR_DESCRIPTION,files:[{path:'src/pump.ts',additions:1,deletions:1}]}));
  // The forge credential the binding names, with a value and a rule that lets this agent's review use it at startup:
  // what a household owner sets for frozen reviews to work (docs/specs/runtime.md, "Frozen reviews").
  db.insert(s.secrets).values({name:'github-acme',description:'Fictional forge credential',changedAt:now(),changedBy:'alice'}).run();
@@ -161,7 +161,11 @@ it.each([
  expect(filed.findings).not.toContain('No findings');expect(filed.findings).not.toContain('pump');expect(filed.findings).not.toContain('Looks fine');
  if(verdict!=='NONE'){
   expect(words.startsWith(`Frozen review of acme/app@${head.slice(0,12)}: VERDICT ${verdict}.`)).toBe(true);
-  expect(filed.findings).toBe(`VERDICT ${verdict}. ${FROZEN_FINDINGS_SEALED}`);
+  // Loom's count of the answer's findings is its own line, and the loop's record of the round (review-loop.ts).
+  const major=mode==='blocking'?1:0;
+  expect(filed.findings).toBe(`VERDICT ${verdict}. Loom counted 0 CRITICAL, ${major} MAJOR, 0 MINOR and 0 NIT. ${FROZEN_FINDINGS_SEALED}`);
+  expect(filed).toMatchObject({kind:'review',step:1,seat:1,family:harness,critical:0,major,minor:0,nit:0,ruling:null});
+  expect(words).toContain(mode==='clear'?'Review loop: CLEAR on '+head.slice(0,12):'Review loop: fix what is real');
  }else{
   expect(words.startsWith(`Frozen review of acme/app@${head.slice(0,12)}: NO VERDICT.`)).toBe(true);
   const reason={'no-verdict':NO_VERDICT,'tree-changed':TREE_CHANGED,'no-tree':FROZEN_NO_TREE,'no-answer':FROZEN_NO_ANSWER} as Record<string,string>;

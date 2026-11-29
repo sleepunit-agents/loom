@@ -260,6 +260,25 @@ it('asks for loom\'s reviews only once it is opened, and draws each round with i
   }
 });
 
+it('draws the review loop\'s rounds: each reviewer\'s family and loom\'s count, a session chip on each, and the referee\'s round marked Referee with its ruling', async () => {
+  const loop = [
+    { change: change.id, job: 'j-1', headCommit: 'b'.repeat(40), tier: 'high', round: 1, verdict: 'BLOCKING', findings: null, conversation: 'cv-1', kind: 'review', step: 1, seat: 1, family: 'codex', authorFamily: 'claude', critical: 0, major: 2, minor: 1, nit: 0, ruling: null },
+    { change: change.id, job: 'j-2', headCommit: 'b'.repeat(40), tier: 'high', round: 2, verdict: 'BLOCKING', findings: null, conversation: 'cv-2', kind: 'review', step: 1, seat: 2, family: 'gemini', authorFamily: 'claude', critical: 1, major: 1, minor: 0, nit: 3, ruling: null },
+    { change: change.id, job: 'j-3', headCommit: change.headCommit, tier: 'medium', round: 3, verdict: 'CLEAR', findings: null, conversation: 'cv-3', kind: 'referee', step: 2, seat: 1, family: 'gemini', authorFamily: 'claude', critical: null, major: null, minor: null, nit: null, ruling: 'SHIP' },
+    { change: change.id, job: 'j-4', headCommit: change.headCommit, tier: 'medium', round: 4, verdict: 'NONE', findings: 'The referee did not return a final ruling.', conversation: 'cv-4', kind: 'referee', step: 3, seat: 1, family: 'codex', authorFamily: 'claude', critical: null, major: null, minor: null, nit: null, ruling: null },
+  ];
+  world(read(), { review: { status: 'live', data: { changeReviewHistory: loop } } });
+  await draw('primary');
+  await act(async () => reviewOpener().props.onClick());
+  expect(rows()).toEqual([
+    'Round 1 · high · reviewer 1Earlier commit bbbbbbb · codex · 0 critical · 2 major · 1 minor · 0 nit SessionBlocking',
+    'Round 2 · high · reviewer 2Earlier commit bbbbbbb · gemini · 1 critical · 1 major · 0 minor · 3 nit SessionBlocking',
+    'Referee · round 3Current commit aaaaaaa · gemini SessionShip',
+    'Referee · round 4Current commit aaaaaaa · codex SessionNo rulingFindingsThe referee did not return a final ruling.',
+  ]);
+  expect(asked('ChangeReviewHistory')[0][0]).toContain('kind step seat family authorFamily critical major minor nit ruling');
+});
+
 it('says when there is no review, while it loads, and when it cannot be read; and forgets it was opened when the brick leaves its big form', async () => {
   const cases: [unknown, string][] = [
     [{ status: 'live', data: { changeReviewHistory: [] } }, 'Loom has not reviewed it.'],

@@ -18,6 +18,18 @@ export interface ReviewRound {
   /** The session that reviewed it (a frozen review's handoff conversation); none for a cold review. */
   conversation?: string | null;
   findings: string | null;
+  /** The review loop's record (src/core/conversations/review-loop.ts): a review or a referee's ruling, its step, the
+   * reviewer's and the author's model family, loom's count of its findings, and a referee's SHIP or FIX. */
+  kind?: 'review' | 'referee';
+  step?: number | null;
+  seat?: number | null;
+  family?: string | null;
+  authorFamily?: string | null;
+  critical?: number | null;
+  major?: number | null;
+  minor?: number | null;
+  nit?: number | null;
+  ruling?: 'SHIP' | 'FIX' | null;
 }
 export interface ChangeSnapshot {
   reviewHistory?: { change: string; status: ChangeSnapshot['status']; rounds: readonly ReviewRound[] };

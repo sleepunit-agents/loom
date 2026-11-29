@@ -32,6 +32,9 @@ interface PlacementInput {
   /** Machines that advertised the clock-program protocol on their most recent poll. */
   programBoxes?: ReadonlySet<string>;
   cannotRun?: (harness: string) => boolean;
+  /** Asked whether a machine could take the job at all, not whether it can now: a machine with every worker slot in use
+   * is not passed for that (runtime/review-families.ts tells a busy model family from one that cannot run a review). */
+  anySlot?: boolean;
 }
 
 export const QUOTA_WAIT_REASON='An eligible worker reported a signed-in account. Its quota window leaves too little room to start this job.';
@@ -161,7 +164,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
     const facts = factsByBox.get(id) ?? [];
     const missing = (input.needs ?? []).filter(need => !meetsNeed(facts, need));
     if (missing.length) return { box: id, reason: `Missing required facts: ${describeFacts(missing)}.` };
-    if (box.slots != null) {
+    if (box.slots != null && !input.anySlot) {
       const occupied = occupiedByBox.get(id) ?? 0;
       if (occupied >= box.slots) return { box: id, reason: `No free worker slot (${occupied}/${box.slots} in use).` };
     }

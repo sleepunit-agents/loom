@@ -78,10 +78,18 @@ function FilePatch({ change, path }: { change: string; path: string }) {
 
 /** The desktop's read of a pull request's cold reviews (web/src/data/work-views.tsx). Asked only while the brick's
  * "Loom's reviews" is opened, and live while it is. */
-export const reviewHistoryQuery = 'query ChangeReviewHistory($change: String!) { changeReviewHistory(change: $change) { change job headCommit tier round verdict findings conversation } }';
+export const reviewHistoryQuery = 'query ChangeReviewHistory($change: String!) { changeReviewHistory(change: $change) { change job headCommit tier round verdict findings conversation kind step seat family authorFamily critical major minor nit ruling } }';
 /** A round's verdict in the desktop's words. */
 export const verdictWord = (v: ReviewRound['verdict']) => (v === null ? 'Pending' : v === 'NONE' ? 'No verdict' : v === 'CLEAR' ? 'Clear' : 'Blocking');
 const verdictTone = (v: ReviewRound['verdict']): Tone => (v === null ? 'working' : v === 'CLEAR' ? 'good' : v === 'BLOCKING' ? 'bad' : 'muted');
+/** A round's ending as the brick says it: a referee's ruling (Ship or Fix) when it gave one, else its verdict. */
+export const roundWord = (r: Pick<ReviewRound, 'kind' | 'verdict' | 'ruling'>) => (r.kind === 'referee' && r.ruling ? (r.ruling === 'SHIP' ? 'Ship' : 'Fix') : r.kind === 'referee' && r.verdict === 'NONE' ? 'No ruling' : verdictWord(r.verdict));
+/** A round's title: a referee's round is marked Referee; a review's is its round and tier, and its seat when there are two. */
+export const roundTitle = (r: Pick<ReviewRound, 'kind' | 'round' | 'tier' | 'seat'>) =>
+  r.kind === 'referee' ? `Referee · round ${r.round}` : `Round ${r.round} · ${r.tier}${r.tier === 'high' && r.seat ? ` · reviewer ${r.seat}` : ''}`;
+/** What loom counted in a review's answer, CRITICAL and MAJOR first: the measure the loop converges by. */
+export const countWords = (r: Pick<ReviewRound, 'critical' | 'major' | 'minor' | 'nit'>) =>
+  r.critical == null ? undefined : `${r.critical} critical · ${r.major ?? 0} major · ${r.minor ?? 0} minor · ${r.nit ?? 0} nit`;
 function ReviewHistory({ change, head }: { change: string; head: string }) {
   const read = useDataQuery<{ changeReviewHistory: ReviewRound[] }>(reviewHistoryQuery, { change });
   if (read.status === 'loading') return <Loading />;
@@ -90,8 +98,9 @@ function ReviewHistory({ change, head }: { change: string; head: string }) {
   if (!rounds.length) return <Note>Loom has not reviewed it.</Note>;
   return (
     <Rows label="Loom's reviews" beside>{rounds.map((r) => (
-      <Row key={r.job} title={`Round ${r.round} · ${r.tier}`} end={<State tone={verdictTone(r.verdict)}>{verdictWord(r.verdict)}</State>}
+      <Row key={r.job} title={roundTitle(r)} end={<State tone={verdictTone(r.verdict)}>{roundWord(r)}</State>}
         meta={<>{r.headCommit === head ? 'Current commit' : 'Earlier commit'} <span className="font-mono">{r.headCommit.slice(0, 7)}</span>
+          {r.family && <> · {r.family}</>}{countWords(r) && <> · {countWords(r)}</>}
           {r.conversation && <> <Chip place={{ brick: 'session', params: { session: r.conversation } }}>Session</Chip></>}</>}>
         {r.findings ? <Facts><Fact wide label="Findings"><pre className="board-tail">{r.findings}</pre></Fact></Facts> : undefined}
       </Row>

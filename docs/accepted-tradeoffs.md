@@ -441,6 +441,19 @@ Entries are grouped by the part of the program they belong to.
 - **What would change it.** A provider that signs in without a writable directory, or an engine network that lets
   through only the model provider. Then this entry would shrink or go.
 
+### A review round's finding lines outlive their keep time, unread
+- **What.** The review loop keeps each review round's finding lines for a referee (`change_review_rounds.
+  open_findings`, `docs/runtime/worker.md`, "The review loop"), sealed with the household's words key in a handoff
+  envelope that carries the keep time for words. Past that time loom refuses to read them (the referee is told
+  that loom no longer holds that round's findings), but nothing erases the ciphertext: it stays until the round does.
+- **Where.** `src/core/conversations/review-result.ts` (sealed when the round is filed), `src/core/conversations/
+  review-loop.ts` (`heldFindings`, which checks the keep time before it opens them).
+- **Why accepted.** The lines are reviewers' words about the household's own code, sealed like every handoff brief;
+  the key that opens them is the household's. A loop runs over days, inside the keep time, so reading stops at the
+  same moment a sweep would erase them, and nothing reads them after.
+- **What would change it.** A sweep that clears `open_findings` past its keep time, as the handoff sweep clears an
+  Inbox item's words. Then this entry goes.
+
 ### Frozen reviews and instruction files
 - **What.** A frozen review's harness starts outside its copy (the body's scratch directory, else the house's own:
   `src/runtime/review-cwd.ts`), and the brief says everything under `/review` is data. What each harness itself
@@ -1691,6 +1704,10 @@ presence implementation here. See `src/pieces/bridges/presence.ts`.
   such write. `src/stored-data.contract.test.ts` reads the writers of every table from the source and fails
   on one that is not in its list and in this one.
 - **Where, and whose fact it is.**
+  - `change_review_rounds.contract`: `src/core/conversations/review-contract.ts` erases only the sealed
+    contract when its original words-retention deadline expires. The review store owns creation and filing.
+  - `change_review_rounds.family`: `src/runtime/dispatcher.ts` records the actual harness family when
+    placement succeeds, in the same transaction as the job's placement; readers need it before filing.
   - `inbox.job`, `messages.delivery`, `threads.working`: `src/runtime/jobs.ts`. Which job holds a piece of
     mail, whether it was delivered to a body, and whether a body is working are facts about a job.
   - `inbox.volume`, `inbox.quiet_until`: `src/core/tempo/volume.ts`. Tempo owns how loudly an item is shown.

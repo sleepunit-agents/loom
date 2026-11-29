@@ -1,7 +1,7 @@
 import { agentPostEdit, prepareAgentPost } from './agent-posts.js';
 import { prepareFrozenAnswer, prepareReviewResult } from './review-result.js';
 import { prepareJobTrace, TRACE_KINDS } from './job-trace.js';
-import { frozenReview, reviewThread } from './review-place.js';
+import { frozenReview, reviewSession, reviewThread } from './review-place.js';
 import { threadTitle } from './title.js';
 /** Job-body producers for a thread's encrypted output and reported state. */
 import { z } from 'zod';
@@ -32,6 +32,10 @@ export function registerConversationBodyOutput(operations:Operations,service:Com
   if(kind==='reply' && found.cv.venue==='handoff'){
    const thread=reviewThread(db,found.cv);
    if(thread)return {...found,thread};
+   // A frozen review a build session asked of its own pull request (review-place.ts, reviewSession) has no thread: its
+   // answer is held, and its end goes to that session as mail (review-result.ts). No thread is told anything of it.
+   const session=frozenReview(found.cv)&&reviewSession(db,found.cv);
+   if(session)return {...found,thread:{id:'session:'+session.id} as typeof threads.$inferSelect};
   }
   return threadFor(viewer);
  };

@@ -1,5 +1,6 @@
 import {shellCommandRequest, shellCommandSpend} from './apps/shell-command-approval.js';
 import {parseMergeTarget} from './apps/merge-target.js';
+import {changeAnswers} from './apps/changes-answers.js';
 import {requestApprovalWithRules} from './apps/approval-request.js';
 /** Work commands for an agent's own credential (a current body, or its terminal), never input-selected actors.
  * Prepared settings/dangerous actions stay with their typed proposal producers. */
@@ -16,6 +17,11 @@ import {holds,rules as policyRules,workPrincipal,type Viewer} from './policy.js'
 import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
 import {MESSAGE_WORDS_MAX} from './core/conversations/words.js';
+import {loopMergeRule} from './core/conversations/review-loop.js';
+import {ownerWoken} from './shared-place-mail.js';
+/** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
+export const LOOP_SCOPE='review-loop';
+const LOOP_ALLOWANCE='Review loop permits this exact head on the owner’s word';
 
 /** Who is asking, taken from the credential and never from input.
  *  - A body in its conversation: the conversation's labels, and its principal (policy.ts, `workPrincipal`).
@@ -77,8 +83,14 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   run(ctx,input){
    refuseHeld(ctx.viewer);
    const context=source(ctx.viewer),binding=merge(context,input.kind,input.target,true);
-   const row=requestApprovalWithRules(db,service,rules,{...input,agent:context.agent,conversation:context.conversation,askedFrom:context.askedFrom,actingFor:context.actingFor,member:context.member,project:binding.project}, 'literalShell' in input);
-   if(binding.change&&row.state==='allowed')ctx.changed('changes',binding.change.id);
+   const request={...input,agent:context.agent,conversation:context.conversation,askedFrom:context.askedFrom,actingFor:context.actingFor,member:context.member,project:binding.project};
+   const bound=current(ctx.viewer),target=input.kind==='merge'?parseMergeTarget(input.target):undefined;
+   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
+   // The same final decision as approvals.rule: once the loop answers, never consult a standing rule.
+   const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
+   if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
+    changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:LOOP_ALLOWANCE});
+   if(binding.change&&service.get(row.id).state==='allowed')ctx.changed('changes',binding.change.id);
    ctx.changed('approvals',row.id);return {id:row.id,state:service.get(row.id).state};
   },
  }));
@@ -91,7 +103,17 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // Held to the same target a card would be: for a repository loom reads, a wrong head, another agent's
    // change or a closed one is refused here as it is at filing, never answered on its words.
    const project=merge(context,input.kind,input.target,true).project;
-   const rule=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny'?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
+   const denied=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny';
+   // The review loop (core/conversations/review-loop.ts, loopMergeRule): for every caller of a pull request with a
+   // step in the loop, the loop's answer is final. Only its own build session receives `do`: the latest step is CLEAR
+   // or referee SHIP on this head, CI green, no migration or approval, and the job woke on an owner's word; `ask` otherwise, and
+   // no standing rule is read after it. An owner's deny still answers ask.
+   if(input.kind==='merge'){
+    const bound=current(ctx.viewer),target=parseMergeTarget(input.target);
+    const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
+    if(loop)return {tier:denied?'ask' as const:loop.tier,scope:LOOP_SCOPE,person:null};
+   }
+   const rule=denied?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
    return {tier:rule?.tier??'ask',scope:rule?.scope??null,person:rule?.person??null};
   },
  }));
@@ -107,6 +129,17 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   may:(viewer,input)=>belongs(viewer,input.id,true),
   // A body that is refused this door for its job's word writes nothing on the card, an audit line included.
   rejected(viewer,input,failure){if(held(viewer))return;if(failure.code==='denied'&&belongs(viewer,input.id)&&!belongs(viewer,input.id,true)){const row=card(viewer,input.id);service.refuseUse(row.id,row.agent,'Cached merge target no longer matches');}},
-  run(ctx,input){refuseHeld(ctx.viewer);const row=card(ctx.viewer,input.id),result=service.use(row.id,row.agent,input.kind,input.target,'literalShell' in input);ctx.changed('approvals',row.id);return {id:row.id,used:result.ok};},
+  run(ctx,input){
+   refuseHeld(ctx.viewer);const row=card(ctx.viewer,input.id);
+   const bound=current(ctx.viewer),target=row.kind==='merge'?parseMergeTarget(row.target):undefined;
+   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
+   const answer=loop?service.record(row.id).filter(event=>event.event==='allow').at(-1):undefined;
+   // A cached automatic allowance is not an owner's override of a newer loop state.
+   if(loop?.tier==='ask'&&answer&&(answer.note===LOOP_ALLOWANCE||answer.note.startsWith('Standing '))){
+    service.refuseUse(row.id,row.agent,loop.reason??'The review loop no longer permits this merge');
+    ctx.changed('approvals',row.id);return {id:row.id,used:false};
+   }
+   const result=service.use(row.id,row.agent,input.kind,input.target,'literalShell' in input);ctx.changed('approvals',row.id);return {id:row.id,used:result.ok};
+  },
  }));
 }

@@ -128,6 +128,12 @@ export function jobWord(db: DataDatabase, job: { id: string; agent: string; conv
   const offer = offered(db, job);
   return offer.word(offer.room());
 }
+/** Whether a job was woken on an owner's word: the one test an owner's private thread is held to before it hands work or
+ * asks a frozen review (shared-root.ts, ownerWork), a build session before it asks a review of its own pull request,
+ * and a build session's merge before the review loop lets it go ahead (shared-work-body.ts, approvals.rule). */
+export function ownerWoken(db: DataDatabase, job: { id: string; agent: string; conversation: string | null }): boolean {
+  return jobWord(db, job).woke === 'owners';
+}
 /** Kits grant tools to one asker at a time. A legacy job holding different people's
  * mail may still use the ordinary held-job doors, but inherits no individual's kit. */
 export function kitRoom(db: DataDatabase, job: {id:string; agent:string; conversation:string|null}) {

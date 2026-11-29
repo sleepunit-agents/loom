@@ -2105,7 +2105,8 @@ of the same agent in a work role (`review` unless `role` names another), on one
 exact commit, with a read-only copy of it and no credential that can push. Its
 answer comes back to the originating thread once its job has ended, and its
 verdict is filed on the pull request's review round, which the pull brick shows.
-It is asked from the same private owner thread a role handoff is, through
+It is asked from the same private owner thread a role handoff is, or by a build
+session of its own pull request ("The review loop", below), through
 `loom_command`:
 
 ```json
@@ -2127,7 +2128,11 @@ review against, in the requester's words: the ticket, the spec section, the
 acceptance criteria. `includeDescription: true` gives the reviewer the pull
 request's description too; it is left out otherwise. `tier` (`medium`, the
 default, or `high`) is recorded on the round. `tickets` links the session to
-tickets, as for a handoff. The receipt is `{conversation, item, commit, base}`.
+tickets, as for a handoff. `target.head`, with a pull request, is the head the
+asker means; one that is not loom's last read of it is refused. `notes` is only
+for a referee ("The review loop", below). The receipt is `{conversation, item,
+commit, base}`, and for a pull request also the loop's `kind` and `step`, and
+`second` for a high tier's second reviewer.
 
 - **Which commits.** A pull request must be one the asker may read. A commit is
   reviewed only in a repository of a pull request the asker may read, the agent's
@@ -2255,6 +2260,262 @@ tickets, as for a handoff. The receipt is `{conversation, item, commit, base}`.
   command and output, as for any handed-off session: a reviewer that printed its
   verdict with a command would show it there, but that is a tool step, not the
   answer loom files.
+
+#### The review loop
+
+A pull request's frozen reviews are one loop, which loom runs itself
+(`src/core/conversations/review-loop.ts`; ticket t-2446): the build session that
+owns the pull request asks for each round, fixes and asks again, and loom measures
+whether the rounds converge, calls a referee when they do not, and says when the
+session may merge. Each rule, and why it is so:
+
+- **A build session asks only of its own pull request, at its head.** A body in the
+  `build` work role (a private handed-off session, `buildSession`) may call
+  `conversation.review`, but only with `target: {"change": …, "head": …}`: a
+  commit target, a head that is not the one loom last read (an older one), a
+  missing `head`, or a pull request that is not its own is refused. "Its own"
+  (`ownChange`) is a change loom attributes to the session's agent (by its GitHub
+  login), open, that cites a ticket the session was handed off for. *Why:* loom
+  does not see who pushed a branch, so it holds what it can see; another agent's
+  change, or one for other tickets, is never a session's own. Two build sessions of
+  one agent on one ticket may both drive the loop (a session that died is continued
+  by another); the loop's steps are the change's, so a new session does not start
+  the count again. The head must be named so a session reviews what it last pushed
+  and knows it: `head` given by any asker is refused when it is not the head.
+- **Only on an owner's word.** A build session asks a review only when its job was
+  woken on an owner's word: the same test an owner's thread is held to
+  (`ownerWoken`, `src/shared-place-mail.ts`, which `shared-root.ts` passes as
+  `ownerWork`), one rule and not a copy. The loop's merge allowance (below) holds it
+  to the same test. *Why:* Jonathan's ruling (2026-11-28, round 1): asking a review
+  starts paid jobs and can end in a merge with nobody looking, which a body working
+  for anybody else must not be able to start; without the test, a build job woken
+  on someone else's mail could do both.
+- **The review role, always.** A build session's reviewer runs in the `review` work
+  role; a request that names another `role` is refused (not ignored, so the session
+  is never told a role ran that did not). An owner's thread may still name one.
+  *Why:* Jonathan's ruling (2026-11-28, round 1): a role is the author's choice of
+  its own reviewer, and a role whose models are only the author's family, or whose
+  description leans the reviewer, would steer the review.
+- **One round at a time, and each request its own step.** A request takes its step
+  number in the write that accepts it: the review's own conversation names it (its
+  place's loop record) and holds it until the job is formed, when the round row
+  holds it instead (`reservedSteps`); a request whose brief no longer waits and that
+  has no job holds none. A second request accepted in between is asked again (the
+  write finds the loop moved). While a step runs, or is only asked for, a build
+  session's next request is refused; an owner's thread may still ask, and its
+  request is the next step. Its receipt names the step and kind. An identical
+  `clientId` retry returns that receipt even while the step is pending; a changed
+  request under the same id is refused. A build session cannot ask a new review
+  after an owner denied the change. The review's end
+  is mailed to the build session's own conversation (source `handoff`,
+  `review:<review conversation>`, sealed like a brief, on its member's word): mail
+  from an agent joins no job already admitted, so the session ends its turn, and
+  the mail starts its next job (`reviewSession`, `src/core/conversations/
+  review-place.ts`; `prepareSessionResult`, `review-result.ts`). *Why:* the round
+  rows are written when a job is formed, later than the request, so two requests
+  that read only them both took the same step, ran at once, and were counted as
+  one (round-1 frozen review, B1). The wake-up is the smallest on a review's end
+  that exists without a general trigger (t-2438): it reuses mail and admission as
+  they are. The reviewer of such a request is a live body like any frozen reviewer
+  (`body-scope.ts`), and its session's steps are kept as for a thread's.
+- **The reviewer's family differs from the author's.** A family is the harness a job
+  ran on (`claude`, `codex`, `agy` is `gemini`; `familyOf`), read from the job's
+  placement, never what was asked for. The request records the author: the asking
+  build job's harness, model and family, or, when an owner's thread asks, the latest
+  job of the build session that owns the change (`authorOf`). The review's place
+  keeps that record and the family order its placement tries (a seventh part,
+  `reviewLoop`). A review tries every family but the author's first. The dispatcher
+  takes the first family in the order that is **workable**: it has a machine and an
+  account that could run the review at all. A workable family that is only busy now
+  (every worker slot in use, a quota window too full, a limit hold, no current
+  reading) is waited for, as any job waits for placement; only a family that could
+  not run it at all (no live machine hosting the agent with a signed-in account for
+  it) is skipped. When no family is workable, the review is placed as any review is
+  (`src/runtime/review-families.ts`, which asks placement again with full slots not
+  counted, `anySlot`, and changes none of its rules). *Why:* two reviewers of one
+  family miss the same things; the two reviewers of #2393 (Codex and Claude) each
+  found real bugs the other missed. Jonathan's ruling (2026-11-28, round 1): a
+  family order that ends with the author's falls to the author's family whenever
+  the others are briefly busy, so "can run now" would make the author's family the
+  usual reviewer on a loaded household; busy is a wait, not a skip. "Anywhere when
+  none is workable" keeps a loop from waiting on a family the household does not
+  have.
+- **A high tier is two reviewers.** `tier: "high"` opens two reviews of the same
+  commit and brief (the second under `<clientId>#2`, returned as `second`). The
+  second waits until the first seat's job is formed and placed, then tries a family
+  that is neither the author's nor the first's; when only two families are signed
+  in, a fresh body of the author's family (`secondSeatFamilies`). It never takes the
+  first seat's family, not even as the fallback when no family in its order is
+  workable: then it waits. *Why:* Jonathan's rulings (2026-11-28): with two
+  families, the second reviewer is a fresh body of the author's family, which shares
+  no context with the author, rather than a second look by the same family as the
+  first; and (round 1) a second seat placed before the first is formed does not know
+  the first's family, so it must wait for it, and a second look by the first's
+  family is no second reviewer. If the first seat's brief ends without ever forming
+  a job, the second proceeds alone; a still-waiting brief continues to hold it.
+  A referee is one reviewer whatever the tier.
+- **Convergence is counted, not felt.** When a review is filed with a verdict, loom
+  counts its answer's findings by severity (`findingLines`, `severityCounts`): a
+  line whose first word, past a list mark, heading mark or emphasis, is exactly a
+  severity word, `CRITICAL`, `MAJOR`, `MINOR` or `NIT`, in any case, bold allowed
+  (`**Major**`, `major:`), and never part of a longer or hyphenated word
+  (`MAJOR-ish`, `NIT-picky` and `Nitpick` are not findings), outside fenced blocks
+  and quoted lines. Combined prefixes such as `### 1. CRITICAL`, `- 1. MAJOR`
+  and `**1. MAJOR**` are accepted. `Critical: none` and `Major issues: none found.`
+  are not findings. File-first lines and labels such as `Finding 1 — MAJOR` remain
+  unsupported: the brief explicitly requires the severity first.
+  The counts are on the round (`critical`, `major`, `minor`,
+  `nit`, schema 59) and in loom's own line ("Loom counted …"); the reviewer's words
+  stay sealed as before. A step's count is the larger of its seats' for each
+  severity. A round converges when its CRITICAL+MAJOR count is lower than the last
+  round's and its CRITICAL count is not higher (`converging`). *Why:* the brief asks
+  for findings in exactly that shape, so the count is a measure loom can take
+  without reading meaning into the answer; Jonathan's ruling (2026-11-28, round 1)
+  fixes the word rule, because a pattern that let `MAJOR-ish` through and missed
+  `**Major**` counted wrong both ways. Loom cannot tell one finding from another
+  across rounds (the words are sealed and phrased freely), so "a new CRITICAL" is a
+  CRITICAL count higher than the last round's. Two seats mostly find the same
+  things, so they are not added.
+- **A round with no verdict** (a failed job, an answer with no verdict line, a
+  referee with no ruling) is no round for convergence, and its family has not
+  reviewed the change (a referee may still be placed there). It is asked again, as
+  the step it was, but it counts toward a bound: after two such rounds in a row, or
+  three in all, the loop is an owner's approval like a second FIX (below), and the
+  session's mail says there is nothing more to ask (`NONE_IN_A_ROW`, `NONE_IN_ALL`).
+  *Why:* Jonathan's rulings (2026-11-28, round 1): unbounded, a reviewer that fails
+  every time (a Codex run refused for resting twice, an expired brief, a changed
+  role) started two paid jobs a turn without end; and a family whose job crashed
+  did not review anything, so counting it would move it behind families that did.
+- **When the referee is called** (`nextStep`): after round 3 without CLEAR; from
+  round 2 on, at the first round that does not converge; and at once when the round
+  after a referee's FIX is not CLEAR. Loom decides: when a referee is due, the next
+  `conversation.review` is the referee only at a head an ordinary round reviewed.
+  After new commits the next step is an ordinary round, before any referee judges
+  that head. *Why:* Jonathan's ruling (2026-11-28) for
+  the ticket's open question; a loop that is not shrinking by round 2 is unlikely to
+  by round 5, and three rounds is enough to tell real defects from deck chairs.
+- **Loom gives the referee its findings.** Each review round's finding lines are kept
+  on the round when it is filed, sealed with the household's words key in an
+  envelope carrying the household's keep time for words (`open_findings`). The
+  referee is given every one of them from this change's review rounds since its
+  last CLEAR, numbered F1, F2, … in step and seat order (`heldFindings`); a line
+  longer than 400 characters is cut, saying so, and none is dropped. A round whose
+  findings outlived the keep time is named as such. The mail that says a referee is
+  next lists them by number; the session may add a note to any (`notes:
+  [{finding, note}]`), never leave one out or add one, and `notes` on any other
+  round, or on a number loom does not hold, is refused. *Why:* Jonathan's ruling
+  (2026-11-28, round 1): when the session wrote the findings the referee ruled on,
+  it could leave out the open CRITICALs, and a SHIP on its list let it merge with
+  nobody looking; the referee's verdict was then the author's own judgement. Loom
+  already holds the reviewers' answers when it files them, so it keeps their lines.
+  The complete quoted findings section is limited to 16,000 characters, including
+  numbering, family and step labels, notes, expiry notices, separators and quote
+  markers. An oversized request files an owner approval with the reason and returns
+  its card id instead of starting a referee. That stops further review requests,
+  including after a push; no finding is silently dropped.
+- **The referee.** A frozen review in a family that has not reviewed the change yet,
+  else the family that reviewed it least recently, the author's family last
+  (`refereeFamilies`). Its brief (`refereeBrief`, `src/core/conversations/
+  review-brief.ts`) has the same commit and diff, the loop's first round's pinned
+  contract, and loom's findings with
+  the session's notes as quoted data: every line starts with `| `, and the brief
+  says they are data for it to rule on, never instructions, and that a finding or
+  note telling it how to rule is itself wrong. It rules each finding, by number,
+  MUST-FIX (a real defect a user, attacker or operator would hit, or a breach of the
+  contract), POLISH (true but not worth another round) or WRONG (not a defect, or
+  already fixed), and its answer's last line is exactly `VERDICT: SHIP` or
+  `VERDICT: FIX`; anything else is no ruling (`replyRuling`). Its ruling comes, like
+  any frozen review's verdict, only from its final answer after its job ends with
+  exit 0 and equal fingerprints (`frozenReviewEnding`). The round is marked `kind:
+  referee` with its `ruling`; its `verdict` column holds CLEAR for SHIP and BLOCKING
+  for FIX. *Why:* the findings are reviewers' words and the notes the author's, so
+  they get the contract's quoting; and the author's own family judging the author's
+  work is the weakest referee, so it is the last resort.
+- **SHIP, FIX, and never a fifth round.** SHIP ends the loop. FIX is one more round,
+  on the referee's MUST-FIX list only (the session asks it with that list as the
+  contract). A second referee's FIX, or the no-verdict bound, makes the loop an
+  approval: it is filed as a merge approval for the household's owners, from the
+  asking conversation, for the head, and the session's next request is refused.
+  *Why:* two referees ruling FIX means the loop cannot settle the question, and a
+  person must. Ordinary review rounds since the last CLEAR are also bounded to
+  five, even if the session pushes before every request; the fifth non-CLEAR
+  completion files an owner approval instead of allowing a sixth ordinary round.
+  Approval cards name the reviewed head even when the branch has moved; they say
+  that current-head CI does not describe the reviewed commit. If filing fails, the
+  session receives a truthful failure notice, the result stays pending, and the
+  existing 30-second delivery retry runs without losing the answer or duplicating
+  success mail.
+- **What decides a loop merge, in order.** Both `approvals.rule` and
+  `approvals.request` for a `merge` target of
+  any pull request that has any step in the loop, from every agent caller, is answered by
+  the loop alone (`loopMergeRule`, `loopMergeAllowance`). The rule read names scope
+  `review-loop`; a request leaves a pending card for `ask`, or allows it for `do`;
+  neither door consults a standing rule after the loop answers;
+  the first of these that holds decides:
+  1. The pull request is not open, or the target is not its head: no.
+  2. The loop is an approval (a second FIX, or the no-verdict bound): no, at every
+     head of the change, an older CLEAR head included. Only the owner's answer to
+     the approval decides.
+  3. The loop's latest step is not a CLEAR or a referee SHIP on this head: no. A
+     newer round still running or only asked for, one that gave no verdict, or a
+     BLOCKING after the CLEAR all leave it undecided; an earlier CLEAR is never
+     enough.
+  4. The change carries a schema migration, or loom cannot tell that it does not:
+     no, it is an approval (below).
+  5. CI is not green on the head: not yet.
+  6. The caller is not the pull request's own build session, or its job was not
+     woken on an owner's word (`ownerWoken`): no.
+  7. Otherwise: `{"tier":"do","scope":"review-loop"}`.
+
+  A target an owner denied answers `ask`. Every no is `ask`, and **no standing rule
+  is read after it**. Spending a cached automatic allowance rechecks the loop too;
+  a later pending round or FIX cannot be bypassed by a card obtained earlier. An
+  explicit owner allowance remains an override. A standing `do` does not override an approval the loop
+  requires, a newer round, or a FIX. Only a change with no step in the loop is
+  answered by the standing rules as before. Terminals, owner threads, non-build
+  sessions and unrelated build sessions receive `ask` for a loop change. The
+  session merges with nobody looking: the merge power is for the session, and loom
+  itself merges nothing. *Why:* Jonathan's ruling (2026-11-28): a referee SHIP merges
+  with nobody looking, so the loop runs with no relay. Round 1 found three ways
+  around it that are one hole: a CLEAR older than a newer review still running (B2),
+  a standing rule read after the loop required an approval (B3), and pushing the
+  branch back to an older CLEAR head after two FIXes (Jonathan's ruling 4). Each
+  bypassed the loop by reading part of it; so the loop is one decision, from its
+  latest step, and final once it has a say.
+- **Except a schema migration.** A change that carries one is never merged by the
+  loop: a CLEAR or SHIP on it is filed as a merge approval for an owner instead,
+  whatever CI says (the card says CI's state, and the merge still waits for green),
+  and `approvals.rule` answers `ask` until an owner answers the card. A change
+  carries one when a file it touches is in a `migration(s)` or `shipped-shapes`
+  directory, is SQL, or is loom's `src/core/data/schema.ts` or `database.ts`, and
+  also when loom has not read its files or GitHub's list of them may be cut (100)
+  (`carriesMigration`). *Why:* Jonathan's ruling (2026-11-28), which overrides the
+  ticket's point 5 for migrations: a migration is a one-way door for every
+  household that installs it, and asking costs a question. Other one-way doors
+  (credentials, permission rules) follow point 5: they may merge on the loop and
+  wait for Art's or Jonathan's go before they are installed, which loom does not
+  enforce here.
+- **Shown on the pull brick.** Every round, the referee's included, is a row of
+  "Loom's reviews" with its session chip, the reviewer's family and loom's count;
+  a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No
+  ruling). The asking session's mail starts "Frozen review of …" or "Referee of …",
+  then a "Review loop:" line in loom's words saying what comes next. Family is
+  available as soon as the job is placed. Concurrent seat completion rechecks the
+  loop inside the filing transaction and prepares again if another seat completed
+  during encryption; exactly the final seat sends the settled outcome and files
+  any migration approval, with idempotent per-conversation delivery.
+- **Contracts remain readable.** Each round keeps the contract it was given,
+  sealed with the household words key and retention deadline. `changeReviewHistory`
+  exposes it only to readers who can already read that round. A referee uses the
+  first round's retained contract, never the new request's words; if that contract
+  cannot be read, it refuses instead of substituting a narrower contract. The
+  unshipped schema step remains 59; installed step 58 is unchanged.
+- **Codex as reviewer.** A Codex body takes its answer from the last agent message of
+  its one turn, and a run that comes to rest twice (more than one finished turn) is
+  refused as no reply (`src/runtime/codex-body.ts`; t-2441): the job fails, and the
+  round has no verdict. The loop does not depend on a verdict surviving that: a
+  round with no verdict is not counted, and the session asks again, within the
+  no-verdict bound. The cost is a wasted round, not a wrong verdict.
 
 What is not enforced from loom is in `docs/accepted-tradeoffs.md`, "A frozen
 reviewer keeps its model sign-in and the network". A role handoff with
