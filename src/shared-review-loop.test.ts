@@ -203,7 +203,7 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  await round(f,{},blocking(2),'r2');f.push();
  const three=await round(f,{},blocking(1),'r3');
  expect(three.words).toContain('Round 3 ended without CLEAR.');
- const first=await round(f,{},'- MUST-FIX src/pump.ts:10 a real defect.\nVERDICT: FIX','ref-1');
+ const first=await round(f,{},'The previous approach was wrong.\n- MUST-FIX src/pump.ts:10 a real defect.\nF2: POLISH, cosmetic only.\nVERDICT: FIX','ref-1');
  expect(first.words).toContain('the referee ruled FIX: one more round, on its MUST-FIX list only');
  expect(store(f)[0]).toMatchObject({kind:'referee',ruling:'FIX',verdict:'BLOCKING'});
  f.push();
@@ -225,6 +225,8 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  expect(owner).toHaveLength(1);
  expect(owner[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
  expect(owner[0].words).toContain('- MAJOR src/pump.ts:10 the rate is wrong.');
+ expect(owner[0].words).toContain('F2: POLISH, cosmetic only.');
+ expect(owner[0].words).not.toContain('previous approach');
  expect(owner[0].words).toContain('codex');
  const bob='n'.repeat(64);
  f.db.insert(s.tokens).values({fingerprint:credentialHash(bob),label:'Other member',kind:'owner',member:'bob',createdAt:f.now()}).run();
@@ -258,6 +260,9 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  f.db.update(s.inbox).set({words:null,seq:null,thread:reply.thread,messageSeq:reply.seq,conversation:f.thread.conversation})
    .where(eq(s.inbox.id,mail.id)).run();
  expect((await evidence(bodyCredentials.member))[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
+ f.db.update(s.messages).set({words:await f.key.seal('Referee result.\n\nReview loop: announcement only.\nWRONG: announcement detail.')}).where(and(eq(s.messages.thread,reply.thread),eq(s.messages.seq,reply.seq))).run();
+ expect((await evidence(bodyCredentials.member))[0].words).not.toContain('announcement detail');
+ f.db.update(s.messages).set({words:reply.words}).where(and(eq(s.messages.thread,reply.thread),eq(s.messages.seq,reply.seq))).run();
  f.db.update(s.messages).set({keepUntil:f.now()}).where(and(eq(s.messages.thread,reply.thread),eq(s.messages.seq,reply.seq))).run();
  expect((await evidence(bodyCredentials.member))[0].words).not.toContain('MUST-FIX src/pump.ts:10 a real defect.');
  // No fifth round from the session, and the rule is the owner's, not the loop's.

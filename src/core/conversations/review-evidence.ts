@@ -9,7 +9,7 @@ import { handoffDeadline, handoffEnvelope } from './handoff-words.js';
 import { contractDeadline, openReviewContract } from './review-contract.js';
 import type { WordsKey } from './words.js';
 
-export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/\b(?:MUST-FIX|POLISH|WRONG)\b/i.test(line));
+export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/^\s*(?:[-*]\s+)?(?:F\d+:\s*)?(?:MUST-FIX|POLISH|WRONG)(?=[\s,:]|$)/.test(line));
 
 /** Each seat keeps only its own lines. Old referee rounds can still have their answer in the sealed result mail. */
 export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string,change:string,through:number,latestOnly:boolean,retain?:(at:number)=>void,scope?:{member:string|null;agent:string;project:string|null}){
@@ -47,7 +47,7 @@ export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string
           const plain=await key.open(reply?.words??Buffer.from(handoffEnvelope(held.words)!.cipher,'base64'));
           if(deadline()>Date.parse(now())){
             retain?.(deadline());
-            const parsed:unknown=legacy?refereeLines(plain.slice(plain.indexOf('\n\n',plain.indexOf('\n\n')+2)+2)):JSON.parse(plain);
+            const parsed:unknown=legacy?refereeLines(plain.split('\n\n').slice(2).join('\n\n')):JSON.parse(plain);
             if(Array.isArray(parsed))lines=parsed.filter((s):s is string=>typeof s==='string');
           }
         }
