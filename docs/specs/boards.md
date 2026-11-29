@@ -1544,10 +1544,12 @@ Added 2026-11-27 (t-2428). In the `pull` brick's big form each changed file's na
   for one, and past that an ask is `unavailable` at once, with nothing sent and nothing kept. A page's body is read
   only to 8 MiB (more fails the page, unread past it); each page has 20 s from its request to its last byte. One
   answer takes at most 20 s, waiting included: past that it is `unavailable`, and a page still being read finishes
-  on its own limit and is kept for the next ask. One page's read holds its place at most 25 s, the read of the
-  credential included; past that the place is given up and the page is a failed read. The two places and eight
-  waiting are shared by everybody: one member opening many pull requests at once can make another's open
-  `unavailable` until those reads end (not divided by member; a household is a few people).
+  on its own limit and is kept for the next ask. One page's read is cancelled at 25 s, the read of the credential
+  included, and the page is a failed read; its place is given up only when the read itself has stopped, never at
+  the timer (`limitedRead`, round 3 of the t-2442 review: a read that ignores its abort keeps the place for as long
+  as it runs). The two places and eight waiting are shared by everybody: one member opening many pull requests at
+  once can make another's open `unavailable` until those reads end (the patches are not divided by member; a
+  household is a few people. The `file` brick's reads, which share this limit, are: "The file brick").
 - **Over the socket.** A one-shot read over the socket is answered, but the socket closes a client whose answer a
   commit landed during ("Data changed; reconnect"), and this read waits on GitHub, so that is likely. The page asks
   over POST and retries once instead.
@@ -1634,22 +1636,34 @@ the same commit. The token goes only into the authorization header, and any copy
 `[redacted]`. A 404, and an answer in JSON (a directory, a submodule or a link), are a file that is not there. The
 same limits as the patches, and the same limiter: one GitHub limit (`limiter`, `src/pieces/changes/file-patch.ts`) is
 made by the root and given to both, so the patches and the files together send GitHub at most 2 reads at once and hold
-8 waiting; 25 s a read's place, 20 s an answer. At 25 s the read is cancelled whole before its place is given up
-(`limitedRead`): its signal is aborted, a read still waiting for its credential sends nothing when the credential
-comes (both readers look at the signal after it and before each request), and a request under way is aborted. So
-however slow a credential is, GitHub never has more than 2 of these reads at once. Kept in memory by repository, commit and path for 5 minutes (a commit
-does not change), a failed read 30 s; at most 512 entries (`FILE_KEEP_ENTRIES`, as the patches' `LISTING_KEEP_PAGES`)
-and 32 MiB in all, the oldest dropped first; every keep first sweeps the entries past their time. A file that is not
-there is kept as a file is and counts as an entry (and its key's bytes), so a member asking for any number of missing
-paths holds at most 512 entries and asks GitHub again for none of them within 5 minutes. Asks for the same file at once
-share one request. Files from bridge conversations are
+8 waiting; 25 s until a read is cancelled, 20 s an answer. At 25 s the read is cancelled whole (`limitedRead`): its
+signal is aborted, a read still waiting for its credential sends nothing when the credential comes (both readers look
+at the signal after it and before each request), a request under way is aborted, and its caller is answered with a
+failed read. Its place is given up only when the read's own promise settles, never at the timer, so a read that
+ignores the abort (the credential source does not see the signal) keeps its place as long as it runs and no other
+read starts in it. So however slow a credential is, GitHub and the credential source never have more than 2 of these
+reads at once (Jonathan's ruling 1, round 3 of the review). Per member, on top of that (ruling 2): at most 2 GitHub
+file reads running or waiting for one member (`GITHUB_READS_PER_MEMBER`), each counted from its ask until it has
+stopped, whatever asked it (`boardFile`, `as=image`, `as=download`, HEAD); past it the member's ask is `unavailable`
+at once, nothing sent, nothing waiting and nothing kept, and other members' asks are untouched. An ask that joins a
+read already under way for the same file counts nothing. Kept in memory by repository, commit and path for 5 minutes
+(a commit does not change), a failed read 30 s; at most 512 entries (`FILE_KEEP_ENTRIES`, as the patches'
+`LISTING_KEEP_PAGES`) and 32 MiB in all, the oldest dropped first, and at most 64 entries for one member's asks
+(`FILE_KEEP_PER_MEMBER`): a member's 65th drops their own oldest, never another member's. Every keep first sweeps the
+entries past their time. A file that is not there is kept as a file is and counts as an entry (and its key's bytes),
+so a member asking for any number of missing paths holds at most 64 entries and asks GitHub again for none of them
+within 5 minutes. Asks for the same file at once share one request. The bytes bound is shared and not divided by
+member: a member who can see pull requests with files of several MiB can still push others' files out by size. Files from bridge conversations are
 not a source.
 
 **Who gets an answer.** Only a member. An agent reads its notes' files with its own tools, whose room rules (no guest,
 `note_file` not denied: `noteFileRoom`, `src/shared-root.ts`) this read does not repeat, so it gives an agent, a body
 working for anybody (an outside account included) and a terminal nothing. A file that is not there and a file the
 member may not read get the same answer: `boardFile` answers null, and the address answers the same 404 with the same
-body. Nobody signed in gets 401 and no data.
+body. Nobody signed in gets 401 and no data. One GraphQL document is answered at most 8 `boardFile` fields, aliases
+included (`BOARD_FILES_PER_DOCUMENT`, counted by the request's context): the 9th and every one after it is null with
+the error "Too many files asked in one request (at most 8)" and reads nothing (no note's file opened or hashed, no
+GitHub read). The page asks one a document.
 
 | Read | Answer | Live |
 |---|---|---|
@@ -1689,7 +1703,7 @@ and its bytes:
 |---|---|---|
 | An image | 5 MiB (`IMAGE_DRAWN_MAX`) | a download (`large`) |
 | Markdown or text | 500 KiB of UTF-8 (`TEXT_DRAWN_MAX`), the whole of it sent to the primary form; the side form is sent the excerpt only. The page draws at most 5,000 lines and 200 KiB of markdown as markdown | a download (`large`) |
-| A note's file, as a download | 10 MiB: what the note store takes (`MAX_FILE_BYTES`), so every note's file is a download. It is never held whole: checked against its manifest a 32 KiB chunk at a time (`FILE_CHUNK_BYTES`, `Notes.fileOpen`), only its first 500 KiB kept for the decision, then streamed from the same open file a chunk at a time | — |
+| A note's file, as a download | 10 MiB: what the note store takes (`MAX_FILE_BYTES`), so every note's file is a download. It is never held whole: checked against its manifest a 32 KiB chunk at a time (`FILE_CHUNK_BYTES`, `Notes.fileOpen`), only its first 500 KiB kept for the decision, then streamed from the same open file a chunk at a time. The whole check is made once per file and remembered by its size, modification time and inode (at most 1,024 files, `VERIFIED_KEEP`): a later describe or download of an unchanged file reads only its first 500 KiB; any of the three changed and it is checked whole again (ruling 3; what that trusts is in docs/accepted-tradeoffs.md, "A note's file is hashed once while its size and time stand") | — |
 | A pull request's file, as a download | 8 MiB: what one read of GitHub takes (`REPOSITORY_FILE_MAX`, as a page of the files list); the read stops at the bound. Served from the kept bytes as views onto them, never copied; nothing clears them | not brought: its name and "over 8 MB", and "Open on GitHub" (the pull request's files) |
 
 **The forms.** Primary: the file's name as the lead, the drawing, and a foot with its type, its size and Download.
@@ -1700,8 +1714,10 @@ and full size switch, so switching asks nothing again. Download is a link that s
 a browser does not save), so a failed answer never takes the board away. A name (and a path's last segment) is drawn
 with its hidden characters as visible marks (`[U+202E]`, `[U+E0041]`): every control and format character (Unicode
 Cc and Cf, the classes a single clean line refuses: bidi controls, zero-width characters, the soft hyphen, annotation
-marks), the line and paragraph separators, the combining grapheme joiner and the whole tag block, one list for the
-page and a download's name (`src/core/hidden-characters.ts`). A type is drawn with the same marks and then cut, so it is at
+marks), every Default_Ignorable_Code_Point (the combining grapheme joiner, the Hangul fillers U+115F, U+1160, U+3164
+and U+FFA0, the variation selectors U+FE00-FE0F and U+E0100-E01EF, the tag block and the rest of U+E0000-E0FFF), the
+line and paragraph separators and the braille blank U+2800, one list for the page and a download's name
+(`src/core/hidden-characters.ts`, a Unicode property escape: the runtime's own Unicode data). A type is drawn with the same marks and then cut, so it is at
 most 80 characters, marks included; a stored type of more than 255 characters, its parameters included, is no type. Where it lives (the note, or the pull request) is the heading's small line. A file that is not there and one the member may not read: "There is no file here to show.", in
 every form. Could not be read: "This file could not be read just now. Close the board and open it again to try
 again." Not drawn: its type and size, why, and Download as the form's primary control.
@@ -1718,13 +1734,18 @@ NUL and Latin-1 as `binary`; a pull request's file at its stored head, the token
 asked for anyone who may not see the change, a missing file and a directory as null; no repository and commit source
 (refused as an argument and as a key; GitHub asked only at the stored head); kept 5 minutes, a failed read 30 s; at most 512 entries with misses counted, expired ones swept; one GitHub limit
 shared with the patches (two at once from both), and a read whose credential comes after its time cancelled, with
-nothing sent and never more than two at once, for the files and the patches; at most 4 answers in flight for a
+nothing sent and never more than two at once, for the files and the patches; a read that ignores its abort keeping
+its place until it ends, a second read not starting meanwhile, for a file read and a patch alike; at most 2 GitHub
+reads running or waiting for one member, counted past a timed-out answer until the read stops, another member not
+refused, HEAD and `as=image` counted the same; at most 64 kept files for one member, another's untouched; 8 `boardFile`
+fields a document, the 9th null with its error and reading nothing; a note's file hashed once, its changed head drawn
+while size and time stand, checked again (and refused) when its time or size changes; at most 4 answers in flight for a
 member and 16 in all, each given back when read to its end, when it fails, when the reader cancels it, when the request
 aborts and when loom closes, and HEAD holding none; a note's file streamed in chunks after a whole check, a blob cut
 short erroring the stream, and a pull request's kept bytes served without a copy; the guard headers on the
 program-token 403, `onError`'s 503 and the 503 while closing; a `.svg` name stored as PNG with PNG bytes, or as
 text, never drawn; `file.constructor` and `file.__proto__` read as names; a download's name with its hidden characters
-marked; the session cookie, `sec-fetch-site: none`, HEAD, and a program token
+marked, `a\u3164b` and `evil\uFE0F.exe` among them, and every Default_Ignorable_Code_Point; the session cookie, `sec-fetch-site: none`, HEAD, and a program token
 refused; a declared size past 2^31 − 1 said as not known; the excerpt; `decide` timed on hostile openings (the review's
 `<!---->` × 585, unended comments, 4 KB of comment lines) under 5 ms each; a declared and a streamed size past 8 MiB;
 the redirect followed only to the same file and commit on the same host; paths, commits and repositories of the wrong
@@ -1735,6 +1756,7 @@ folded or for an empty brick; the same line for missing and refused; the image's
 with raw HTML, a script, a remote image, an iframe and `javascript:` and `data:` links drawn safe, and fenced code
 whose only set HTML is highlight.js's spans; the 5,000-line and 200 KiB bounds; lazy, on-screen images and one `img`
 across sizes; a download that saves; hidden characters marked, the review's added ones and a tag character among them,
+the Hangul fillers, variation selectors and braille blank, and `a\u3164b` and `evil\uFE0F.exe` drawn as marks on the board,
 and a type of marks still 80 characters; text as numbered
 lines with markup as its words; each reason and the GitHub link. The gallery has `image`, `image-full`, `markdown`,
 `code`, `download-only`, `too-large`, `not-brought`, `unavailable` and `missing`. Not checked: a real browser loading
