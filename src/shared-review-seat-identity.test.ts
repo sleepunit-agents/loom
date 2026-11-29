@@ -241,6 +241,9 @@ it('retains each escalation retry key when two prepared requests deduplicate ont
  const retry=await f.ask({...input,clientId:'dedup-original'},'dedup-retry');
  expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(answer);
  expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+ const other=f.root.services.conversations.conversation(f.thread.conversation);
+ const separate=f.root.writes.run(()=>fileLoopApproval(f.root.services.comms!,other,other,loop,{change,head:f.head(),why:card.why,details:'Oversized',receiptKey:'Loom request other-conversation.'})).value;
+ expect(separate.id).not.toBe(card.id);expect(separate.conversation).toBe(other.id);
 });
 it('keeps both normal high-tier review receipts across key rotation',async()=>{
  const f=await fixture();

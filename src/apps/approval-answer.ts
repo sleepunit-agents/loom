@@ -16,20 +16,22 @@ export function sameCommandForm(db: DataDatabase, literal: boolean) {
 }
 /** What an automatic merge allowance by the review loop records as its basis (shared-work-body.ts, approvals.request). */
 export const LOOP_ALLOWANCE='Review loop permits this exact head on the owner’s word';
-/** Whether an allow event is loom's own, not an owner's answer: the review loop's allowance, or a standing rule's.
+/** Whether an allowed card is loom's own, not an owner's answer: the review loop's allowance, or a standing rule's.
  * Neither lifts an owner's denial; only an owner's explicit answer does. */
-export function automaticAllowance(event:{decidedBy:string|null}):boolean{
- return event.decidedBy===null;
+export function automaticAllowance(card:{decidedBy:string|null}):boolean{
+ return card.decidedBy===null;
 }
 /** A later explicit No dominates a standing answer until a later owner Allow supersedes it. */
 export function lastApprovalAnswer(db:DataDatabase,agent:string,kind:Approval['kind'],target:string){
  const change=kind==='merge'?parseMergeTarget(target)?.change:undefined;
  const ownerAnswer=change?lastChangeAnswer(db,agent,change):undefined;
  if(ownerAnswer?.event==='deny')return ownerAnswer;
- return db.select({event:approvalRecord.event,approval:approvalRecord.approval}).from(approvalRecord)
+ const exact=db.select({event:approvalRecord.event,approval:approvalRecord.approval}).from(approvalRecord)
   .innerJoin(approvals,eq(approvals.id,approvalRecord.approval))
   .where(and(eq(approvals.agent,agent),eq(approvals.kind,kind),eq(approvals.target,target),kind==='command'?sameCommandForm(db,false):undefined,inArray(approvalRecord.event,['allow','deny'])))
   .orderBy(desc(approvalRecord.seq)).limit(1).get();
+ // A later owner allow also lifts a denial on a revisited earlier head; it grants no exact-head allowance itself.
+ return exact?.event==='deny'&&ownerAnswer?.event==='allow'?undefined:exact;
 }
 
 /** The latest explicit answer for the whole change, across heads. Automatic cards have no person as decider;

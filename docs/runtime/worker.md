@@ -2309,7 +2309,7 @@ session may merge. Each rule, and why it is so:
   after an owner denied the change, at any of its heads, until an owner allows it
   again: only an owner's explicit answer lifts a denial. Loom's own allowances, the
   loop's automatic one (`LOOP_ALLOWANCE`) and a standing rule's, are no answer and
-  never lift it. All merge doors share this change-wide check (`lastChangeAnswer`); automatic allowances store no person in `decidedBy`, so their note text cannot impersonate an owner answer (`automaticAllowance`, `src/apps/approval-answer.ts`). *Why:* t-2450,
+  never lift it. All merge doors share this change-wide check (`lastChangeAnswer`); automatic allowances store no person in `decidedBy`, so their note text cannot impersonate an owner answer. Schema 60 backfills legacy automatic-card provenance once from the former service markers, preserving denials and the immutable event history (`automaticAllowance`, `src/apps/approval-answer.ts`). *Why:* t-2450,
   round-4 referee of #2398: an automatic allowance at a later head was read as the
   change's latest answer, so a session could spend paid reviews after an owner had
   said no. The review's end

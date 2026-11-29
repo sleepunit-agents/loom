@@ -311,7 +311,7 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   const change=db.select().from(changes).where(eq(changes.id,a.change)).get();
   if(!asker||!change)throw new Error('The review approval destination is unavailable');
   const target=mergeTargetFor(a.change,a.head);
-  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?eq(approvals.why,a.why):undefined)).get();
+  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id)):undefined)).get();
   if(existing){
     // Both preparations can pass admission before either writes. Keep each request's retry identity on the shared card.
     if(a.receiptKey&&!existing.details.includes(a.receiptKey))return db.update(approvals).set({details:existing.details+' '+a.receiptKey}).where(eq(approvals.id,existing.id)).returning().get()!;

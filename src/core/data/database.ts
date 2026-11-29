@@ -533,6 +533,13 @@ const upgrades: readonly (readonly string[])[] = [
    `ALTER TABLE change_review_rounds ADD COLUMN contract text`,
    `ALTER TABLE inbox ADD COLUMN review_contract text`,
    `ALTER TABLE inbox ADD COLUMN review_request_hash text`],
+  // 60: old automatic allowances attributed the decision to the rule's owner. Backfill that provenance once;
+  // runtime permission checks never interpret display notes. Preserve every denial (including revocations).
+  [`UPDATE approvals SET decided_by = NULL WHERE decided_by IS NOT NULL
+    AND EXISTS (SELECT 1 FROM approval_record r WHERE r.approval=approvals.id AND r.event='allow'
+      AND (r.note='Review loop permits this exact head on the owner’s word' OR r.note LIKE 'Standing %'))
+    AND NOT EXISTS (SELECT 1 FROM approval_record r WHERE r.approval=approvals.id AND r.event='deny')`],
+
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;
