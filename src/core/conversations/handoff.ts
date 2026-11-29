@@ -1,9 +1,9 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
 import {fileLoopApproval} from './review-result.js';
-import {automaticAllowance} from '../../apps/approval-answer.js';
+import {lastChangeAnswer} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
 import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
-import {agentRunSettings,changeReviewRounds,approvals,approvalRecord,changes,conversations,jobs,memberAgents,tasks,threads} from '../data/schema.js';
+import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
 import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
@@ -342,14 +342,14 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   if(!input.target.head)throw new OperationError('invalid','A build session names the head commit it asks a review of.');
   // An owner's latest answer for any head of the change. Loom's own allowances (the loop's, a standing rule's) are no
   // answer: an automatic allowance after a denial, at a later head say, never lifts it (approval-answer.ts).
-  const lastAnswer=db.select({target:approvals.target,event:approvalRecord.event,note:approvalRecord.note}).from(approvalRecord).innerJoin(approvals,eq(approvals.id,approvalRecord.approval)).where(and(eq(approvals.agent,work.cv.agent),eq(approvals.kind,'merge'),inArray(approvalRecord.event,['allow','deny']))).orderBy(desc(approvalRecord.seq)).all().find(row=>!automaticAllowance(row)&&parseMergeTarget(row.target)?.change===found.change);
+  const lastAnswer=lastChangeAnswer(db,work.cv.agent,found.change);
   const denied=lastAnswer?.event==='deny';
   if(denied)throw new OperationError('denied','An owner denied this pull request. A build session cannot restart its review loop.');
   if(!ownChange(db,work.cv,found.change))throw new OperationError('denied','That pull request is not this build session\'s own.');
  };
- // Exact retries are answered before asking the loop or forge again. The keyed digest includes every input,
+ // Exact retries are answered before asking the loop or forge again. The key-independent digest includes every input,
  // so changing head, contract, notes, role or tickets under a used id cannot evade validation.
- const reviewHash=(input:ReviewInput)=>service.key.hash(JSON.stringify(input));
+ const reviewHash=(input:ReviewInput)=>createHash('sha256').update('loom-review-request-v1\0'+JSON.stringify(input)).digest('hex');
  const reviewReceipt=(work:Work,input:ReviewInput)=>{
   const parents=retryLineage(work.job),cv=work.cv;
   const rows=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
@@ -371,8 +371,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,
    ...(request.loop?{kind:request.loop.kind,step:request.loop.step}:{}),...(other?.conversation?{second:{conversation:other.conversation,item:other.id}}:{})};
  };
- /** The words on an oversized referee's owner card that tie it to the request that filed it: a digest of the request's
-  * keyed hash (reviewHash), so the card names no input. An exact retry finds the card by them and gets its receipt. */
+ /** The words on an oversized referee's owner card that tie it to the request that filed it: a digest of the request (reviewHash), independent of encryption-key rotation, so the card names no input. An exact retry finds the card by them and gets its receipt. */
  const escalationKey=(input:ReviewInput)=>`Loom request ${createHash('sha256').update(reviewHash(input)).digest('hex').slice(0,32)}.`;
  /** The receipt of a request that ended in an oversized referee's owner card (LOOP_STOPPED), for an exact retry of it
   * from the same conversation: the original card, head and reason, whatever the card's state is now. */
@@ -476,7 +475,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if('escalation' in (prepared as object)){
     if(!target.change||!loop)throw new OperationError('conflict','The review loop changed; ask again');
     const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);
-    const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason+' No referee was started and no findings were omitted. '+escalationKey(input)});
+    const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason+' No referee was started and no findings were omitted.',receiptKey:escalationKey(input)});
     if(!card)throw new OperationError('unavailable','Loom could not file the owner approval; no referee was started.');
     ctx.changed('approvals',card.id);
     return {kind:'approval' as const,approval:card.id,commit:target.head,reason};

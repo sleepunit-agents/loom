@@ -1,3 +1,4 @@
+import {lastChangeAnswer} from '../../apps/approval-answer.js';
 /** Loom's own review loop for a pull request (docs/runtime/worker.md, "Frozen reviews", "The review loop"): the build
  * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge.
  * When they stop converging, or after the third round without CLEAR, loom calls a referee in a model family that has
@@ -263,6 +264,7 @@ export function loopMergeAllowance(db: DataDatabase, change: string, head: strin
   const row = db.select().from(changes).where(eq(changes.id, change)).get();
   if (!row || row.state !== 'open') return { may: false, reason: 'The pull request is not open.' };
   if (row.headCommit !== head) return { may: false, reason: 'That commit is not the pull request\'s head.' };
+  if (row.agent && lastChangeAnswer(db,row.agent,change)?.event==='deny') return {may:false,approval:true,reason:'An owner denied this pull request. Only a later explicit owner allow lifts that denial.'};
   const stopped = stoppedLoop(db,change);
   if(stopped)return {may:false,approval:true,reason:stopped};
   const next = nextStep(steps);

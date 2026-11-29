@@ -2309,7 +2309,7 @@ session may merge. Each rule, and why it is so:
   after an owner denied the change, at any of its heads, until an owner allows it
   again: only an owner's explicit answer lifts a denial. Loom's own allowances, the
   loop's automatic one (`LOOP_ALLOWANCE`) and a standing rule's, are no answer and
-  never lift it (`automaticAllowance`, `src/apps/approval-answer.ts`). *Why:* t-2450,
+  never lift it. All merge doors share this change-wide check (`lastChangeAnswer`); automatic allowances store no person in `decidedBy`, so their note text cannot impersonate an owner answer (`automaticAllowance`, `src/apps/approval-answer.ts`). *Why:* t-2450,
   round-4 referee of #2398: an automatic allowance at a later head was read as the
   change's latest answer, so a session could spend paid reviews after an owner had
   said no. The review's end
@@ -2375,7 +2375,7 @@ session may merge. Each rule, and why it is so:
   and `**1. MAJOR**` are accepted. A severity followed by an explicit absence is not
   a finding: `Critical: none`, `Major issues: none found.`, `MAJOR: n/a`,
   `MAJOR: No issues found.`, `MINOR: no findings`, `NIT: nothing`; the whole rest of
-  the line must be the absence, so `MAJOR: nothing guards the rate` still is one. File-first lines and labels such as `Finding 1 — MAJOR` remain
+  the line must be the absence. Accepted absence forms (case-insensitive) are `none` with optional `found` or `identified`; `no issue(s)`, `no finding(s)`, or `no problem(s)` with optional `found` or `identified`; `nothing` with optional `found`, `identified`, or `to report`; `n/a`; and `0`. An optional `issue(s):` or `finding(s):` prefix, parentheses, and trailing `.` or `!` are accepted. Thus `MAJOR: nothing guards the rate` still is one. File-first lines and labels such as `Finding 1 — MAJOR` remain
   unsupported: the brief explicitly requires the severity first.
   The counts are on the round (`critical`, `major`, `minor`,
   `nit`, schema 59) and in loom's own line ("Loom counted …"); the reviewer's words
@@ -2428,8 +2428,8 @@ session may merge. Each rule, and why it is so:
   including after a push; no finding is silently dropped. An exact retry of that
   request (the same `clientId` and inputs, from the same conversation) returns its
   original receipt, card id, commit and reason, whatever the card's state; the card's
-  details carry a digest of the request's keyed hash for that (`escalationKey`), never
-  its inputs. *Why:* t-2450: a retry answered with the stop's refusal told the session
+  details carry a key-independent digest of the request (`escalationKey`), never
+  its inputs. Encryption-key rotation leaves both review and escalation retry identities unchanged. Deduplicating a card retains each prepared request's receipt key. *Why:* t-2450: a retry answered with the stop's refusal told the session
   its request had failed when it had been filed.
 - **The referee.** A frozen review in a family that has not reviewed the change yet,
   else the family that reviewed it least recently, the author's family last

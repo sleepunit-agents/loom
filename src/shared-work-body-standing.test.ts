@@ -19,7 +19,7 @@ async function fixture(_gates?:unknown){
 }
 it.each(['do','tell'] as const)('atomically applies a current personal %s rule without a pending owner question or forge merge',async tier=>{
  const f=await fixture();f.grant(tier);const first=await f.ask();expect(first.state).toBe('allowed');expect(await f.ask()).toEqual(first);
- expect(f.root.services.approvals.get(first.id)).toMatchObject({state:'allowed',decidedBy:'pat',actingFor:'alice',operation:null});
+ expect(f.root.services.approvals.get(first.id)).toMatchObject({state:'allowed',decidedBy:null,actingFor:'alice',operation:null});
  expect(f.db.select().from(s.approvalRecord).all()).toMatchObject([{event:'request'},{event:'allow',note:`Standing ${tier} rule project:pond for alice, set by pat`}]);
  expect(f.db.select().from(s.inbox).all().filter(row=>row.source==='approval'&&row.toKind==='person'&&row.state==='waiting')).toEqual([]);
  expect(f.db.select().from(s.inbox).all().filter(row=>row.toKind==='agent'&&row.source==='answer')).toHaveLength(1);expect(f.db.select().from(s.approvalNotices).all()).toEqual([]);
@@ -75,8 +75,8 @@ it.each(['merge','command'] as const)('keeps an explicit No for the exact %s tar
  expect(f.db.select().from(s.approvalRecord).all().some(row=>row.event==='allow')).toBe(false);
  const fresh=await f.ask('human-reconsider',input);expect((await f.call('answer',{id:fresh.id,answer:'allow'},'allow',f.owner)).status).toBe(200);expect((await f.ask('after-human-yes',input)).state).toBe('allowed');
 });
-it('does not carry an exact-head No into a genuinely new commit',async()=>{
- const f=await fixture();f.grant('ask');const first=await f.ask();expect((await f.call('answer',{id:first.id,answer:'deny'},'deny',f.owner)).status).toBe(200);f.grant('do');const next='b'.repeat(40);f.root.writes.run(()=>f.db.update(s.changes).set({headCommit:next}).run());expect((await f.ask('new-head',{...request,target:change+'@'+next})).state).toBe('allowed');expect(f.root.services.approvals.get(first.id).state).toBe('denied');
+it('carries an owner No into a new commit despite a standing do rule',async()=>{
+ const f=await fixture();f.grant('ask');const first=await f.ask();expect((await f.call('answer',{id:first.id,answer:'deny'},'deny',f.owner)).status).toBe(200);f.grant('do');const next='b'.repeat(40);f.root.writes.run(()=>f.db.update(s.changes).set({headCommit:next}).run());expect((await f.ask('new-head',{...request,target:change+'@'+next})).state).toBe('pending');expect(f.root.services.approvals.get(first.id).state).toBe('denied');
 });
 it('keeps the exact-head owner answer across a fresh Changes read, while preserving GitHub blockers and requiring a new answer for a new head',async()=>{
  const f=await fixture();const row=f.db.select().from(s.changes).get()!;

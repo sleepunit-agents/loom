@@ -1,3 +1,4 @@
+import {fileLoopApproval} from './core/conversations/review-result.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
  * another model family when the rounds stop converging. Every repository, commit, person and word here is fictional. */
@@ -207,6 +208,8 @@ it('answers an exact retry of an oversized referee request with its original app
  const answer=(await asked.json()).value;
  expect(answer).toMatchObject({kind:'approval',commit:f.head()});
  const before={approvals:f.db.select().from(s.approvals).all(),conversations:f.db.select().from(s.conversations).all(),jobs:f.db.select().from(s.jobs).all()};
+ // Rotation changes the keyed digest but must not change a request's identity.
+ vi.spyOn(f.root.services.comms!.key,'hash').mockReturnValue('rotated-key-digest');
  // The same request, under another call id: the same receipt, and nothing more filed or started.
  const retry=await f.ask({...input,clientId:'oversized-original'},'oversized-original-retry');
  expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);
@@ -222,6 +225,31 @@ it('answers an exact retry of an oversized referee request with its original app
  const answered=await f.ask({...input,clientId:'oversized-original'},'oversized-original-answered');
  expect(answered.status).toBe(200);expect((await answered.json()).value).toEqual(answer);
  expect((await f.ask(input,'oversized-after-denial')).status).toBe(403);
+});
+it('retains each escalation retry key when two prepared requests deduplicate onto one card',async()=>{
+ const f=await fixture(),input=await oversizedReferee(f);
+ const asked=await f.ask(input,'dedup-original');expect(asked.status).toBe(200);
+ const answer=(await asked.json()).value;
+ const card=f.db.select().from(s.approvals).where(eq(s.approvals.id,answer.approval)).get()!;
+ const key=card.details.match(/Loom request [a-f0-9]+\./)![0];
+ // The other prepared request wins the write first. The second one must attach its key to that same card.
+ f.db.update(s.approvals).set({details:card.details.replace(key,'Loom request other.')}).where(eq(s.approvals.id,card.id)).run();
+ const cv=f.root.services.conversations.conversation(f.build);
+ const loop={kind:'referee' as const,step:3,seat:1 as const,author:{family:'claude',model:'author'},families:['codex'],sibling:null};
+ const merged=f.root.writes.run(()=>fileLoopApproval(f.root.services.comms!,cv,cv,loop,{change,head:f.head(),why:card.why,details:'Oversized',receiptKey:key})).value;
+ expect(merged.id).toBe(card.id);expect(merged.details).toContain('Loom request other.');expect(merged.details).toContain(key);
+ const retry=await f.ask({...input,clientId:'dedup-original'},'dedup-retry');
+ expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(answer);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+});
+it('keeps both normal high-tier review receipts across key rotation',async()=>{
+ const f=await fixture();
+ const asked=await f.ask({tier:'high'},'rotation-original');expect(asked.status).toBe(200);
+ const receipt=(await asked.json()).value;expect(receipt.second).toBeDefined();
+ vi.spyOn(f.root.services.comms!.key,'hash').mockReturnValue('rotated-key-digest');
+ const retry=await f.ask({tier:'high',clientId:'rotation-original'},'rotation-retry');
+ expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(receipt);
+ expect((await f.ask({tier:'high',clientId:'rotation-original',contract:'Different'},'rotation-changed')).status).toBe(409);
 });
 it('ends five ordinary reviews across five heads with an owner card and refuses a sixth round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;

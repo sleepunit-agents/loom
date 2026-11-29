@@ -205,6 +205,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
           const unread = capacity.windows.find(window => window.estimatedUsage === null);
           option.window = full?.name ?? unread?.name ?? null;
           option.out = full ? 'Window too full.' : capacity.windows.length && !unread && !account.hasRoom ? 'Last reading failed.' : 'No current reading.';
+          // A failed usage read sets hasRoom:false, so it reaches this no-capacity branch.
           // Signed in, with no reading loom can use: its account is there, only its reading is not (round 4).
           if (loggedIn && !account.usageReadSucceeded) readingFailed = true;
           continue;

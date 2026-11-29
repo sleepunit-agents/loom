@@ -1,3 +1,4 @@
+import {parseMergeTarget} from './merge-target.js';
 import {shellCommandRecord} from './shell-command-record.js';
 import {and,desc,eq,inArray,exists,notExists} from 'drizzle-orm';
 import type {DataDatabase} from '../core/data/database.js';
@@ -17,13 +18,25 @@ export function sameCommandForm(db: DataDatabase, literal: boolean) {
 export const LOOP_ALLOWANCE='Review loop permits this exact head on the owner’s word';
 /** Whether an allow event is loom's own, not an owner's answer: the review loop's allowance, or a standing rule's.
  * Neither lifts an owner's denial; only an owner's explicit answer does. */
-export function automaticAllowance(event:{event:string;note:string}):boolean{
- return event.event==='allow'&&(event.note===LOOP_ALLOWANCE||event.note.startsWith('Standing '));
+export function automaticAllowance(event:{decidedBy:string|null}):boolean{
+ return event.decidedBy===null;
 }
 /** A later explicit No dominates a standing answer until a later owner Allow supersedes it. */
 export function lastApprovalAnswer(db:DataDatabase,agent:string,kind:Approval['kind'],target:string){
+ const change=kind==='merge'?parseMergeTarget(target)?.change:undefined;
+ const ownerAnswer=change?lastChangeAnswer(db,agent,change):undefined;
+ if(ownerAnswer?.event==='deny')return ownerAnswer;
  return db.select({event:approvalRecord.event,approval:approvalRecord.approval}).from(approvalRecord)
   .innerJoin(approvals,eq(approvals.id,approvalRecord.approval))
   .where(and(eq(approvals.agent,agent),eq(approvals.kind,kind),eq(approvals.target,target),kind==='command'?sameCommandForm(db,false):undefined,inArray(approvalRecord.event,['allow','deny'])))
   .orderBy(desc(approvalRecord.seq)).limit(1).get();
+}
+
+/** The latest explicit answer for the whole change, across heads. Automatic cards have no person as decider;
+ * a denial is always retained, including revocation of an automatic card. Notes are display text, not authority. */
+export function lastChangeAnswer(db:DataDatabase,agent:string,change:string){
+ return db.select({target:approvals.target,event:approvalRecord.event,approval:approvalRecord.approval,decidedBy:approvals.decidedBy}).from(approvalRecord)
+  .innerJoin(approvals,eq(approvals.id,approvalRecord.approval))
+  .where(and(eq(approvals.agent,agent),eq(approvals.kind,'merge'),inArray(approvalRecord.event,['allow','deny'])))
+  .orderBy(desc(approvalRecord.seq)).all().find(row=>parseMergeTarget(row.target)?.change===change&&(row.event==='deny'||!automaticAllowance(row)));
 }

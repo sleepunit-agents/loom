@@ -1,3 +1,5 @@
+import {loopMergeAllowance} from './core/conversations/review-loop.js';
+import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
  * another model family when the rounds stop converging. Every repository, commit, person and word here is fictional. */
@@ -530,13 +532,30 @@ it('keeps an owner denial after the loop\'s own automatic allowance at a later h
  const denied=request();
  f.push();
  await round(f,{},'VERDICT: CLEAR','clear-after-push');
+ const cached=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'before-denial')).body.value!;
+ expect(cached.state).toBe('allowed');
  f.root.writes.run(()=>f.root.services.approvals.deny(denied.id,'alice'));
- // The session asks to merge the CLEAR head: the loop allows it on its own (basis LOOP_ALLOWANCE), the newest allow of the change.
+ expect((await f.op('approvals.use',{kind:'merge',target:`${change}@${f.head()}`,id:cached.id},'cached-after-denial')).body.value?.used).toBe(false);
+ // Even a later automatic event with arbitrary wording cannot lift the earlier owner's denial.
+ const synthetic=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(synthetic.id,'alice','Display wording changed',undefined,true));
+ // Every merge door respects the earlier-head denial, even with CLEAR and green CI.
  const automatic=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'automatic-card')).body.value!;
- expect(automatic.state).toBe('allowed');
+ expect(automatic.state).toBe('pending');
+ expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'denied-rule')).body.value?.tier).toBe('ask');
+ expect(loopMergeAllowance(f.db,change,f.head())).toMatchObject({may:false,approval:true});
  const record=f.db.select().from(s.approvalRecord).where(eq(s.approvalRecord.approval,String(automatic.id))).all();
- expect(record.map(row=>row.event)).toContain('allow');
- // CI fails, the session pushes a fix: the owner's denial still stands, the automatic allowance never lifted it.
+ expect(record.map(row=>row.event)).not.toContain('allow');
+ // Owner prose can equal the old automatic marker: provenance, not wording, decides.
+ f.root.writes.run(()=>f.root.services.approvals.allow(String(automatic.id),'alice',LOOP_ALLOWANCE));
+ expect(loopMergeAllowance(f.db,change,f.head())).toMatchObject({may:true});
+ expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'allowed-rule')).body.value?.tier).toBe('do');
+ const resumed=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'resumed-card')).body.value!;
+ expect(resumed.state).toBe('allowed');
+ // Revoking the owner's answer blocks cached automatic cards too.
+ f.root.writes.run(()=>f.root.services.approvals.deny(String(automatic.id),'alice'));
+ expect((await f.op('approvals.use',{kind:'merge',target:`${change}@${f.head()}`,id:resumed.id},'denied-cached')).body.value?.used).toBe(false);
+ // CI fails, the session pushes a fix: the owner's denial still stands.
  f.push();
  const refused=await f.ask({},'review-after-automatic');
  expect(refused.status).toBe(403);
@@ -557,7 +576,7 @@ it('cannot spend a cached automatic allowance after a newer review starts, while
  expect((await f.op('approvals.use',{kind:'merge',target,id:card.id},'cached-use')).body.value).toEqual({id:card.id,used:false});
  const explicit=(await f.op('approvals.request',mergeRequest(target),'owner-card')).body.value!;
  expect(explicit.state).toBe('pending');
- f.root.writes.run(()=>f.root.services.approvals.allow(String(explicit.id),'alice'));
+ f.root.writes.run(()=>f.root.services.approvals.allow(String(explicit.id),'alice','Standing owner decision'));
  expect((await f.op('approvals.use',{kind:'merge',target,id:explicit.id},'owner-use')).body.value).toEqual({id:explicit.id,used:true});
 });
 

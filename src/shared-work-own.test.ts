@@ -156,7 +156,7 @@ it('files, allows, spends once, reports and withdraws a card for a repository lo
  f.rules.set({kind:'merge',scope:'github:sleepunit-agents/*',tier:'tell'},'pat');
  const next='github:sleepunit-agents/art#186@'+'d'.repeat(40),told=await f.call('request',{kind:'merge',target:next,...words});
  expect(told.body.value).toMatchObject({state:'allowed'});
- expect(f.root.services.approvals.get(told.body.value!.id as string)).toMatchObject({decidedBy:'pat',actingFor:'agent:art'});
+ expect(f.root.services.approvals.get(told.body.value!.id as string)).toMatchObject({decidedBy:null,actingFor:'agent:art'});
  const toldId=told.body.value!.id as string;
  expect((await f.call('use',{id:toldId,kind:'merge',target:next})).body.value).toEqual({id:toldId,used:true});
  expect((await f.call('report',{id:toldId,what:'Merged it'})).body.value).toEqual({id:toldId,reported:true});

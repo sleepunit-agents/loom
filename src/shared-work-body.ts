@@ -88,7 +88,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // The same final decision as approvals.rule: once the loop answers, never consult a standing rule.
    const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
    if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
-    changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:LOOP_ALLOWANCE});
+    changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:LOOP_ALLOWANCE,automatic:true});
    if(binding.change&&service.get(row.id).state==='allowed')ctx.changed('changes',binding.change.id);
    ctx.changed('approvals',row.id);return {id:row.id,state:service.get(row.id).state};
   },
@@ -134,7 +134,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
    const answer=loop?service.record(row.id).filter(event=>event.event==='allow').at(-1):undefined;
    // A cached automatic allowance is not an owner's override of a newer loop state.
-   if(loop?.tier==='ask'&&answer&&automaticAllowance(answer)){
+   if(loop?.tier==='ask'&&answer&&automaticAllowance(row)){
     service.refuseUse(row.id,row.agent,loop.reason??'The review loop no longer permits this merge');
     ctx.changed('approvals',row.id);return {id:row.id,used:false};
    }
