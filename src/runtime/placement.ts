@@ -3,7 +3,7 @@ import { reportedAccountCapacity } from './account-windows.js';
 import { heldAccounts } from './limit-hold.js';
 import { availability, windowsFor } from './quota.js';
 import { SILENCE_MS } from './silence.js';
-import { and, asc, count, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
 import { agentBoxes, agentModels, boxes, boxAgents, boxFacts, jobs, modelAccountBoxes, modelAccountLogins } from '../core/data/schema.js';
 import { claimedJobStates } from '../core/data/job-states.js';
@@ -38,34 +38,62 @@ export const QUOTA_WAIT_REASON='An eligible worker reported a signed-in account.
 
 export const QUOTA_REFRESH_REASON = 'An eligible worker reported a signed-in account. Loom needs a current quota reading before it can start this job.';
 
+/** Every signed-in account with room here is held: a recent attempt on it hit a usage limit (limit-hold.ts). */
+export const HOLD_WAIT_REASON = 'An eligible worker reported a signed-in account. A recent attempt on it hit a usage limit, so it waits for that limit to reset.';
+
 const expiredLoginReason = 'A sign-in for an allowed model has expired on this machine.';
 const signedOutReason = 'An account for an allowed model is signed out on this machine.';
 
 /** One model and account placement looked at on a machine: its availability score and worst window (quota.ts,
  * availability), or why it was ruled out. Account is the account's id; the job read shows its label. */
 export interface PlacementOption { model: string; account: string; score: number | null; window: string | null; out?: string }
-type Workable = { placement: Placement; score: number; window: string; order: number; boxOrder: number };
-type Candidate = { box: string; reason: string; signInBlocked?: boolean; options?: PlacementOption[] }
-  | { box: string; placement: Placement; missingPreferred: string[]; best?: Workable; options?: PlacementOption[] };
+export type Workable = { placement: Placement; score: number; window: string; order: number; boxOrder: number };
+/** Why a machine with a signed-in account could not start the job for quota, worst first: a window too full, every
+ * account with room held by a recent limit, no current reading. Decided from each placement's state, never from words. */
+type QuotaWait = 'full' | 'held' | 'refresh';
+const QUOTA_WAITS: readonly QuotaWait[] = ['full', 'held', 'refresh'];
+const QUOTA_WORDS: Record<QuotaWait, string> = { full: QUOTA_WAIT_REASON, held: HOLD_WAIT_REASON, refresh: QUOTA_REFRESH_REASON };
+const worse = (a: QuotaWait | undefined, b: QuotaWait | undefined) => !a ? b : !b ? a : QUOTA_WAITS.indexOf(a) <= QUOTA_WAITS.indexOf(b) ? a : b;
+type Candidate = { box: string; reason: string; signInBlocked?: boolean; quota?: QuotaWait; options?: PlacementOption[] }
+  | { box: string; placement: Placement; missingPreferred: string[]; workable?: Workable[]; options?: PlacementOption[] };
 export type Decision = { box: string; outcome: 'taken' | 'passed'; reason: string; options?: PlacementOption[] };
 
 /** How many placements a machine's decision row keeps; the rest are summed up in its reason. */
 export const OPTIONS_KEPT = 12;
-/** An earlier model in the agent's order wins unless a later one is clearly more available: its score is beyond
- * the earlier one's by more than this factor. Within the band the order holds, as it always did. */
+/** The agent's model order holds among placements within this factor of the most available one: a later model
+ * wins only when no earlier one comes within it (pick). */
 export const MODEL_ORDER_BAND = 1.25;
+/** What each start on an account since its last reading takes off its score, so that a burst of starts read
+ * against the same readings spreads over the accounts instead of all landing on the top one (recentStarts). */
+export const START_SCORE_STEP = 0.2;
 const rounded = (score: number | null) => score === null ? null : Math.round(score * 1000) / 1000;
 const text = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-/** Which of two workable placements goes first: a later model only when clearly more available (MODEL_ORDER_BAND),
- * else the agent's model order; then the higher score; then the machine's place in the agent's order; then the
- * account id in byte order. */
-function before(a: Workable, b: Workable): number {
-  if (a.order !== b.order) {
-    const [early, late] = a.order < b.order ? [a, b] : [b, a];
-    const lateWins = late.score > early.score * MODEL_ORDER_BAND;
-    return (lateWins ? late : early) === a ? -1 : 1;
+/** The one placement to take from a set of workable ones, whatever order they come in: the best score among them;
+ * then, of those scoring at least best / MODEL_ORDER_BAND, the earliest model in the agent's order; then the higher
+ * score; then the machine's place in the agent's order; then the account id in byte order. It reads the set as a
+ * whole, never pairs of it: a pairwise band is not transitive (1.0, 1.2 and 1.45 would go round in a circle). */
+export function pick(workable: readonly Workable[]): Workable | undefined {
+  if (!workable.length) return undefined;
+  const best = Math.max(...workable.map(one => one.score));
+  return workable.filter(one => one.score >= best / MODEL_ORDER_BAND).reduce((a, b) =>
+    (b.order - a.order || a.score - b.score || b.boxOrder - a.boxOrder || text(b.placement.account, a.placement.account)) < 0 ? b : a);
+}
+
+/** How many jobs were claimed on each account after its latest window reading: starts the readings cannot show yet. */
+function recentStarts(db: DataDatabase, accounts: readonly { id: string; modelAccountWindowsByAccount: readonly { usageReadAt: string | null }[] }[]) {
+  const readAt = new Map<string, number>();
+  for (const account of accounts) {
+    const reads = account.modelAccountWindowsByAccount.map(row => row.usageReadAt ? Date.parse(row.usageReadAt) : NaN).filter(Number.isFinite);
+    if (reads.length) readAt.set(account.id, Math.max(...reads));
   }
-  return b.score - a.score || a.boxOrder - b.boxOrder || text(a.placement.account, b.placement.account);
+  const starts = new Map<string, number>();
+  if (!readAt.size) return starts;
+  // Stamps are compared as times: a bound cut to the second is at or before every stamp in that second, either form.
+  const since = new Date(Math.min(...readAt.values())).toISOString().slice(0, 19);
+  for (const row of db.select({ account: jobs.account, claimedAt: jobs.claimedAt }).from(jobs)
+    .where(and(inArray(jobs.account, [...readAt.keys()]), isNotNull(jobs.claimedAt), gte(jobs.claimedAt, since))).all())
+    if (row.account && Date.parse(row.claimedAt!) > readAt.get(row.account)!) starts.set(row.account, (starts.get(row.account) ?? 0) + 1);
+  return starts;
 }
 
 /** Keep a claim explanation bounded even if every configured machine lacks a long list of facts. */
@@ -79,8 +107,9 @@ function describeFacts(facts: readonly string[]): string {
  * belong to a current member, be signed in on that machine, have room in every window that binds the model (with
  * a current reading: a stale or failed one has none) and not be held by a recent limit (limit-hold.ts). Among
  * what is left: machines meeting every preference first, then the most available placement (quota.ts,
- * availability; ordered by before). */
-export function decidePlacement(db: DataDatabase, input: PlacementInput): { placement?: Placement; decision: Decision[]; signInBlocked: boolean; quotaLimited: boolean; quotaWaitReason?: string } {
+ * availability, less START_SCORE_STEP for each start since the account's last reading; chosen by pick).
+ * `heldUntil`, when nothing is placed: the latest end of a hold that ruled out a placement otherwise workable. */
+export function decidePlacement(db: DataDatabase, input: PlacementInput): { placement?: Placement; decision: Decision[]; signInBlocked: boolean; quotaLimited: boolean; quotaWaitReason?: string; heldUntil?: string } {
   const now = Date.parse(input.now);
   if (!Number.isFinite(now)) throw new Error('Invalid placement time');
   // Whether a machine may be handed this agent's work is policy.ts's (machineMayHost), on the household as it is now.
@@ -110,8 +139,8 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
     .filter(row => !input.wants || row.model === input.wants || input.roles.some(role => role.model === row.model && role.tag === input.wants));
   // A removed member's account pays for nothing, like their machine runs nothing.
   const accounts = input.programBoxes ? [] : readPlacementAccounts(db)
-    .filter(account => namesCurrent('member', account.owner, sharing))
-    .map(account => ({ ...account, capacity: reportedAccountCapacity(account.hasRoom, account.modelAccountWindowsByAccount, input.now) }));
+    .filter(account => namesCurrent('member', account.owner, sharing));
+  const starts = recentStarts(db, accounts);
   const bindings = input.programBoxes ? [] : db.select().from(modelAccountBoxes).all();
   // Host and container logins can differ. Placement uses only reports from the houses.
   const logins = input.programBoxes ? [] : db.select().from(modelAccountLogins).where(eq(modelAccountLogins.place, 'containers')).all();
@@ -121,6 +150,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
   });
   // Accounts a recent attempt found out of room, held until their reset (limit-hold.ts).
   const held = input.programBoxes ? new Map<string, string>() : heldAccounts(db, input.now);
+  let heldUntil: string | undefined;
   const candidates = preferences.map(({ id, box }, boxOrder): Candidate => {
     const silence = box?.lastSeenAt ? now - Date.parse(box.lastSeenAt) : NaN;
     if (!box || box.revokedAt || !Number.isFinite(silence) || silence < 0 || silence > SILENCE_MS)
@@ -140,7 +170,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
       missingPreferred: (input.prefers ?? []).filter(fact => !meetsNeed(facts, fact)) };
     if (!roles.length) return { box: id, reason: 'No allowed model and harness can run this job.' };
     let signInReason: string | undefined;
-    let quotaReason: string | undefined;
+    let quota: QuotaWait | undefined;
     const options: PlacementOption[] = [], workable: Workable[] = [];
     roles.forEach((role, order) => {
       const enabled = accounts.filter(account => account.provider === role.provider && bindings.some(binding => binding.account === account.id && binding.box === id));
@@ -156,8 +186,8 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
         if (!capacity.hasRoom) {
           if (signedIn) {
             const windows = capacity.windows;
-            if (windows.some(window => window.estimatedUsage !== null && !window.hasRoom)) quotaReason = QUOTA_WAIT_REASON;
-            else if (windows.some(window => window.estimatedUsage === null)) quotaReason ??= QUOTA_REFRESH_REASON;
+            if (windows.some(window => window.estimatedUsage !== null && !window.hasRoom)) quota = worse(quota, 'full');
+            else if (windows.some(window => window.estimatedUsage === null)) quota = worse(quota, 'refresh');
           }
           const full = capacity.windows.find(window => window.estimatedUsage !== null && !window.hasRoom);
           const unread = capacity.windows.find(window => window.estimatedUsage === null);
@@ -173,47 +203,54 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
         const until = held.get(account.id);
         if (until) {
           // A recent attempt on it ran out of room (limit-hold.ts). The readings may not show it yet.
-          if (signedIn) quotaReason = QUOTA_WAIT_REASON;
+          if (signedIn) quota = worse(quota, 'held');
+          if (!heldUntil || Date.parse(until) > Date.parse(heldUntil)) heldUntil = until;
           option.out = `Held until ${until}: an attempt on it hit a usage limit.`;
           continue;
         }
         const score = availability(windowsFor(account.modelAccountWindowsByAccount, role).map(row => ({ name: row.window, usage: row.usage,
           readAt: row.usageReadAt, resetsAt: row.resetsAt, durationMs: row.durationMs, reserve: row.reserve })), input.now);
         if (score.score === null) { option.out = 'No current reading.'; option.window = score.window; continue; }
-        option.score = rounded(score.score); option.window = score.window;
-        workable.push({ placement: { box: id, model: role.model, account: account.id, harness: role.harness }, score: score.score, window: score.window!, order, boxOrder });
+        // Each start since the last reading spends room the reading cannot show yet.
+        const scored = Math.max(0, score.score - START_SCORE_STEP * (starts.get(account.id) ?? 0));
+        option.score = rounded(scored); option.window = score.window;
+        workable.push({ placement: { box: id, model: role.model, account: account.id, harness: role.harness }, score: scored, window: score.window!, order, boxOrder });
       }
     });
-    const best = workable.sort(before)[0];
-    if (best) return { box: id, placement: best.placement, best, options,
+    const best = pick(workable);
+    if (best) return { box: id, placement: best.placement, workable, options,
       missingPreferred: (input.prefers ?? []).filter(fact => !meetsNeed(facts, fact)) };
-    return { box: id, signInBlocked: !!signInReason, options, reason: quotaReason ?? signInReason ?? 'No signed-in account with room for an allowed model.' };
+    return { box: id, signInBlocked: !!signInReason, quota, options, reason: (quota && QUOTA_WORDS[quota]) ?? signInReason ?? 'No signed-in account with room for an allowed model.' };
   });
   const eligible = candidates.filter(candidate => 'placement' in candidate);
-  // Machines meeting every preference first; among them the most available placement (before); house programs,
-  // which have no account, by the agent's machine order.
+  // Machines meeting every preference first; among them the most available placement over all of their placements
+  // at once (pick), so the machines' order changes nothing; house programs, which have no account, by the agent's
+  // machine order.
   const group = eligible.some(candidate => !candidate.missingPreferred.length) ? eligible.filter(candidate => !candidate.missingPreferred.length) : eligible;
-  const winner = group.reduce<typeof group[number] | undefined>((a, b) => !a || (a.best && b.best && before(b.best, a.best) < 0) ? b : a, undefined);
+  const chosen = pick(group.flatMap(candidate => candidate.workable ?? []));
+  const winner = chosen ? group.find(candidate => candidate.box === chosen.placement.box) : group[0];
   const kept = (options?: PlacementOption[]) => options?.length ? { options: options.slice(0, OPTIONS_KEPT) } : {};
+  // No score or window ever goes into a reason: reasons are read by whoever may read the job, scores only where
+  // usage may be (job-summary.ts). Scores are in options alone.
   const more = (options?: PlacementOption[]) => options && options.length > OPTIONS_KEPT ? ` ${options.length - OPTIONS_KEPT} more placements not kept.` : '';
-  const scored = (best?: Workable) => best ? ` Most available here: ${best.placement.model} at ${rounded(best.score)} (${best.window}).` : '';
   const decision = candidates.map((candidate): Decision => {
     const { box } = candidate;
     if ('reason' in candidate) return { box, outcome: 'passed', reason: candidate.reason + more(candidate.options), ...kept(candidate.options) };
     let facts = '';
     if (candidate.missingPreferred.length) facts = `Missing preferred facts: ${describeFacts(candidate.missingPreferred)}. `;
     else if (input.prefers?.length) facts = `Matches preferred facts: ${describeFacts(input.prefers)}. `;
-    const tail = scored(candidate.best) + more(candidate.options);
-    if (candidate === winner) return { box, outcome: 'taken', ...kept(candidate.options), reason: facts + (candidate.best
+    const tail = more(candidate.options);
+    if (candidate === winner) return { box, outcome: 'taken', ...kept(candidate.options), reason: facts + (chosen
       ? 'The most available placement among equally preferred eligible machines.' : "First in the agent's order among equally preferred eligible machines.") + tail };
     const order = candidate.missingPreferred.length && !winner!.missingPreferred.length ? 'Another eligible machine meets every preference.'
-      : candidate.best ? 'Another eligible machine has a more available placement, or one earlier in the agent\'s order.' : "Another eligible machine comes first in the agent's order.";
+      : candidate.workable ? 'Another eligible machine has a more available placement, or one earlier in the agent\'s order.' : "Another eligible machine comes first in the agent's order.";
     return { box, outcome: 'passed', reason: facts + order + tail, ...kept(candidate.options) };
   });
-  if (winner) return { placement: winner.placement, decision, signInBlocked:false, quotaLimited: false };
-  const quotaWaitReason = [QUOTA_WAIT_REASON, QUOTA_REFRESH_REASON].find(reason => decision.some(row => row.reason === reason));
+  if (winner) return { placement: chosen?.placement ?? winner.placement, decision, signInBlocked:false, quotaLimited: false };
+  // From each machine's quota state, not from its words, which may carry more after them.
+  const quota = candidates.reduce<QuotaWait | undefined>((worst, candidate) => 'reason' in candidate ? worse(worst, candidate.quota) : worst, undefined);
   const signInBlocked = candidates.some(candidate => 'reason' in candidate && candidate.signInBlocked);
-  return { decision, signInBlocked, quotaLimited: quotaWaitReason === QUOTA_WAIT_REASON, quotaWaitReason };
+  return { decision, signInBlocked, quotaLimited: quota === 'full' || quota === 'held', ...(quota && { quotaWaitReason: QUOTA_WORDS[quota] }), ...(heldUntil && { heldUntil }) };
 }
 
 export function selectPlacement(db: DataDatabase, input: PlacementInput): Placement | undefined {

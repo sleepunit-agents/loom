@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDataSchema } from '../core/data/database.js';
 import { agents, members, memberAgents, boxes, boxFacts, agentBoxes, agentModels, jobs, modelAccounts, modelAccountWindows, modelAccountBoxes, modelAccountLogins } from '../core/data/schema.js';
-import { decidePlacement, MODEL_ORDER_BAND, QUOTA_REFRESH_REASON, QUOTA_WAIT_REASON } from './placement.js';
+import { decidePlacement, HOLD_WAIT_REASON, MODEL_ORDER_BAND, pick, QUOTA_REFRESH_REASON, START_SCORE_STEP, type Workable } from './placement.js';
 
 const opened: Database.Database[] = [];
 afterEach(() => opened.splice(0).forEach(client => client.close()));
@@ -50,7 +50,9 @@ it('prefers the account spending behind its pace over the one ahead of it', () =
   expect(decided.placement).toMatchObject({ box: 'one', model: 'opus-x', account: 'b-behind' });
   expect(decided.decision[0].options).toEqual(expect.arrayContaining([
     { model: 'opus-x', account: 'a-ahead', score: 0.6, window: 'week' }, { model: 'opus-x', account: 'b-behind', score: 1.4, window: 'week' }]));
-  expect(decided.decision[0]).toMatchObject({ outcome: 'taken', reason: expect.stringMatching(/most available.*opus-x at 1\.4 \(week\)/i) });
+  // The reason, read by whoever may read the job, never carries a score or a window: those are in options only.
+  expect(decided.decision[0]).toMatchObject({ outcome: 'taken', reason: expect.stringMatching(/most available/i) });
+  for (const row of decided.decision) expect(row.reason).not.toMatch(/\d|week/);
 });
 
 it('prefers the account about to reset with room left, which would otherwise go unused', () => {
@@ -104,7 +106,9 @@ it('moves past an account a recent attempt found out of room, until its hold end
   db.delete(modelAccountWindows).where(eq(modelAccountWindows.account, 'b-next')).run();
   const waiting = decidePlacement(db, input);
   expect(waiting.placement).toBeUndefined();
-  expect(waiting).toMatchObject({ quotaLimited: true, quotaWaitReason: QUOTA_WAIT_REASON });
+  // In its own words, not a full window's, and with when the hold ends.
+  expect(waiting).toMatchObject({ quotaLimited: true, quotaWaitReason: HOLD_WAIT_REASON, heldUntil: later(60_000) });
+  expect(waiting.decision[0].reason).toBe(HOLD_WAIT_REASON);
   // Once the hold has passed the account is placed again.
   expect(decidePlacement(db, { ...input, now: later(60_000) }).placement?.account).toBe('a-best');
 });
@@ -150,6 +154,76 @@ it('never lets a score overrule a hard rule or a preference', () => {
   // The reserve still closes an account an inch from full, with no score in its place.
   db.update(modelAccountWindows).set({ usage: 0.96 }).where(eq(modelAccountWindows.account, 'a-low')).run();
   expect(decidePlacement(db, { ...input, eligibleBoxes: new Set(['one']) }).placement).toBeUndefined();
+});
+
+it('picks the same placement whatever order the placements come in, with three models', () => {
+  // 1.0, 1.2 and 1.45 (or 1.4): pairwise, each beats the next and the last beats the first. Read as a set, the
+  // best is the last; the earliest model within the band of it is the second.
+  for (const scores of [[1.0, 1.2, 1.45], [1.0, 1.2, 1.4]]) {
+    const all: Workable[] = scores.map((score, order) => ({ placement: { box: 'one', model: `m${order}`, account: `a${order}`, harness: 'h' }, score, window: 'week', order, boxOrder: 0 }));
+    const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    expect(orders.map(order => pick(order.map(index => all[index]))?.placement.model)).toEqual(Array(6).fill('m1'));
+  }
+});
+
+it('picks the same placement whatever the machines\' order, each machine holding one model', () => {
+  const client = new Database(':memory:'); opened.push(client);
+  const db = createDataSchema(client, () => now);
+  db.insert(members).values({ id: 'owner', role: 'owner', joinedAt: now }).run();
+  db.insert(agents).values({ id: 'art', about: '', markBg: '#000', markFg: '#fff', faceShape: 'pebble', faceEyes: 'dot' }).run();
+  db.insert(memberAgents).values({ member: 'owner', agent: 'art' }).run();
+  const three = [0, 1, 2].map(index => ({ model: `m${index}`, provider: `p${index}`, harness: 'h', series: `s${index}` }));
+  db.insert(agentModels).values(three.map((role, position) => ({ agent: 'art', model: role.model, position }))).run();
+  // Room left over half a week left: 1.0, 1.2 and 1.45.
+  [0.5, 0.4, 0.275].forEach((used, index) => {
+    const box = `box-${index}`, id = `acct-${index}`;
+    db.insert(boxes).values({ id: box, name: box, owner: 'owner', sameMachineAsLoom: false, hostsAny: true, reportOnly: false, alwaysOn: false, enrolledAt: now, lastSeenAt: now }).run();
+    db.insert(agentBoxes).values({ agent: 'art', box, position: index }).run();
+    db.insert(modelAccounts).values({ id, owner: 'owner', provider: `p${index}`, label: id, hasRoom: true, usageReadSucceeded: true }).run();
+    db.insert(modelAccountWindows).values({ account: id, window: 'week', usage: used, usageReadAt: now, resetsAt: later(week / 2), durationMs: week }).run();
+    db.insert(modelAccountBoxes).values({ account: id, box }).run();
+    db.insert(modelAccountLogins).values({ account: id, box, harness: 'h', place: 'containers', state: 'signed-in', checkedAt: now, since: now, learnedFrom: 'check' }).run();
+  });
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  expect(orders.map(order => {
+    order.forEach((index, position) => db.update(agentBoxes).set({ position }).where(eq(agentBoxes.box, `box-${index}`)).run());
+    return decidePlacement(db, { agent: 'art', now, roles: three }).placement?.model;
+  })).toEqual(Array(6).fill('m1'));
+});
+
+it('lowers an account\'s score for each start since its last reading, so a burst spreads', () => {
+  const { db, account } = household();
+  // 1.4 and 1.3: the first is placed; one start on it since its reading takes it to 1.2, and the next goes to the other.
+  account('a-top', 'anthropic', 0.3, 0.5); account('b-next', 'anthropic', 0.35, 0.5);
+  expect(decidePlacement(db, input).placement?.account).toBe('a-top');
+  const started = (id: string, account: string, claimedAt: string) => db.insert(jobs).values({ id, agent: 'art', title: id, state: 'running', brief: '', houseRepository: '', houseFile: '',
+    houseBranch: '', model: 'opus-x', account, startedByKind: 'agent', startedBy: 'art', queuedAt: now, claimedAt }).run();
+  // A start at the reading's own time is in the reading; a later one is not.
+  started('job-read', 'a-top', now);
+  expect(decidePlacement(db, input).placement?.account).toBe('a-top');
+  started('job-1', 'a-top', later(1_000));
+  expect(START_SCORE_STEP).toBe(0.2);
+  const decided = decidePlacement(db, input);
+  expect(decided.placement?.account).toBe('b-next');
+  expect(decided.decision[0].options).toEqual(expect.arrayContaining([{ model: 'opus-x', account: 'a-top', score: 1.2, window: 'week' }]));
+  // A new reading takes the start in, and the step with it.
+  db.update(modelAccountWindows).set({ usageReadAt: later(2_000) }).where(eq(modelAccountWindows.account, 'a-top')).run();
+  expect(decidePlacement(db, { ...input, now: later(2_000) }).placement?.account).toBe('a-top');
+});
+
+it('says a job waits on held accounts from their state, however many placements a machine has', () => {
+  const { db, account } = household();
+  for (let index = 0; index < 20; index++) {
+    const id = `acct-${String(index).padStart(2, '0')}`;
+    account(id, 'anthropic', 0.3, 0.5);
+    db.insert(jobs).values({ id: `job-${id}`, agent: 'art', title: 'Old', state: 'failed', brief: '', houseRepository: '', houseFile: '', houseBranch: '', model: 'opus-x', account: id,
+      startedByKind: 'agent', startedBy: 'art', queuedAt: now, endedAt: now, failedReason: 'usage-limit', limitedUntil: later((index + 1) * hour) }).run();
+  }
+  const decided = decidePlacement(db, input);
+  expect(decided.placement).toBeUndefined();
+  // More than OPTIONS_KEPT placements: the reason has a count after it, and the wait is still read from the holds.
+  expect(decided.decision[0].reason).toMatch(/more placements not kept/);
+  expect(decided).toMatchObject({ quotaLimited: true, quotaWaitReason: HOLD_WAIT_REASON, heldUntil: later(20 * hour) });
 });
 
 it('keeps a machine\'s decision row bounded', () => {
