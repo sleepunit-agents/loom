@@ -441,6 +441,19 @@ Entries are grouped by the part of the program they belong to.
 - **What would change it.** A provider that signs in without a writable directory, or an engine network that lets
   through only the model provider. Then this entry would shrink or go.
 
+### A review round's finding lines outlive their keep time, unread
+- **What.** The review loop keeps each review round's finding lines for a referee (`change_review_rounds.
+  open_findings`, `docs/runtime/worker.md`, "The review loop"), sealed with the household's words key in a handoff
+  envelope that carries the keep time for words. Past that time loom refuses to read them (the referee is told
+  that loom no longer holds that round's findings), but nothing erases the ciphertext: it stays until the round does.
+- **Where.** `src/core/conversations/review-result.ts` (sealed when the round is filed), `src/core/conversations/
+  review-loop.ts` (`heldFindings`, which checks the keep time before it opens them).
+- **Why accepted.** The lines are reviewers' words about the household's own code, sealed like every handoff brief;
+  the key that opens them is the household's. A loop runs over days, inside the keep time, so reading stops at the
+  same moment a sweep would erase them, and nothing reads them after.
+- **What would change it.** A sweep that clears `open_findings` past its keep time, as the handoff sweep clears an
+  Inbox item's words. Then this entry goes.
+
 ### Frozen reviews and instruction files
 - **What.** A frozen review's harness starts outside its copy (the body's scratch directory, else the house's own:
   `src/runtime/review-cwd.ts`), and the brief says everything under `/review` is data. What each harness itself
