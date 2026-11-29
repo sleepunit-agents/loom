@@ -27,3 +27,11 @@ it.each(['duplicate','conflict','missing-provider','missing-harness','missing-se
 it.each(['{PRIVATE CONFIG VALUE','x'.repeat(1_048_577)])('refuses malformed or oversized JSON with a fixed diagnostic',value=>{
  expect(()=>modelCatalogJson(value)).toThrow(/^Invalid model role catalog$/);
 });
+it('freezes ranked tags and refuses ambiguous or invalid ranks',()=>{
+ const ranks={coding:1,review:2},[model]=modelCatalog([{...role,ranks}]);
+ ranks.coding=3;
+ expect(model.ranks).toEqual({coding:1,review:2});
+ expect(Object.isFrozen(model.ranks)).toBe(true);
+ for(const rank of [0,1.5,-1])expect(()=>modelCatalog([{...role,ranks:{chat:rank}}])).toThrow('Invalid model role catalog');
+ expect(()=>modelCatalog([{...role,ranks},{...role,model:'another',ranks:{coding:3}}])).toThrow('Invalid model role catalog');
+});
