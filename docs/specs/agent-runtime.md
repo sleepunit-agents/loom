@@ -132,9 +132,14 @@ It replaces the clock's `WAKE_MODEL` and the bridges piece's resolver.
 the re-up time … at each job start, where are we right now with the models that are appropriate for this task, then
 boom go with the most available"). Each workable model, account and machine gets an availability score: per window,
 room left over the fraction of the window left, the worst window deciding. A window scoped to one model counts only for
-it. The most available wins. The agent's order still holds unless a later model's score is more than 1.25 times the
-earlier one's. A usage limit holds its account until the reset, and the retry moves on at the normal backoff
-(docs/runtime/worker.md, "Choosing among machines").
+it. The most available wins, decided over the whole set at once: of the placements scoring at least the best score
+/ 1.25, the earliest model in the agent's order, then the higher score, machine order, account id. Each job started on
+an account since its last reading takes a fixed 0.2 off its score, so a burst spreads; this does not guarantee two
+starts cannot both take an account's last room above the reserve (a start's spend is unknown when it starts), which the
+reserve and the limit hold still catch. A usage limit holds its account until the reset, and the retry moves on at the
+normal backoff; a job waiting on held accounts is not failed by the queue deadline until 24 hours after the latest hold
+ends. Scores are never in a placement's reason, only in its options, which need usage visibility (docs/runtime/worker.md,
+"Choosing among machines").
 
 **When an account runs out** (loom-box t-1907, Jonathan 2026-11-06: "I don't want slack bodies to stop responding as
 Art if we hit 100%"). "Quota left" also means no **hold**. A hold is written when a provider refuses a body's turn for
@@ -450,10 +455,17 @@ Each step leaves a working household, and each has its own "done".
    - A window scoped to one model or series closes or lowers only that model on the account.
    - A stale reading gives no room.
    - Equal scores go by the agent's model order, then machine order, then account id.
-   - A later model wins only when its score is more than 1.25 times the earlier one's.
+   - A later model wins only when no earlier one scores within 1.25 of the best; the answer is the same for every
+     order of the placements and of the machines (three models at 1.0, 1.2 and 1.45 give the second).
+   - Each start since an account's last reading lowers its score by 0.2: a burst spreads.
+   - A reason carries no score or window.
+   - Every account held, more than 12 placements on a machine: still a quota wait, in the hold's own words.
    - No score overrules a hard rule or a preference.
    - A usage-limit failure is retried at the normal backoff, held off its account until the reset.
-   (src/runtime/placement-availability.test.ts, quota.test.ts, jobs.test.ts.)
+   - One account held for three days: the retry is not failed at two days and is placed once the hold ends.
+   - The account summary ignores a used-up window scoped to one model.
+   (src/runtime/placement-availability.test.ts, quota.test.ts, jobs.test.ts, dispatcher.test.ts, account-query.test.ts,
+   current-job-query.test.ts.)
 5. **Grants:**
    - with the runtime offering grants, a piece call for an agent without the grant is refused by core before the
      piece runs;

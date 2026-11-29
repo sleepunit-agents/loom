@@ -300,12 +300,17 @@ The reason also decides the next attempt (`Jobs.finish`):
   room (`jobs.limited_until`, `src/runtime/limit-hold.ts`), so placement moves
   the next attempt to another account with room. The hold lasts until the reset
   time the harness gave with the error; for a used-up limit with none, until
-  the reset of the account's fullest window as its readings estimate it then;
-  with no reading either, an hour; a bare 429 with no reset time, a quarter of
-  an hour; never more than a week. It is on the job's row, so a restart of loom
-  or the worker keeps it. When every account is out of room the job waits
-  queued, as any job no machine can take (the 24-hour queue deadline, counted
-  from the retry's time). It is still one of the chain's three.
+  the reset of the fullest window among the account's own and those scoped to
+  the model the attempt ran on, as its readings estimate it then (another
+  model's limit is not this one's); with no reading either, an hour; a bare 429
+  with no reset time, a quarter of an hour; never more than a week. It is on
+  the job's row, so a restart of loom or the worker keeps it. When every
+  account is out of room the job waits queued. While it waits on held
+  accounts it is never failed by the queue deadline: the retry carries the
+  hold's end from the start, each poll that cannot place it moves that to the
+  latest hold end among its candidates (`jobs.held_until`, never earlier), and
+  the 24-hour deadline counts from there. A job failed after that says it
+  waited on a usage limit. It is still one of the chain's three.
 - Anything else, and a failure with no reason: as before.
 
 The parent thread of a handed-off job is told the reason in plain words after
@@ -1460,16 +1465,37 @@ things stand now and takes the most available.
 - A window a provider scopes to one model or series (`scope`) counts only for
   that model. The account's own windows count for all.
 
-The order:
+Each job claimed on an account after its latest window reading takes
+`START_SCORE_STEP` (0.2) off that account's score, never below 0: room it has
+spent that no reading shows yet. Two accounts at 1.4 and 1.3 take one start
+each in a burst, rather than both going to the first. A new reading takes the
+start in, and the step goes.
 
-1. A later model in the agent's list wins only when its score is more than
-   1.25 times the earlier one's (`MODEL_ORDER_BAND`). Otherwise the agent's
-   order holds.
-2. Then the higher score.
-3. Then the machine's place in the agent's order.
-4. Then the account id in byte order.
+The order is decided over every workable placement on every eligible machine
+at once (`pick`), never pair by pair, so neither the order placements are
+looked at in nor the machines' order changes the answer:
+
+1. Take the best score among them.
+2. Of those scoring at least best / 1.25 (`MODEL_ORDER_BAND`), the earliest
+   model in the agent's list. A later model wins only when no earlier one comes
+   within the band of the best.
+3. Then the higher score.
+4. Then the machine's place in the agent's order.
+5. Then the account id in byte order.
 
 House programs have no account and go by machine order alone.
+
+What the step guarantees and what it does not: it spreads a burst over
+accounts with comparable scores, and it makes a start that no reading shows
+count against its account straight away. It does **not** stop two starts in a
+row from both taking an account's last room above the reserve. Placement and
+claim share one transaction, so the last free slot is safe, but how much
+quota a start will spend is not known when it starts, so no count of starts
+can say when the room above the reserve is gone. A strict guarantee would
+need a per-start allowance of quota, held inside the claim transaction. The
+count itself is cheap there, but the allowance would be a guess, and a wrong
+one either strands room or does not protect it. So the reserve, and the hold
+a usage-limit failure writes, remain what catches an overrun.
 
 The hard rules come before any score, and no score overrules one:
 
@@ -1490,13 +1516,22 @@ The hard rules come before any score, and no score overrules one:
 A missing required fact leaves the job **queued**. Owners can see it in the
 queue. Waiting for placement sends no per-job inbox notice. An always-on
 machine going silent has its own owner notice. At 24 hours from eligibility
-the queue sweep marks an unclaimed job failed with loom exit 31 and no retry.
+the queue sweep marks an unclaimed job failed with loom exit 31 and no retry
+(for a job waiting on held accounts, 24 hours from the latest hold's end).
 Job history keeps the outcome. For a claimed job, read the ordered list of
-configured machines and the reason each was taken or passed. On each machine,
-`options` lists the placements it looked at (at most 12, the rest counted in
-the reason): the model, the account's label, the score with the window that
-set it, or why it was ruled out. `options` is null for a viewer who may not
-read usage. The session brick shows the taken machine's row under "Why here".
+configured machines and the reason each was taken or passed. A reason never
+carries a score or a window: whoever may read the job reads it. On each
+machine, `options` lists the placements it looked at (at most 12, the rest
+counted in the reason): the model, the account's label, the score with the
+window that set it, or why it was ruled out. `options` is null for a viewer
+who may not read usage, so scores reach only those who may. The session brick
+shows the taken machine's row under "Why here".
+
+A machine passed for quota says which kind of wait it is, decided from each
+placement's state and never from the reason's words: a window too full, every
+account with room held by a recent limit (its own wording: "A recent attempt on
+it hit a usage limit, so it waits for that limit to reset."), or no current
+reading. Role availability (`reviewAvailability`) shows the same reason.
 
 ```graphql
 { jobHistory(agent: "art", id: "JOB_ID") { id box prefers placementDecision { box outcome reason options { model account score window out } } } }

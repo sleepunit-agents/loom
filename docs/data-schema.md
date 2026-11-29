@@ -46,12 +46,14 @@ must be exactly a fresh database's shape. Only then are the steps run on the rea
 file. A foreign, interim, hand-altered or newer database is refused untouched;
 moving older data in is the separate real-data move.
 
-Schema 58 adds `model_account_windows.scope` and `jobs.limited_until`, with the partial index `jobs_limited_idx`.
+Schema 58 adds `model_account_windows.scope`, `jobs.limited_until` and `jobs.held_until`, with the partial indexes `jobs_limited_idx` and `jobs_account_claimed_idx`.
 
 - `scope` is the model or model series a provider limit belongs to (one family's weekly limit, say). It is null for the whole account's, which is every window kept before. Placement counts a scoped window only for work on that model; the account's summary and usage history count only the account's own (`src/runtime/quota.ts`, `windowsFor`). Before it, a window row had nothing saying whose it is.
 - `limited_until` is set when an attempt ends on `usage-limit` or `rate-limited`. Until then placement holds that attempt's account to have no room (`src/runtime/limit-hold.ts`), and the retry goes to another account at the normal backoff. `failed_detail` could not carry it: it holds only what the harness said, and the hold may come from loom's own reading.
+- `held_until` is until when a queued job waits on accounts a limit holds: the latest hold end placement found among its candidates, never moved earlier. The queue deadline counts from it (`src/runtime/jobs.ts`, `sweep`). No job queued before waits on a hold.
+- `jobs_account_claimed_idx` (`account`, `claimed_at`, where `account` is set) serves placement's count of starts on each account since its last reading (`src/runtime/placement.ts`, `recentStarts`).
 
-Both are plain values, never a member's words.
+All are plain values, never a member's words.
 
 Schema 57 adds `boards.layout` and `blueprints.layout`: how a board arranges its placements, `focus` or `compare`, held to that list by a CHECK and `focus` by default (docs/specs/boards.md, "Layouts"; the list's one home is `src/core/boards/layouts.ts`). A board's layout is set when it is opened and never written again; a blueprint's is the layout of the board it was saved from, and every board opened from it has it. Every board and blueprint kept before is `focus`, the one layout there was. Both are plain words, never a member's or an agent's free text.
 

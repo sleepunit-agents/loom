@@ -854,6 +854,8 @@ replacement worker can leave another asleep if the mount is still hung.
   for a usage window is ended although it could still have run.
 - **What would change the answer.** Recording why placement passed a job over. A job no harness can ever
   run could then fail at once, and one waiting for room could wait as long as the window.
+- **The one exception.** A job waiting on accounts a usage limit holds (`jobs.held_until`, t-2444) has a known
+  end: its deadline counts from the latest hold's end, so it is never failed while the hold lasts.
 
 ### A body's credential and its tools bearer cannot be erased from memory
 
