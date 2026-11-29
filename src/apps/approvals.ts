@@ -1,5 +1,5 @@
 import {shellCommandRecord} from './shell-command-record.js';
-import {sameCommandForm,shellRequestRecord} from './approval-answer.js';
+import {sameCommandForm,shellRequestRecord,automaticAllowance,lastApprovalAnswer,lastChangeAnswer,loopStopRecord} from './approval-answer.js';
 import { parseMergeTarget } from './merge-target.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
@@ -62,7 +62,9 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     return row;
   };
   return {
-    request(input: ApprovalRequest, machineOwner?: string, literalShell = false) {
+    /** `loopStop`: the review loop's own stop card (review-result.ts, fileLoopApproval). Only that caller passes it; the
+     * service writes it on the immutable request event, which no request input can, so a card's words never make one. */
+    request(input: ApprovalRequest, machineOwner?: string, literalShell = false, loopStop = false) {
       const value = request.parse(input);
       if (value.kind === 'merge' && !parseMergeTarget(value.target)) throw new Error('A merge approval must name one exact commit');
       if ((value.kind === 'setting' || value.kind === 'dangerous') && (!value.operation || !value.changeSummary)) throw new Error('A proposed change needs an operation and before/after summary');
@@ -75,19 +77,27 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
           fromKind: 'agent', fromId: row.agent, conversation: row.conversation, project: row.project, agent: row.agent, member: row.member,
           words: row.ask, why: row.why, answers: 'yes-no', ifYes: row.ifYes, ifNo: row.ifNo,
           waitsOnKind: 'approval', waitsOnId: row.id, refs: [row.id] });
-        record(row, 'request', literalShell ? shellCommandRecord : ''); return row;
+        record(row, 'request', literalShell ? shellCommandRecord : loopStop && row.kind === 'merge' ? loopStopRecord : ''); return row;
+      });
+    },
+    /** A deduplicated request keeps its own retry identity on the existing card, without answering it. */
+    retainRequestReceipt(id: string, key: string) {
+      return db.transaction(() => {
+        const row = get(id);
+        if (!row.details.includes(key)) db.update(approvals).set({details:row.details+' '+key}).where(eq(approvals.id,id)).run();
+        return get(id);
       });
     },
     get(id: string) { return db.transaction(() => expire(get(id))); },
     list() {
       return db.transaction(() => db.select().from(approvals).orderBy(asc(approvals.askedAt), asc(approvals.id)).all().map(expire));
     },
-    allow(id: string, member: string, basis?: string, review?: string) {
+    allow(id: string, member: string, basis?: string, review?: string, automatic = false) {
       return db.transaction(() => {
         const row = get(id);
         if (row.state !== 'pending') throw new Error('Approval is already answered');
         const at = now(), expiresAt = new Date(Date.parse(at) + row.minutes * 60000).toISOString();
-        db.update(approvals).set({ state: 'allowed', decidedBy: member, decidedAt: at, expiresAt }).where(eq(approvals.id, id)).run();
+        db.update(approvals).set({ state: 'allowed', decidedBy: automatic ? null : member, decidedAt: at, expiresAt }).where(eq(approvals.id, id)).run();
         record(row, 'allow', review ? member+' approved the refreshed request' : basis ?? member);
         if (row.operation) {
           const execute = operations.get(row.operation);
@@ -106,7 +116,13 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
         if (row.state !== 'pending' && row.state !== 'allowed') throw new Error('Approval cannot be denied now');
         db.update(approvals).set({ state: 'denied', decidedBy: member, decidedAt: now(), expiresAt: null }).where(eq(approvals.id, id)).run();
         record(row, 'deny', basis ?? member);
-        const older = db.select().from(approvals).where(and(eq(approvals.agent, row.agent), eq(approvals.kind, row.kind), eq(approvals.target, row.target), row.kind === 'command' ? sameCommandForm(db,isShell(row)) : undefined, eq(approvals.state, 'allowed'))).all();
+        // A merge denial is the owner's No for the whole pull request (approval-answer.ts, lastChangeAnswer): every
+        // allowance for any head of it, any agent's, is overridden, not only this head's.
+        const change = row.kind === 'merge' ? parseMergeTarget(row.target)?.change : undefined;
+        const older = (change
+          ? db.select().from(approvals).where(and(eq(approvals.kind, 'merge'), eq(approvals.state, 'allowed'))).all().filter(card => parseMergeTarget(card.target)?.change === change)
+          : db.select().from(approvals).where(and(eq(approvals.agent, row.agent), eq(approvals.kind, row.kind), eq(approvals.target, row.target), row.kind === 'command' ? sameCommandForm(db,isShell(row)) : undefined, eq(approvals.state, 'allowed'))).all())
+          .filter(card => card.id !== id);
         for (const previous of older) {
           db.update(approvals).set({ state: 'denied', overriddenBy: id, expiresAt: null }).where(eq(approvals.id, previous.id)).run();
           record(previous, 'deny', `Overridden by ${id}`);
@@ -140,6 +156,17 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
         const row = expire(get(id));
         if (row.agent !== agent || row.kind !== kind || row.target !== target || literalShell !== isShell(row) || row.state !== 'allowed' || row.operation) {
           record(row, 'refused-use', 'Agent, kind, target or allowance does not match');
+          return { ok: false, approval: row };
+        }
+        // An owner's later No for the pull request at any head outranks every earlier allowance, an owner's own included:
+        // returning to an allowed head after a denial at another spends nothing. Only a later owner Allow lifts it.
+        const change = kind === 'merge' ? parseMergeTarget(target)?.change : undefined;
+        if (change && lastChangeAnswer(db, change)?.event === 'deny') {
+          record(row, 'refused-use', 'An owner denied this pull request after this allowance; only a later owner Allow lifts that answer');
+          return { ok: false, approval: row };
+        }
+        if (kind === 'merge' && automaticAllowance(row) && lastApprovalAnswer(db,agent,kind,target)?.event === 'deny') {
+          record(row, 'refused-use', 'An owner denied this pull request; an automatic allowance cannot override that answer');
           return { ok: false, approval: row };
         }
         db.update(approvals).set({ state: 'used', usedAt: now() }).where(eq(approvals.id, id)).run();

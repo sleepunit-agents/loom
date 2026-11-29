@@ -1,3 +1,5 @@
+import {loopMergeAllowance} from './core/conversations/review-loop.js';
+import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
  * another model family when the rounds stop converging. Every repository, commit, person and word here is fictional. */
@@ -248,6 +250,24 @@ it('a CLEAR ends the loop: the session may merge at that head once CI is green',
  expect((await f.op('approvals.rule',{kind:'merge',target},'rule-others')).body.value).toEqual({tier:'ask',scope:LOOP_SCOPE,person:null});
 });
 
+it('a CLEAR pull request returned to draft merges by neither door, and its cached loop allowance is not spent (F4)',async()=>{
+ const f=await fixture();
+ await round(f,{},'No findings.\nVERDICT: CLEAR','r1');
+ const target=`${change}@${f.head()}`;
+ const cached=await f.op('approvals.request',{kind:'merge',target,what:'Merge the pump fix',why:'Reviewed pump change',ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open'},'draft-cached');
+ expect(cached.body.value?.state).toBe('allowed');
+ // Back to draft at the same head, CI still green: the CLEAR stands, but a draft is not ready to merge.
+ f.put(fixtureChange({files,draft:true}));
+ const rule=(await f.op('approvals.rule',{kind:'merge',target},'draft-rule')).body.value;
+ expect(rule).toMatchObject({tier:'ask',scope:LOOP_SCOPE});
+ const spent=await f.op('approvals.use',{kind:'merge',target,id:cached.body.value!.id},'draft-use');
+ expect(spent.body.value).toEqual({id:cached.body.value!.id,used:false});
+ const asked=await f.op('approvals.request',{kind:'merge',target,what:'Merge the pump fix',why:'Reviewed pump change',ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open'},'draft-request');
+ expect(asked.body.value?.state).toBe('pending');
+ // Ready again, same head: the loop answers do once more.
+ f.put(fixtureChange({files}));
+ expect((await f.op('approvals.rule',{kind:'merge',target},'ready-rule')).body.value).toEqual({tier:'do',scope:LOOP_SCOPE,person:null});
+});
 it('holds a high tier\'s second seat until its first seat\'s job is formed (ruling 8)',async()=>{
  const f=await fixture();
  const asked=await f.ask({tier:'high'},'high');
@@ -522,6 +542,48 @@ it('refuses new reviews after an owner denial across heads until a later owner a
  expect((await f.ask({},'allowed-review-new')).status).toBe(200);
 });
 
+it('keeps an owner denial after the loop\'s own automatic allowance at a later head: only an owner\'s answer lifts it (t-2450 item 1)',async()=>{
+ const f=await fixture();
+ const request=()=>f.root.writes.run(()=>f.root.services.approvals.request({...mergeRequest(`${change}@${f.head()}`),kind:'merge',agent:'art',conversation:f.build,askedFrom:f.build,actingFor:'alice',member:'alice',project:'pond'})).value;
+ // A round and a card at the first head, then a push and a CLEAR at the new head; the owner denies the first card after that.
+ await round(f,{},blocking(1),'blocking-first');
+ const denied=request();
+ f.push();
+ await round(f,{},'VERDICT: CLEAR','clear-after-push');
+ const cached=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'before-denial')).body.value!;
+ expect(cached.state).toBe('allowed');
+ f.root.writes.run(()=>f.root.services.approvals.deny(denied.id,'alice'));
+ expect((await f.op('approvals.use',{kind:'merge',target:`${change}@${f.head()}`,id:cached.id},'cached-after-denial')).body.value?.used).toBe(false);
+ // Even a later automatic event with arbitrary wording cannot lift the earlier owner's denial.
+ const synthetic=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(synthetic.id,'alice','Display wording changed',undefined,true));
+ // Every merge door respects the earlier-head denial, even with CLEAR and green CI.
+ const automatic=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'automatic-card')).body.value!;
+ expect(automatic.state).toBe('pending');
+ expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'denied-rule')).body.value?.tier).toBe('ask');
+ expect(loopMergeAllowance(f.db,change,f.head())).toMatchObject({may:false,approval:true});
+ const record=f.db.select().from(s.approvalRecord).where(eq(s.approvalRecord.approval,String(automatic.id))).all();
+ expect(record.map(row=>row.event)).not.toContain('allow');
+ // Owner prose can equal the old automatic marker: provenance, not wording, decides.
+ f.root.writes.run(()=>f.root.services.approvals.allow(String(automatic.id),'alice',LOOP_ALLOWANCE));
+ expect(loopMergeAllowance(f.db,change,f.head())).toMatchObject({may:true});
+ expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'allowed-rule')).body.value?.tier).toBe('do');
+ const resumed=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'resumed-card')).body.value!;
+ expect(resumed.state).toBe('allowed');
+ // Revoking the owner's answer blocks cached automatic cards too.
+ f.root.writes.run(()=>f.root.services.approvals.deny(String(automatic.id),'alice'));
+ expect((await f.op('approvals.use',{kind:'merge',target:`${change}@${f.head()}`,id:resumed.id},'denied-cached')).body.value?.used).toBe(false);
+ // CI fails, the session pushes a fix: the owner's denial still stands.
+ f.push();
+ const refused=await f.ask({},'review-after-automatic');
+ expect(refused.status).toBe(403);
+ expect((await refused.json()).message).toMatch(/An owner denied this pull request/);
+ // An owner's own allow does.
+ const allowed=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(allowed.id,'alice'));
+ expect((await f.ask({},'review-after-owner-allow')).status).toBe(200);
+});
+
 it('cannot spend a cached automatic allowance after a newer review starts, while an owner can still override',async()=>{
  const f=await fixture();
  await round(f,{},'VERDICT: CLEAR','cached-clear');
@@ -532,7 +594,7 @@ it('cannot spend a cached automatic allowance after a newer review starts, while
  expect((await f.op('approvals.use',{kind:'merge',target,id:card.id},'cached-use')).body.value).toEqual({id:card.id,used:false});
  const explicit=(await f.op('approvals.request',mergeRequest(target),'owner-card')).body.value!;
  expect(explicit.state).toBe('pending');
- f.root.writes.run(()=>f.root.services.approvals.allow(String(explicit.id),'alice'));
+ f.root.writes.run(()=>f.root.services.approvals.allow(String(explicit.id),'alice','Standing owner decision'));
  expect((await f.op('approvals.use',{kind:'merge',target,id:explicit.id},'owner-use')).body.value).toEqual({id:explicit.id,used:true});
 });
 

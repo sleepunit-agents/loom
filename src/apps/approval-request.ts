@@ -26,8 +26,8 @@ export function requestApprovalWithRules(db:DataDatabase,service:ReturnType<type
    if(row.kind==='merge'&&!change&&(!target||readsRepository(db,target.repository)))throw new Error('Merge change is unavailable');
    {
     const basis=`Standing ${rule.tier} rule ${rule.scope} for ${rule.person||'household owner'}, set by ${rule.setBy}`;
-    if(change&&target)changeAnswers(db,service).answer({change:change.id,head:target.head,approval:row.id,member:rule.setBy,allow:true,basis});
-    else service.allow(row.id,rule.setBy,basis);
+    if(change&&target)changeAnswers(db,service).answer({change:change.id,head:target.head,approval:row.id,member:rule.setBy,allow:true,basis,automatic:true});
+    else service.allow(row.id,rule.setBy,basis,undefined,true);
    }
   }
   return service.get(row.id);

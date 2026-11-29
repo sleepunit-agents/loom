@@ -2,7 +2,8 @@
  * to try in order. A review goes to the first family that is workable, and waits for it when it is only busy:
  * - workable: the family has a machine and an account that could run the review at all. Tried as placement would place
  *   it with only that family's models, and again without counting full worker slots (placement.ts, `anySlot`).
- * - busy: workable, but not now (every slot in use, or a quota window or limit hold keeps its accounts out). The review
+ * - busy: workable, but not now (every slot in use, a quota window or limit hold keeps its accounts out, or a signed-in
+ *   account's usage reading failed, so loom cannot tell its room until the next one). The review
  *   waits for it, as any job waits for placement: it does not fall to the next family, which ends with the author's.
  * - not workable: no live machine hosts it with a signed-in account for it. The next family is tried.
  * When no family in the order is workable, the review is placed as any review is, but never in a family of `never`
@@ -13,8 +14,11 @@ import type { decidePlacement } from './placement.js';
 type Decide = typeof decidePlacement;
 type Input = Parameters<Decide>[1];
 type Decision = ReturnType<Decide>;
-/** Busy, by placement's own state, never its words: a quota or hold wait, or a placement once full slots are not counted. */
-const busy = (now: Decision, anySlot: () => Decision) => !!now.quotaWaitReason || (() => { const any = anySlot(); return !!any.placement || !!any.quotaWaitReason; })();
+/** Busy, by placement's own state, never its words: a quota or hold wait, a signed-in account whose usage reading failed
+ * on a live machine (`readingFailed`: the family is there, only its reading is not), or a placement once full slots are
+ * not counted. */
+const waits = (decision: Decision) => !!decision.quotaWaitReason || !!decision.readingFailed;
+const busy = (now: Decision, anySlot: () => Decision) => waits(now) || (() => { const any = anySlot(); return !!any.placement || waits(any); })();
 export function placeByFamily(decide: (input: Input) => Decision, input: Input, order: readonly string[], never: readonly string[] = []): Decision {
   for (const family of order) {
     if (never.includes(family)) continue;

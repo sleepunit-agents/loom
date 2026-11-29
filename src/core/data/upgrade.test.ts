@@ -101,6 +101,25 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('backfills automatic decider provenance once while retaining owner answers and all denials', () => {
+    const old=household(59);old.function('loom_now',()=>at);
+    old.exec(`INSERT INTO members(id,role,joined_at) VALUES ('owner','owner','${at}');
+      INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');`);
+    const notes=['Review loop permits this exact head on the owner’s word','Standing do rule project:pond for owner, set by owner','owner','Standing tell rule * for owner, set by owner'];
+    for(let i=0;i<notes.length;i++){
+      old.prepare(`INSERT INTO approvals(id,kind,target,what,why,agent,asked_from,acting_for,state,minutes,ask,if_yes,if_no,details,decided_by,asked_at)
+        VALUES (?,'merge',?,'Merge','Review','art','terminal','agent:art',?,30,'Merge?','Merge','Wait','','owner',?)`).run('a'+i,'github:acme/app#3@'+'a'.repeat(40),i===3?'denied':'allowed',at);
+      old.prepare(`INSERT INTO approval_record(seq,at,event,approval,agent,note) VALUES (?,?,'allow',?,'art',?)`).run(i+1,at,'a'+i,notes[i]);
+    }
+    old.prepare(`INSERT INTO approval_record(seq,at,event,approval,agent,note) VALUES (5,?,'deny','a3','art','owner')`).run(at);
+    const history=old.prepare('SELECT * FROM approval_record').all();
+    applyUpgrades(old,59,()=>at,60);
+    expect(old.prepare('SELECT id,decided_by FROM approvals ORDER BY id').all()).toEqual([
+      {id:'a0',decided_by:null},{id:'a1',decided_by:null},{id:'a2',decided_by:'owner'},{id:'a3',decided_by:'owner'}]);
+    expect(old.prepare('SELECT * FROM approval_record').all()).toEqual(history);
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('keeps every review round before schema 59 as a review that is no loop step, and holds the loop\'s columns to their CHECKs', () => {
     const old = household(58);
     old.function('loom_now', () => at);
