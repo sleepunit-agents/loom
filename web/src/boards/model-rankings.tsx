@@ -4,7 +4,7 @@ import { newId } from '../data/id';
 import { memberOperation } from '../data/operation';
 import { Action, Actions, Note, Row, Rows, Section, type Act } from './brick-kit';
 
-type Ranking = { tag: string; models: string[] };
+type Ranking = { tag: string; models: string[]; ranks: number[] };
 
 function RankingEditor({ ranking, act, canEdit }: { ranking: Ranking; act: Act; canEdit: boolean }) {
   const { tag, models } = ranking;
@@ -38,7 +38,7 @@ function RankingEditor({ ranking, act, canEdit }: { ranking: Ranking; act: Act; 
   }
 
   return <Section title={tag}>
-    <Rows>{(editing ? order : models).map((model, index) => <Row key={model} title={model} end={<span className="board-number">{index + 1}</span>}>
+    <Rows>{(editing ? order : models).map((model, index) => <Row key={model} title={model} end={<span className="board-number">{ranking.ranks[index]}</span>}>
       {editing && <Actions label={model}>
         <Action label={'Move ' + model + ' up'} disabled={busy || index === 0} onClick={() => move(index, -1)}>Move up</Action>
         <Action label={'Move ' + model + ' down'} disabled={busy || index === models.length - 1} onClick={() => move(index, 1)}>Move down</Action>
@@ -55,7 +55,7 @@ function RankingEditor({ ranking, act, canEdit }: { ranking: Ranking; act: Act; 
 }
 
 export function ModelRankings({ act }: { act: Act }) {
-  const feed = useDataQuery<{ modelRankings: Ranking[] | null; householdSetup: { __typename: string } | null }>('query BoardModelRankings { modelRankings { tag models } householdSetup { __typename } }');
+  const feed = useDataQuery<{ modelRankings: Ranking[] | null; householdSetup: { __typename: string } | null }>('query BoardModelRankings { modelRankings { tag models ranks } householdSetup { __typename } }');
   if (feed.status !== 'live' || !feed.data?.modelRankings) return null;
   const rankings = feed.data.modelRankings;
   const canEdit = !!feed.data.householdSetup;

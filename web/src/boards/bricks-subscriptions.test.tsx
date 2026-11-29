@@ -186,7 +186,7 @@ it('flags itself when another sign-in is needed, and is headed by its name', asy
 });
 
 it('files one proposed order for the selected tag and keeps the current rank visible while the card waits', async () => {
-  answer({ owner: true, rankings: [{ tag: 'coding', models: ['first', 'second'] }, { tag: 'review', models: ['only'] }] });
+  answer({ owner: true, rankings: [{ tag: 'coding', models: ['first', 'second'], ranks: [3, 17] }, { tag: 'review', models: ['only'], ranks: [7] }] });
   vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
     const body = JSON.parse(init.body);
     sent(url, body.input, body.id);
@@ -196,6 +196,8 @@ it('files one proposed order for the selected tag and keeps the current rank vis
   await press('Reorder models');
   expect(buttons().find(b => said(b) === 'Propose ranking')?.props.disabled).toBe(true);
   await act(async () => buttons().find(b => b.props['aria-label'] === 'Move second up')!.props.onClick());
+  expect(shown()).toContain('second3');
+  expect(shown()).toContain('first17');
   ok = false;
   await press('Propose ranking');
   expect(reported).not.toHaveBeenCalled();
@@ -207,13 +209,13 @@ it('files one proposed order for the selected tag and keeps the current rank vis
   }]);
   expect(reported).toHaveBeenCalledWith('rankModels', {});
   expect(shown()).toContain('Review the change in the Inbox.');
-  expect(shown().indexOf('first1')).toBeLessThan(shown().indexOf('second2'));
+  expect(shown()).toContain('first3second17');
 });
 
 it('has no ranking editor when loom withholds the owner read', async () => {
-  answer({ rankings: [{ tag: 'chat', models: ['first', 'second'] }] });
+  answer({ rankings: [{ tag: 'chat', models: ['first', 'second'], ranks: [3, 17] }] });
   await draw('primary');
   expect(shown()).not.toContain('Reorder models');
   expect(shown()).toContain('Model rankings by kind of work');
-  expect(shown()).toContain('chatfirst1second2');
+  expect(shown()).toContain('chatfirst3second17');
 });

@@ -1696,27 +1696,27 @@ it('reviews goal edits against the current goal and keeps earlier roster-only pr
 
 it('reads model rankings for members and applies an owner reorder only on the approval card', async () => {
   const model = (id: string, rank: number) => ({model:id, provider:'test', harness:'codex', series:'test', ranks:{coding:rank}});
-  const catalogue = [model('a',2), model('b',3)];
+  const catalogue = [model('a',2), model('b',9000000000)];
   const f = fixture(undefined, undefined, undefined, () => catalogue);
   const read = async (actor: keyof typeof credentials) => {
     const response = await f.root.http.request('http://loom/graphql', {method:'POST', headers:{
       'content-type':'application/json', authorization:'Bearer '+credentials[actor],
-    }, body:JSON.stringify({query:'{ modelRankings { tag models } }'})});
+    }, body:JSON.stringify({query:'{ modelRankings { tag models ranks } }'})});
     return (await response.json()).data.modelRankings;
   };
   const propose = (models: string[], actor: keyof typeof credentials) => f.call('household/propose', {
     change:'modelRanking', input:{tag:'coding', models}, why:'Prefer b for coding',
   }, actor);
-  expect(await read('lee')).toEqual([{tag:'coding', models:['a','b']}]);
+  expect(await read('lee')).toEqual([{tag:'coding', models:['a','b'], ranks:[2,9000000000]}]);
   for (const actor of ['lee','art'] as const) expect((await propose(['b','a'], actor)).body.ok).toBe(false);
   expect((await propose(['b','b'], 'sam')).body.code).toBe('invalid');
   const filed = await propose(['b','a'], 'sam');
   expect(filed.body.value?.state).toBe('pending');
-  expect(await read('sam')).toEqual([{tag:'coding', models:['a','b']}]);
+  expect(await read('sam')).toEqual([{tag:'coding', models:['a','b'], ranks:[2,9000000000]}]);
   const id = filed.body.value!.id;
   expect((await f.call('approvals/answer', {id, answer:'allow'}, 'lee')).body.ok).toBe(false);
   expect((await f.call('approvals/answer', {id, answer:'allow'}, 'sam')).body.ok).toBe(true);
   expect(f.db.select().from(approvals).where(eq(approvals.id,id)).get()?.decidedBy).toBe('sam');
   catalogue.push(model('new',1));
-  expect(await read('lee')).toEqual([{tag:'coding', models:['new','b','a']}]);
+  expect(await read('lee')).toEqual([{tag:'coding', models:['new','b','a'], ranks:[1,2,9000000000]}]);
 });

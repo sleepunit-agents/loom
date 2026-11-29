@@ -1,4 +1,4 @@
-import { GraphQLList, GraphQLObjectType, GraphQLString } from 'graphql/index.js';
+import { GraphQLFloat, GraphQLList, GraphQLObjectType, GraphQLString } from 'graphql/index.js';
 import { z } from 'zod';
 import type { DataDatabase } from './core/data/database.js';
 import { modelRankingOrders } from './core/data/schema.js';
@@ -11,7 +11,7 @@ import { currentMember } from './shared-sharing.js';
 export const modelRankingInput = z.object({ tag: lineName, models: z.array(lineName).min(1) }).strict();
 type Order = z.infer<typeof modelRankingInput>;
 
-export function modelRankings(catalog: readonly ModelRole[]): Order[] {
+export function modelRankings(catalog: readonly ModelRole[]): Array<Order & { ranks: number[] }> {
   const tags = new Map<string, Array<{model: string; rank: number}>>();
   for (const role of catalog) {
     for (const [tag, rank] of Object.entries(role.ranks ?? {})) {
@@ -20,9 +20,10 @@ export function modelRankings(catalog: readonly ModelRole[]): Order[] {
       tags.set(tag, entries);
     }
   }
-  return [...tags.keys()].sort().map(tag => ({
-    tag, models: tags.get(tag)!.sort((a,b) => a.rank - b.rank).map(row => row.model),
-  }));
+  return [...tags.keys()].sort().map(tag => {
+    const rows = tags.get(tag)!.sort((a,b) => a.rank - b.rank);
+    return { tag, models: rows.map(row => row.model), ranks: rows.map(row => row.rank) };
+  });
 }
 
 export function validateModelRanking(input: Order, catalog: readonly ModelRole[]) {
@@ -58,7 +59,7 @@ export function effectiveModelCatalog(db: DataDatabase, catalog: readonly ModelR
 }
 
 const ranking = new GraphQLObjectType({name:'ModelRanking',fields:{
-  tag:{type:GraphQLString}, models:{type:new GraphQLList(GraphQLString)},
+  tag:{type:GraphQLString}, models:{type:new GraphQLList(GraphQLString)}, ranks:{type:new GraphQLList(GraphQLFloat)},
 }});
 export function modelRankingQueries(db: DataDatabase, roles: () => readonly ModelRole[]) {
   const readers = new WeakSet<Viewer>();
