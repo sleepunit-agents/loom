@@ -785,6 +785,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `tickets` | `state`: `ready`, `in-progress`, `shelved` or `all`, default `ready` (what the desktop's Tasks opens on). No record reference, and no parameter holds words to search for | none: a ticket is acted on in its `ticket` brick | none |
 | `projects` | none: the words searched for are typed inside the brick and are no parameter | none | none |
 | `catchup` | `since`: `today`, `3-days` or `7-days`, default `today`. No record reference | none: a ticket is acted on in its `ticket` brick | none |
+| `file` | one whole source, or none: a note's file, `agent` (agent id), `note` (the note's path) and `name` (the file's name, as the note store takes them); or a pull request's file at the head loom last read, `change` (change id) and `path`. No repository and commit: loom reads a repository only through a pull request. A path is one to twenty segments, none empty or of dots alone. No record reference: nothing of a file is left open in a blueprint. No defaults: a source has none, and a brick naming none draws the missing line | none: the member downloads it from loom's own address ("The file brick") | none |
 
 | Brick | Can be big | Flags itself when |
 | --- | --- | --- |
@@ -916,6 +917,7 @@ asked for each state, rows as `ticket` chips, empty, loading, unavailable, pagin
 on submit, results, nothing matches, unavailable, back to the list, nothing to the board).
 | `projects` | yes: up to 200 projects by name, each with its goal and where it stands, and a search box. Small: the first six. Folded: the counts | never |
 | `catchup` | yes: every project with something since `since`, by name, its three newest moved tickets, each a `ticket` chip with what moved it (an agent's update with the agent's chip, a comment, closed, started, opened) and when, the project's chip, and chips for the other two times. Small: as many moved tickets as fit across projects, newest first, with their project. Folded: how many tickets moved in how many projects | never |
+| `file` | yes: its name, where it lives and its size, the file drawn by its type (an image fitted, pressed open to its full size in place; markdown as a reply is drawn; text and code numbered), or its type and size and why it is not drawn, and a download where loom serves one ("The file brick"). Small: the image as a thumbnail with its name, or the first lines of the server's excerpt. Folded: its name, from its parameters, asking loom nothing | never: the agent flags it with `flag` |
 | `trend`, added later on 2026-11-27 | yes: also "Backlog history", opened on a press: what was open at the start and the end of the chart's window, and the desktop's groups with their counts, a picked group's tickets as rows that place the `ticket` brick, each its title and id, fifty at most | as above |
 
 **The catch-up and the backlog history, 2026-11-27 (t-2428).** `catchup` is the desktop's Work catch-up
@@ -1542,10 +1544,12 @@ Added 2026-11-27 (t-2428). In the `pull` brick's big form each changed file's na
   for one, and past that an ask is `unavailable` at once, with nothing sent and nothing kept. A page's body is read
   only to 8 MiB (more fails the page, unread past it); each page has 20 s from its request to its last byte. One
   answer takes at most 20 s, waiting included: past that it is `unavailable`, and a page still being read finishes
-  on its own limit and is kept for the next ask. One page's read holds its place at most 25 s, the read of the
-  credential included; past that the place is given up and the page is a failed read. The two places and eight
-  waiting are shared by everybody: one member opening many pull requests at once can make another's open
-  `unavailable` until those reads end (not divided by member; a household is a few people).
+  on its own limit and is kept for the next ask. One page's read is cancelled at 25 s, the read of the credential
+  included, and the page is a failed read; its place is given up only when the read itself has stopped, never at
+  the timer (`limitedRead`, round 3 of the t-2442 review: a read that ignores its abort keeps the place for as long
+  as it runs). The two places and eight waiting are shared by everybody: one member opening many pull requests at
+  once can make another's open `unavailable` until those reads end (the patches are not divided by member; a
+  household is a few people. The `file` brick's reads, which share this limit, are: "The file brick").
 - **Over the socket.** A one-shot read over the socket is answered, but the socket closes a client whose answer a
   commit landed during ("Data changed; reconnect"), and this read waits on GitHub, so that is likely. The page asks
   over POST and retries once instead.
@@ -1598,6 +1602,172 @@ Added 2026-11-27 (t-2428). In the `pull` brick's big form each changed file's na
   `web/src/data/graphql/once.test.tsx`: one POST, again only for new variables, no socket; one more ask on "Data
   changed", and only one. The gallery has the scenes `file-opened` and `file-no-patch`. Not checked: a browser, and
   a real GitHub (its redirect for a renamed repository is taken from its documentation).
+
+### The file brick
+
+Added 2026-11-28 (t-2442, under t-2428). Jonathan: "sometimes you go... look at this image, read this markdown file.
+being able to pop that up as a brick feels powerful af", and on size: "absolutely we have a point where it should be uh
+ok download this." One brick, `file`. It holds a reference and never content, and draws the file by its type. The
+board is told nothing of what is in it; the agent places it by reference and can flag it.
+
+**Sources.** Its parameters name one whole source (`src/pieces/files/source.ts`; the same shapes are the read's
+arguments and the address's query):
+
+- *A note's file*: `agent`, `note`, `name`. A session writes one from its house with `loom note write <path>
+  --lifespan short` and `loom note attach <path> <file>`. Read under the note's own rule, the one `memoryNote` reads by
+  (`maySee(viewer, {type: 'memory', agent})`, `src/shared-notes.ts`, `file`), and nothing wider.
+- *A pull request's file*: `change`, `path`, read at the head commit loom last stored for the change, and at no other
+  commit. Read by whoever sees the change (its `changes` row under the viewer's rule). The path need not be one of its
+  changed files: a member who sees a pull request can read any file of its head commit. That is wider than the
+  changed-files patches ("The pull brick's file patches"); it is recorded in docs/accepted-tradeoffs.md ("A member who
+  sees a pull request reads any file of its head").
+
+There is no repository source. Loom has no rule for a repository as such (it knows one only by its pull requests,
+"The first bricks", `repository`), so nothing reads a repository except through a pull request the member may see, at
+that pull request's stored head (Jonathan's ruling on the 2026-11-28 review of t-2442). A `repository` or `commit`
+parameter is refused at placement, an unknown argument to `boardFile` and an unknown key (one 404) to the address.
+
+The GitHub source reads the file the way the pull brick reads a patch ("The pull brick's file patches"): the same
+credential and request function (`githubFileReader`, `src/pieces/changes/github-file.ts`, given `sharedForgeSecrets` of
+the same `changes.github` options), a fixed host, an address made from the stored repository, a full commit id and a
+checked path (one to twenty segments, none empty or of dots alone, no control character, at most 1,000 characters),
+each segment encoded; GitHub's raw media type; one redirect followed, only to the same file by the repository's id at
+the same commit. The token goes only into the authorization header, and any copy of it in the bytes is replaced by
+`[redacted]`. A 404, and an answer in JSON (a directory, a submodule or a link), are a file that is not there. The
+same limits as the patches, and the same limiter: one GitHub limit (`limiter`, `src/pieces/changes/file-patch.ts`) is
+made by the root and given to both, so the patches and the files together send GitHub at most 2 reads at once and hold
+8 waiting; 25 s until a read is cancelled, 20 s an answer. At 25 s the read is cancelled whole (`limitedRead`): its
+signal is aborted, a read still waiting for its credential sends nothing when the credential comes (both readers look
+at the signal after it and before each request), a request under way is aborted, and its caller is answered with a
+failed read. Its place is given up only when the read's own promise settles, never at the timer, so a read that
+ignores the abort (the credential source does not see the signal) keeps its place as long as it runs and no other
+read starts in it. So however slow a credential is, GitHub and the credential source never have more than 2 of these
+reads at once (Jonathan's ruling 1, round 3 of the review). Per member, on top of that (ruling 2): at most 2 GitHub
+file reads running or waiting for one member (`GITHUB_READS_PER_MEMBER`), each counted from its ask until it has
+stopped, whatever asked it (`boardFile`, `as=image`, `as=download`, HEAD); past it the member's ask is `unavailable`
+at once, nothing sent, nothing waiting and nothing kept, and other members' asks are untouched. An ask that joins a
+read already under way for the same file counts nothing. Kept in memory by repository, commit and path for 5 minutes
+(a commit does not change), a failed read 30 s; at most 512 entries (`FILE_KEEP_ENTRIES`, as the patches'
+`LISTING_KEEP_PAGES`) and 32 MiB in all, the oldest dropped first, and at most 64 entries for one member's asks
+(`FILE_KEEP_PER_MEMBER`): a member's 65th drops their own oldest, never another member's. Every keep first sweeps the
+entries past their time. A file that is not there is kept as a file is and counts as an entry (and its key's bytes),
+so a member asking for any number of missing paths holds at most 64 entries and asks GitHub again for none of them
+within 5 minutes. Asks for the same file at once share one request. Bytes are bounded per member too (round 4 of
+the review): one member's asks hold at most 8 MiB, a quarter of the keep (`FILE_KEEP_BYTES_PER_MEMBER`); past it they
+drop their own oldest, and a file larger than that is not kept. When the keep as a whole is past 32 MiB or 512 entries,
+the member holding the most bytes gives up their oldest first, so a member within their share loses nothing to one
+asking for large files. Files from bridge conversations are
+not a source.
+
+**Who gets an answer.** Only a member. An agent reads its notes' files with its own tools, whose room rules (no guest,
+`note_file` not denied: `noteFileRoom`, `src/shared-root.ts`) this read does not repeat, so it gives an agent, a body
+working for anybody (an outside account included) and a terminal nothing. A file that is not there and a file the
+member may not read get the same answer: `boardFile` answers null, and the address answers the same 404 with the same
+body. Nobody signed in gets 401 and no data. One GraphQL document is answered at most 8 `boardFile` fields, aliases
+included (`BOARD_FILES_PER_DOCUMENT`, counted by the request's context): the 9th and every one after it is null with
+the error "Too many files asked in one request (at most 8)" and reads nothing (no note's file opened or hashed, no
+GitHub read). The page asks one a document.
+
+| Read | Answer | Live |
+|---|---|---|
+| `boardFile(agent, note, name, change, path, excerpt)` (`src/pieces/files/board-file.ts`) | `{ state, name, drawing, type, why, text, bytes, download }`: `state` `file` or `unavailable` (GitHub or a note store could not be read just now); `drawing` `image`, `markdown`, `text` or `download`; `why` a download's reason, `large`, `svg`, `mismatch`, `binary` or `type`; `text` the words of a markdown or text file drawn, or with `excerpt` only its first 40 lines within 8 KiB (`EXCERPT_LINES`, `EXCERPT_BYTES`: the server's bound, not the page's); `bytes` its size, null past what is known or past 2^31 − 1; `download` whether loom serves it | no: asked once by one POST (`useDataOnce`), marked `outsideRead`, refused as a live selection |
+| `GET /api/boards/file?<source>&as=image\|download` | `as=image`: an image drawn as one, as its own type, `content-disposition: inline`. `as=download`: any file loom serves, always `application/octet-stream`, `content-disposition: attachment` with its name (RFC 6266: its hidden characters marked as the page marks them, `[U+202E]`, then the safe letters as they are and the whole marked name encoded beside). Every answer of the address, whoever makes it: `x-content-type-options: nosniff`, `content-security-policy: default-src 'none'; sandbox`, `cross-origin-resource-policy: same-origin`, `cache-control: private, no-store`, `referrer-policy: no-referrer`. A request the origin rule of every cookie door refuses (`sameRequestOrigin`, `src/core/data/origin.ts`), and any `sec-fetch-site` other than `same-origin` or `none` (so same-site too), is 403; the sign-in cookie is `SameSite=Strict` besides. Missing, refused, a source of the wrong shape, an unknown or repeated query key, and an image asked for that is not drawn as one: one 404. GitHub could not be read just now: 503 `unavailable`, only after the member is authorised for the change. HEAD is answered as GET with no body, and opens nothing. At most 4 answers in flight for one member and 16 in all (`FILE_ANSWERS_PER_MEMBER`, `FILE_ANSWERS_MAX`), each from its ask until its last byte is sent, it fails, the browser drops it or loom closes; past either, 503 `unavailable` with words saying why. Loom's own answers before the route (503 while closing, 403 to a program token: no program operation is `boards.file`, an error's 503) carry the same headers: a middleware for the address, registered before loom's own, sets them on whatever answers (`guardFileAddress`) | not a read of the data door |
+
+**What is drawn** (`src/pieces/files/drawing.ts`), decided by the server from the file's name, the type it is said to be
+and its bytes:
+
+- *Image* (PNG, JPEG, GIF, WebP): drawn only when the type it is said to be (the type the note stored, or else the one
+  its name's extension gives) is the type its first bytes are by their magic numbers. A PNG said to be a JPEG, a page
+  of HTML said to be a PNG, and an image with no type at all are not drawn (`mismatch`). Served from loom's own origin
+  and never loaded from anywhere else; the page's `img-src 'self' data:` is unchanged. Fitted to the brick (at most
+  `min(60vh, 34rem)` tall); pressed, it opens to its full size in place, never wider than the brick (nothing on a
+  board scrolls sideways); pressed again, fitted.
+- *SVG*: never drawn (`svg`), offered as a download. Each of these alone makes a file SVG, whatever the others say: a
+  name ending `.svg` (or `.svgz`), in any case, even with a stored image or text type and PNG bytes; a type said to be
+  `image/svg+xml`; bytes that open as SVG. It can carry script and remote references. The bytes are sniffed with no regular expression: one forward
+  pass over at most the first 4 KiB (`SVG_SNIFF_BYTES`, `looksSvg`), skipping a byte order mark, white space, XML
+  declarations, comments and a doctype (its internal subset too) by index, each end searched for once, then `<svg`.
+  An unended comment or anything else first is not SVG. No backtracking pattern runs on a file's bytes or a path.
+- *Markdown* (`.md`, `.markdown`, `text/markdown`): drawn by the chat's own renderer, the one a reply uses
+  (`web/src/pair/reply.tsx`, `Reply`), with its restrictions: no raw HTML (shown as its words), no images, links
+  only to `http:`, `https:` and tickets. A fenced code block is highlighted by highlight.js, which escapes the source
+  and adds only its own `span`s: the one `dangerouslySetInnerHTML` on the path, as in the chat. At most 200 KiB of
+  markdown (`MARKDOWN_DRAWN_MAX`) is drawn as markdown; past that its words are drawn as text, and it says so.
+- *Text and code* (`text/*` and a few `application/` types, a list of text and code extensions, and a name with no
+  extension and no type): plain text in a `pre`, a line to a span, numbered by the sheet (a copy holds no numbers),
+  wrapping as a patch does, the wrapped part hanging under the line's words. At most 5,000 lines (`LINES_DRAWN`);
+  past that the page says how many it shows of how many and offers the download.
+- *Anything else*, and text that is not UTF-8 or holds a NUL (`binary`): its name, type and size, why it is not drawn,
+  and a download.
+
+**Bounds.**
+
+| | Drawn up to | Past that |
+|---|---|---|
+| An image | 5 MiB (`IMAGE_DRAWN_MAX`) | a download (`large`) |
+| Markdown or text | 500 KiB of UTF-8 (`TEXT_DRAWN_MAX`), the whole of it sent to the primary form; the side form is sent the excerpt only. The page draws at most 5,000 lines and 200 KiB of markdown as markdown | a download (`large`) |
+| A note's file, as a download | 10 MiB: what the note store takes (`MAX_FILE_BYTES`), so every note's file is a download. It is never held whole: checked against its manifest a 32 KiB chunk at a time (`FILE_CHUNK_BYTES`, `Notes.fileOpen`), only its first 500 KiB kept for the decision, then streamed from the same open file a chunk at a time. The whole check is made once per file and remembered by its size, modification time and inode (at most 1,024 files, `VERIFIED_KEEP`): a later describe or download of an unchanged file reads only its first 500 KiB; any of the three changed and it is checked whole again (ruling 3; what that trusts is in docs/accepted-tradeoffs.md, "A note's file is hashed once while its size and time stand") | — |
+| A pull request's file, as a download | 8 MiB: what one read of GitHub takes (`REPOSITORY_FILE_MAX`, as a page of the files list); the read stops at the bound. Served from the kept bytes as views onto them, never copied; nothing clears them | not brought: its name and "over 8 MB", and "Open on GitHub" (the pull request's files) |
+
+**The forms.** Primary: the file's name as the lead, the drawing, and a foot with its type, its size and Download.
+Side: the image as a thumbnail with its name, or the first lines of the excerpt (eight of markdown, twelve of text)
+faded as an `Excerpt`. Compact: its name, from its own parameters; loom is asked nothing. An image is asked for only
+once it is on screen (an `IntersectionObserver`; `loading="lazy"`, `decoding="async"`), and the one `img` stays as fit
+and full size switch, so switching asks nothing again. Download is a link that saves (`download`, and a new tab where
+a browser does not save), so a failed answer never takes the board away. A name (and a path's last segment) is drawn
+with its hidden characters as visible marks (`[U+202E]`, `[U+E0041]`): every control and format character (Unicode
+Cc and Cf, the classes a single clean line refuses: bidi controls, zero-width characters, the soft hyphen, annotation
+marks), every Default_Ignorable_Code_Point (the combining grapheme joiner, the Hangul fillers U+115F, U+1160, U+3164
+and U+FFA0, the variation selectors U+FE00-FE0F and U+E0100-E01EF, the tag block and the rest of U+E0000-E0FFF), the
+line and paragraph separators and the braille blank U+2800, one list for the page and a download's name
+(`src/core/hidden-characters.ts`, a Unicode property escape: the runtime's own Unicode data). A type is drawn with the same marks and then cut, so it is at
+most 80 characters, marks included; a stored type of more than 255 characters, its parameters included, is no type. Where it lives (the note, or the pull request) is the heading's small line. A file that is not there and one the member may not read: "There is no file here to show.", in
+every form. Could not be read: "This file could not be read just now. Close the board and open it again to try
+again." Not drawn: its type and size, why, and Download as the form's primary control.
+
+**Checked.** `src/shared-board-file.test.ts` (the real root, door, credential path and note store; GitHub faked): a
+household owner and a member who has the agent read a note's file; a member without either, the agent itself, another
+agent and a body get null, the same null as a missing file, note, agent or a name of the wrong shape; nobody signed
+in 401; the address answers missing and refused (by note, by change, by a key it does not take, an `as` it does not
+know) with one status, type and body, 401 for nobody, 403 cross-site; an image's and a download's headers, an `.html`
+and an `.svg` downloaded as `application/octet-stream`, attached, and refused as an image; a PNG named `.jpg` or
+stored as JPEG, HTML named or stored as PNG, SVG named PNG, `.svg`, an SVG stored type and an image with no type are
+not drawn, a JPEG stored as `image/jpg` is; each bound at and one byte past it; markdown and text with their words, a
+NUL and Latin-1 as `binary`; a pull request's file at its stored head, the token in its bytes redacted, GitHub not
+asked for anyone who may not see the change, a missing file and a directory as null; no repository and commit source
+(refused as an argument and as a key; GitHub asked only at the stored head); kept 5 minutes, a failed read 30 s; at most 512 entries with misses counted, expired ones swept; one GitHub limit
+shared with the patches (two at once from both), and a read whose credential comes after its time cancelled, with
+nothing sent and never more than two at once, for the files and the patches; a read that ignores its abort keeping
+its place until it ends, a second read not starting meanwhile, for a file read and a patch alike; at most 2 GitHub
+reads running or waiting for one member, counted past a timed-out answer until the read stops, another member not
+refused, HEAD and `as=image` counted the same; at most 64 kept files for one member, another's untouched; 8 `boardFile`
+fields a document, the 9th null with its error and reading nothing; a note's file hashed once, its changed head drawn
+while size and time stand, checked again (and refused) when its time or size changes; at most 4 answers in flight for a
+member and 16 in all, each given back when read to its end, when it fails, when the reader cancels it, when the request
+aborts and when loom closes, and HEAD holding none; a note's file streamed in chunks after a whole check, a blob cut
+short erroring the stream, and a pull request's kept bytes served without a copy; the guard headers on the
+program-token 403, `onError`'s 503 and the 503 while closing; a `.svg` name stored as PNG with PNG bytes, or as
+text, never drawn; `file.constructor` and `file.__proto__` read as names; a download's name with its hidden characters
+marked, `a\u3164b` and `evil\uFE0F.exe` among them, and every Default_Ignorable_Code_Point; the session cookie, `sec-fetch-site: none`, HEAD, and a program token
+refused; a declared size past 2^31 − 1 said as not known; the excerpt; `decide` timed on hostile openings (the review's
+`<!---->` × 585, unended comments, 4 KB of comment lines) under 5 ms each; a declared and a streamed size past 8 MiB;
+the redirect followed only to the same file and commit on the same host; paths, commits and repositories of the wrong
+shape refused before anything is sent; the field is an outside read; the page's content security policy is unchanged.
+`src/core/boards/bricks/file.test.ts`: the pins, each whole source placed, and a source in part, two at once and
+looser shapes refused. `web/src/boards/bricks-file.test.tsx`: one ask with only the brick's parameters (the excerpt small), none
+folded or for an empty brick; the same line for missing and refused; the image's address, fit and full size, thumbnail, name; markdown
+with raw HTML, a script, a remote image, an iframe and `javascript:` and `data:` links drawn safe, and fenced code
+whose only set HTML is highlight.js's spans; the 5,000-line and 200 KiB bounds; lazy, on-screen images and one `img`
+across sizes; a download that saves; hidden characters marked, the review's added ones and a tag character among them,
+the Hangul fillers, variation selectors and braille blank, and `a\u3164b` and `evil\uFE0F.exe` drawn as marks on the board,
+and a type of marks still 80 characters; text as numbered
+lines with markup as its words; each reason and the GitHub link. The gallery has `image`, `image-full`, `markdown`,
+`code`, `download-only`, `too-large`, `not-brought`, `unavailable` and `missing`. Not checked: a real browser loading
+an image through the address, and a real GitHub (the raw media type and the JSON answer for a directory are taken
+from its documentation).
+
+**Decided by the owner** (2026-11-28, on the review of t-2442): only files at a visible pull request's stored head;
+no repository and commit source.
 
 ### Adding a brick
 
@@ -1970,6 +2140,13 @@ On demand only: earlier steps (`BrickSessionEarlier`, paused until "Load earlier
 run or reasoning line reads nothing: their words came with the page. A session that keeps no trace leaves the trace
 read paused. With scoping on (below) the trace's reads stay scoped: a step's kind is a column of `job_trace`, the
 table they already read, so a step of any kind wakes them and nothing else new does.
+
+**The file brick's reads (2026-11-28, t-2442).** No live read. `boardFile` is asked once when the brick's body is drawn
+(`useDataOnce`, one POST) and is refused as a live selection (`outsideRead`), so no commit reads it again: a note store
+is another database file and a pull request's file is read from GitHub, and either would have every commit read it. An
+image is one GET of loom's address once it is on screen. The side form asks for the excerpt only. A brick that names no
+file, and a folded one (its name is in its parameters), asks nothing. A folded placement draws
+no body and so asks nothing; a board off screen holds no reads, as for every brick.
 
 ## What goes
 

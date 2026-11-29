@@ -16,9 +16,19 @@ const fakeData: Plugin = {
     return found && /\/src\/data\/graphql\/index\.ts$/.test(found.id) ? path.resolve(import.meta.dirname, 'src/boards/gallery/fake-graphql.ts') : null;
   },
 };
+// And the file brick's address (src/boards/file-address.ts) by the gallery's, which answers fixture images by name.
+const fakeFileAddress: Plugin = {
+  name: 'gallery-fake-file-address',
+  enforce: 'pre',
+  async resolveId(source, importer, options) {
+    if (!importer || !source.endsWith('file-address') || importer.endsWith('fake-file-address.ts')) return null;
+    const found = await this.resolve(source, importer, { ...options, skipSelf: true });
+    return found && /\/src\/boards\/file-address\.ts$/.test(found.id) ? path.resolve(import.meta.dirname, 'src/boards/gallery/fake-file-address.ts') : null;
+  },
+};
 export default defineConfig({
   base: './',
-  plugins: [fakeData, react(), tailwind()],
+  plugins: [fakeData, fakeFileAddress, react(), tailwind()],
   css: { postcss: { plugins: [accessMedia()] } },
   build: {
     outDir: process.env.GALLERY_OUT || '../dist/gallery',

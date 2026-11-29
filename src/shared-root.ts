@@ -86,7 +86,9 @@ import {pullCheckReader} from './pieces/changes/check-runs.js';
 import { sharedChangesReader,sharedForgeSecrets } from './shared-changes-reader.js';
 import { githubBindingNames } from './pieces/changes/secrets.js';
 import { githubListingReader, githubReviewBase, type ListingReader } from './pieces/changes/github.js';
-import { changeFilePatches, changeFilePatchFields } from './pieces/changes/file-patch.js';
+import { githubFileReader, type RepositoryFileReader } from './pieces/changes/github-file.js';
+import { boardFileFields, boardFileRoute, boardFiles, guardFileAddress } from './pieces/files/board-file.js';
+import { changeFilePatches, changeFilePatchFields, GITHUB_AT_ONCE, GITHUB_WAITING_MAX, limiter } from './pieces/changes/file-patch.js';
 import { pollChanges } from './apps/changes-polling.js';
 import { registerWorkRefresh,registerPullChecks } from './shared-work-refresh.js';
 import { inboxProposalTitles, workQueryFields } from './shared-work-queries.js';
@@ -155,7 +157,7 @@ export function sharedRoot(options: {
   memoryEmbedding?:()=>EmbeddingProvider;
   fields?: Parameters<typeof nextData>[4];
   approvedOperations?: ApprovedOperations;
-  changes?: {rule?:MergeRuleReader} & ({read:PullRequestReader;patch?:ListingReader;
+  changes?: {rule?:MergeRuleReader} & ({read:PullRequestReader;patch?:ListingReader;file?:RepositoryFileReader;
     /** A frozen review's base commit (conversation.review); left out with `read`, no frozen review runs. */
     reviewBase?:(repository:string,head:string,branch?:string)=>Promise<string>;
     /** Owner-to-secret bindings for a frozen review's fetch, as `github.bindings` are for the poll; with `read`, none. */
@@ -265,9 +267,14 @@ export function sharedRoot(options: {
     return current?.cv.venue==='loom' && (!current.cv.project || current.cv.project===project) ? current.cv.member ?? undefined : undefined;
   });
   // A changed file's patch is read from GitHub when a member opens it, with the changes poll's own credential.
+  // One limit on GitHub reads for the patches and the file brick together: GitHub sees at most two at once from both.
+  const githubReads = limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX);
   const filePatches = changeFilePatchFields(changeFilePatches(db, !options.changes ? undefined : 'read' in options.changes ? options.changes.patch
-    : githubListingReader(sharedForgeSecrets(options.changes.github), options.changes.github.request), () => clock.now()));
-  const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches}, () => !closing, authenticateOutside, work => meter?.enabled()
+    : githubListingReader(sharedForgeSecrets(options.changes.github), options.changes.github.request), () => clock.now(), githubReads));
+  // A file brick's file: a note's, under its note's rule, or a pull request's, read from GitHub with the same credential.
+  const fileBricks = boardFiles({ db, note: memory.noteFile, now: () => clock.now(), limit: githubReads, repository: !options.changes ? undefined : 'read' in options.changes ? options.changes.file
+    : githubFileReader(sharedForgeSecrets(options.changes.github), options.changes.github.request) });
+  const data = nextData(db, clock, request => !closing && options.originAllowed(request), options.publicOrigin, {...claimControls.fields,subscriptionSetup:subscriptionSetupField(db,roles), ...memory.fields, ...kitQueries.fields, ...programQueries.fields, ...householdQueries.fields, ...projectQueries.fields, ...sharedAccountFields(db, clock, member=>pushes?.read(member)??{publicKey:null,devices:[]}), ...deskTimeFields(db, clock), ...deskSpriteFields(db), ...comms?.fields, ...notices.fields, ...options.fields, ...workQueryFields(db,!!options.changes,readInboxTitles), ...filePatches, ...boardFileFields(fileBricks)}, () => !closing, authenticateOutside, work => meter?.enabled()
     ? meter.runAsync('request', 'graphql.socket', async () => await work()) : work(),viewer=>credentials.program(viewer)?.records,viewer=>{const work=bodyJob(viewer);return !work || !jobHeld(db,work.job);}, viewer => mayReadProgramWork(db, viewer, bodyJob(viewer)?.job));
   credentialWrite=action=>{if(db.$client.inTransaction)throw Error('Credential usage must own its transaction');if(db.transaction(action))data.credentialUsageChanged();};
   startupCleanups.push(()=>{void data.close().catch(()=>report(new Error('Data startup cleanup failed')));});
@@ -532,6 +539,9 @@ export function sharedRoot(options: {
       }), { signal: abort.signal }), signal: abort.signal, duplex: 'half',
     } as RequestInit) : request;
   };
+  // Before loom's own middleware: every answer of the file address, its 503 while closing, its 403 to a program token
+  // and onError's 503 included, leaves with the address's guard headers (nosniff, a sandboxing CSP, same-origin, no-store).
+  http.use('/api/boards/file', guardFileAddress);
   http.use('*', async (c, next) => {
     c.header('cache-control', 'no-store');
     if (closing) return c.json(failure('unavailable', 'Loom is closing'), 503);
@@ -584,6 +594,8 @@ export function sharedRoot(options: {
   http.post('/api/conversation/take', async c => comms ? takeBodyInput({request:bodyRequest(c.req.raw,c.get('shutdown'),true),service:comms.service,scope:bodyScope,currentGuest:(agent,key)=>currentDecisionGuest(db,agent,key),authenticate,admitted:()=>!closing,version:data.readVersion,writes:data.writes,now:()=>clock.now(),publicOrigin:options.publicOrigin,reportError:options.reportError}) : c.json(failure('unavailable','Conversation input unavailable'),503));
   http.route('/api/kits/private',kitBroker({db,credentials,source:options.secretInputs?.source,now,write:secretCommit,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
   http.route('/api/secrets/private',sharedSecretInputRoutes({db,inputs:privateInputs,credentials,reviewCredential:owner=>forgeBindings.get(owner.toLowerCase()),available:()=>!closing,readJson:(request,abort)=>bodyRequest(request,abort,true).json()}));
+  const fileRoute = boardFileRoute(fileBricks, request => closing ? undefined : authenticate(request), request => sameRequestOrigin(request, options.publicOrigin));
+  http.get('/api/boards/file', c => fileRoute(c, c.get('shutdown').signal));
   http.post('/api/:piece/:operation', async c => {
     const request = c.req.raw;
     if (!sameRequestOrigin(request,options.publicOrigin))

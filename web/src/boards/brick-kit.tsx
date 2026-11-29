@@ -188,8 +188,13 @@ export const Action = ({ kind = 'plain', children, disabled, onClick, submit, pr
   <Button type={submit ? 'submit' : 'button'} variant={variants[kind]} className="board-action" data-kind={kind} disabled={disabled} aria-pressed={pressed} aria-expanded={expanded} aria-label={label} onClick={onClick}>{children}</Button>
 );
 /** A way out of the board that looks like a control: a link to another page of loom (a conversation), worn as an `Action`. */
-export const ActionLink = ({ kind = 'plain', href, children }: { kind?: ActionProps['kind']; href: string; children: ReactNode }) => (
-  <Button asChild variant={variants[kind]} className="board-action" data-kind={kind}><a href={href}>{children}</a></Button>
+export const ActionLink = ({ kind = 'plain', href, download, children }: { kind?: ActionProps['kind']; href: string;
+  /** The address answers a file to save, named by its own answer: saved, never followed, so a failed answer leaves the board where it is
+   * (a new tab, at worst, where a browser does not save). */
+  download?: string; children: ReactNode }) => (
+  <Button asChild variant={variants[kind]} className="board-action" data-kind={kind}>
+    {download === undefined ? <a href={href}>{children}</a> : <a href={href} download={download} target="_blank" rel="noopener noreferrer">{children}</a>}
+  </Button>
 );
 /** The question a brick asks before it acts: what will happen, the act in full, and the way back. `Confirm` opens
  * one; a brick that keeps its own asking (one question standing in place of several controls, or steps that are not
