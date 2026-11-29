@@ -1856,6 +1856,17 @@ member may see, and never at another commit (there is no repository and commit s
 member who has the agent that opened the pull request, so that member reads the head too. Jonathan's ruling,
 2026-11-28, on the review of t-2442: narrow to the visible pull request's head, and state this.
 
+### A note's file is hashed once while its size and time stand
+
+The `file` brick checks a note's file whole against its manifest's SHA-256 the first time it is described or
+downloaded, then remembers it by the blob's size, modification time and inode (docs/specs/boards.md, "The file
+brick"; `openVerified`, src/notes.ts). While all three stand it is not hashed again: only its first 500 KiB are read.
+So bytes changed in place with the size kept and the time set back are drawn and served as they now are, unchecked.
+Blobs are named by their digest, written once and replaced only by a rename (a new inode), and only loom's own
+user can write them, so that needs someone already able to write loom's files. Hashing on every describe let one
+GraphQL document of aliases hash about 10 MiB an alias on the event loop (round 3 of the t-2442 review). Jonathan's
+ruling 3, 2026-11-28: compute it once per file, remembered by size and mtime.
+
 ## Machine diagnostic output
 
 Machine owners choose which diagnostics their local worker offers. The machine's owner may grant an agent inspection separately from hosting. Jobs on anybody else's word cannot use either route. The worker's operating-system user and supplementary groups determine which local data is accessible. In particular, Docker socket membership conveys broad authority to the worker process. The diagnostic uses only the fixed container list operation. Configure only reads available to the existing unprivileged account.

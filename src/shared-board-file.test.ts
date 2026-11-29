@@ -3,7 +3,7 @@
  * fictional. */
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, truncateSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -731,3 +731,26 @@ it('answers at most eight boardFile fields in one document: the ninth is null wi
   expect(Object.keys((await ask(8, 'pump.ts')).data)).toHaveLength(8);
 });
 
+it('hashes a note\'s file once and remembers it by size and time: a second describe reads only its head, a changed time or size hashes again', async () => {
+  const f = fixture();
+  const path = f.notes.filePath(NOTE, 'pump.ts')!, text = 'export const pump = 1;\nexport const twice = 2;\n';
+  utimesSync(path, 1_000_000_000, 1_000_000_000);
+  const words = async () => { const { file } = await f.query(note('pump.ts'), alice) as { file: { state: string; text: string | null } }; return [file.state, file.text]; };
+  expect(await words()).toEqual(['file', text]);
+  // The same size and time, its bytes changed in place: not hashed again, so the changed head is drawn (the trade
+  // this makes, docs/accepted-tradeoffs.md). Had it been hashed, it would be refused.
+  writeFileSync(path, text.replace('1', '9'));
+  utimesSync(path, 1_000_000_000, 1_000_000_000);
+  expect(await words()).toEqual(['file', text.replace('1', '9')]);
+  // Its time changed: hashed again, and refused.
+  utimesSync(path, 1_000_000_100, 1_000_000_100);
+  expect((await words())[0]).toBe('unavailable');
+  // Put right with a new time: hashed again, and drawn.
+  writeFileSync(path, text);
+  utimesSync(path, 1_000_000_200, 1_000_000_200);
+  expect(await words()).toEqual(['file', text]);
+  // Its size changed, the time set back to what was remembered: not trusted, refused.
+  writeFileSync(path, text + 'x');
+  utimesSync(path, 1_000_000_200, 1_000_000_200);
+  expect((await words())[0]).toBe('unavailable');
+});

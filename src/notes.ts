@@ -140,7 +140,7 @@ export class Notes {
         this.db.prepare('DELETE FROM note_revisions WHERE path = ? AND id NOT IN (SELECT id FROM note_revisions WHERE path = ? ORDER BY id DESC LIMIT ?)').run(path, path, KEEP_REVISIONS);
         this.db.prepare('UPDATE notes SET body = ?, lifespan = ?, updated = ?, by = ? WHERE path = ?').run(body, lifespan, at, opts.by, path);
       } else {
-        this.db.prepare('INSERT INTO notes (path, body, lifespan, created, updated, by) VALUES (?, ?, ?, ?, ?, ?)').run(path, body, lifespan, at, at, opts.by);
+          this.db.prepare('INSERT INTO notes (path, body, lifespan, created, updated, by) VALUES (?, ?, ?, ?, ?, ?)').run(path, body, lifespan, at, at, opts.by);
       }
     });
     tx();
@@ -310,6 +310,12 @@ export interface NoteFileOpen {
   /** Close it without streaming; nothing once it has been closed. */
   close(): void;
 }
+/** Note files whose whole digest has been checked, by blob path, with the size and modification time (and inode)
+ * the file had then: a file found with all three the same is not hashed again, only its first bytes read. Any of them
+ * changed and it is hashed whole again. At most `VERIFIED_KEEP` are remembered, the oldest forgotten first. What this
+ * trusts, and what it does not catch (bytes changed in place with the time set back), is in docs/accepted-tradeoffs.md. */
+export const VERIFIED_KEEP = 1024;
+const verified = new Map<string, { size: number; mtimeMs: number; ino: number }>();
 function openVerified(path: string, sha256: string, size: number, type: string|null, headMax: number): NoteFileOpen {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   let open = true;
@@ -318,17 +324,31 @@ function openVerified(path: string, sha256: string, size: number, type: string|n
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new NoteError(`${path} isn't a file`);
     if (stat.size !== size) throw new NoteError('Attachment differs from its manifest');
-    const head = Buffer.alloc(Math.min(size, Math.max(0, headMax))), chunk = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, Math.max(size, 1))), digest = createHash('sha256');
+    const head = Buffer.alloc(Math.min(size, Math.max(0, headMax))), chunk = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, Math.max(size, 1)));
+    const known = verified.get(path), same = known !== undefined && known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ino === stat.ino;
     try {
-      for (let at = 0; at < size;) {
-        const count = readSync(fd, chunk, 0, Math.min(chunk.length, size - at), at);
-        if (!count) throw new NoteError('attachment changed while reading');
-        digest.update(chunk.subarray(0, count));
-        if (at < head.length) chunk.copy(head, at, 0, Math.min(count, head.length - at));
-        at += count;
+      if (same) {
+        // Checked before and unchanged since: only its first bytes are read.
+        for (let at = 0; at < head.length;) {
+          const count = readSync(fd, head, at, head.length - at, at);
+          if (!count) throw new NoteError('attachment changed while reading');
+          at += count;
+        }
+      } else {
+        verified.delete(path);
+        const digest = createHash('sha256');
+        for (let at = 0; at < size;) {
+          const count = readSync(fd, chunk, 0, Math.min(chunk.length, size - at), at);
+          if (!count) throw new NoteError('attachment changed while reading');
+          digest.update(chunk.subarray(0, count));
+          if (at < head.length) chunk.copy(head, at, 0, Math.min(count, head.length - at));
+          at += count;
+        }
+        if (readSync(fd, Buffer.alloc(1), 0, 1, size)) throw new NoteError('attachment changed while reading');
+        if (digest.digest('hex') !== sha256) throw new NoteError('Attachment differs from its manifest');
+        verified.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino });
+        while (verified.size > VERIFIED_KEEP) verified.delete(verified.keys().next().value!);
       }
-      if (readSync(fd, Buffer.alloc(1), 0, 1, size)) throw new NoteError('attachment changed while reading');
-      if (digest.digest('hex') !== sha256) throw new NoteError('Attachment differs from its manifest');
     } catch (error) { head.fill(0); throw error; } finally { chunk.fill(0); }
     let streamed = false;
     return { type, size, head, close, stream() {
