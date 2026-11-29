@@ -52,6 +52,18 @@ describe('counting and convergence', () => {
     // A finding line longer than loom keeps is cut, saying so, never dropped.
     expect(findingLines('- MAJOR ' + 'x'.repeat(1000))[0].line).toMatch(/ \[cut by loom\]$/);
   });
+  it.each([
+    ['### 1. CRITICAL: x', 'critical'],
+    ['- 1. MAJOR x', 'major'],
+    ['**1. MAJOR** x', 'major'],
+    ['- `src/x.ts:93` (MAJOR): bad', null],
+    ['**Finding 1 — MAJOR**', null],
+    ['Critical: none', null],
+    ['Major issues: none found.', null],
+    ['* **Critical** path ok', 'critical'],
+  ])('reads the supported severity-first shape: %s', (answer, severity) => {
+    expect(findingLines(answer)).toEqual(severity ? [{ severity, line: answer }] : []);
+  });
   it('converges only when CRITICAL+MAJOR falls and no new CRITICAL appears', () => {
     expect(converging(sev(1, 3), sev(1, 1))).toBe(true);
     expect(converging(sev(0, 3), sev(0, 3))).toBe(false);

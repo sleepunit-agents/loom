@@ -34,9 +34,11 @@ const SEVERITY = /^(critical|major|minor|nit)(?![\p{L}\p{N}_-])/iu;
 export const FINDING_LINE_MAX = 400;
 export interface Finding { severity: keyof Severity; line: string }
 /** An answer's findings: a finding is a line whose first word, past a list mark, a heading mark or emphasis, is a
- * severity word (SEVERITY: `**Major**` and `major:` are, `MAJOR-ish` is not). Lines inside a fenced block, quoted lines
+ * severity word (combinations of those marks are allowed; SEVERITY: `**Major**` and `major:` are, `MAJOR-ish` is not).
+ * Lines inside a fenced block, quoted lines
  * (`>`, `|`) and the verdict line are not findings. It is loom's measure of the answer, not the reviewer's word: a
- * reviewer that lists its findings in another shape is counted as having none of that shape. */
+ * reviewer that lists its findings in another shape is counted as having none of that shape. File-first lines and
+ * `Finding 1 — MAJOR` headings are not supported. A severity followed by `none` or `issues: none found` is no finding. */
 export function findingLines(answer: string): Finding[] {
   const found: Finding[] = [];
   let fenced = false;
@@ -44,9 +46,12 @@ export function findingLines(answer: string): Finding[] {
     const line = raw.trim();
     if (/^(```|~~~)/.test(line)) { fenced = !fenced; continue; }
     if (fenced || line.startsWith('>') || line.startsWith('|')) continue;
-    const word = line.replace(/^(?:[-*+]\s+|\d{1,3}[.)]\s+|#{1,6}\s+)?/, '').replace(/^[*_`[(]+/, '');
+    // Peel one mark at a time so emphasis can wrap numbering and lists can contain headings.
+    const word = line.replace(/^(?:(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)|[*_`[(])+/u, '');
     const severity = SEVERITY.exec(word)?.[1];
-    if (severity) found.push({ severity: severity.toLowerCase() as keyof Severity,
+    const rest = severity ? word.slice(severity.length).replace(/^[*_`\])\s:–—-]+/u, '') : '';
+    const none = /^(?:(?:issues?|findings?)\s*:\s*)?none(?:\s+found)?[.!]?\s*$/iu.test(rest);
+    if (severity && !none) found.push({ severity: severity.toLowerCase() as keyof Severity,
       line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
   }
   return found;

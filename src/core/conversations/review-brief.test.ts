@@ -1,6 +1,6 @@
 /** A frozen review's brief sets every word that is not loom's off as quoted data (finding 7). All text here is fictional. */
 import { expect, it } from 'vitest';
-import { quotedData, reviewBrief, REVIEW_DESCRIPTION_MAX } from './review-brief.js';
+import { quotedData, reviewBrief, REVIEW_DESCRIPTION_MAX, refereeBrief, REFEREE_PAYLOAD_MAX, RefereePayloadTooLarge } from './review-brief.js';
 
 const target = { repository: 'acme/app', head: 'a'.repeat(40), base: 'b'.repeat(40), change: 'github:acme/app#3', tier: 'medium' as const };
 const role = { id: 'review', description: 'Review the supplied change.' };
@@ -36,4 +36,38 @@ it('asks for repository-relative citations, never container paths, and adds noth
   expect(lines.at(-2)).toMatch(/^Cite each file by its path in the repository/);
   expect(lines.at(-1)).toContain('exactly `VERDICT: CLEAR` or `VERDICT: BLOCKING`');
   expect(lines.filter(line => line.startsWith('| '))).toEqual(['| Check t-17.']);
+});
+
+it('explicitly asks for severity first, before the file and line', () => {
+  const brief = reviewBrief({ role, target, contract: 'Check t-17.' });
+  expect(brief).toContain('start each finding line with its severity (CRITICAL, MAJOR, MINOR or NIT), then the file and line');
+  expect(brief).toContain('do not put a file path or a label such as Finding 1 before it');
+});
+
+const refereeInput = { role, target, contract: 'Check t-17.', why: 'Round 2 did not converge.', rounds: 2, expired: [] };
+const finding = (n: number, line = 'MAJOR: src/x.ts:93 bad') => ({ n, step: 1, family: 'codex', line });
+
+it('bounds the aggregate quoted referee payload including numbering and notes at exactly 16000 characters', () => {
+  const findings = [finding(1)];
+  const first = '| F1 (step 1, codex): ' + findings[0].line;
+  const notePrefix = "|   The session's note on F1: ";
+  const note = 'x'.repeat(REFEREE_PAYLOAD_MAX - first.length - 1 - notePrefix.length);
+  const exact = first + '\n' + notePrefix + note;
+  expect(exact.length).toBe(REFEREE_PAYLOAD_MAX);
+  expect(refereeBrief({ ...refereeInput, findings, notes: new Map([[1, note]]) })).toContain(exact);
+  expect(() => refereeBrief({ ...refereeInput, findings, notes: new Map([[1, note + 'x']]) })).toThrow(RefereePayloadTooLarge);
+});
+
+it('rejects excessive findings instead of silently dropping any, including when there are no notes', () => {
+  const findings = Array.from({ length: 40 }, (_, i) => finding(i + 1, 'MAJOR ' + 'x'.repeat(394)));
+  expect(() => refereeBrief({ ...refereeInput, findings, notes: new Map() })).toThrow('No findings were dropped');
+  const fits = findings.slice(0, 30);
+  const brief = refereeBrief({ ...refereeInput, findings: fits, notes: new Map() });
+  for (const row of fits) expect(brief).toContain(`| F${row.n} (step 1, codex): ${row.line}`);
+});
+
+it('counts expiry notices and multiline quoting toward the referee payload limit', () => {
+  const expired = ['x\n'.repeat(4000)];
+  expect(expired[0].length).toBeLessThan(REFEREE_PAYLOAD_MAX);
+  expect(() => refereeBrief({ ...refereeInput, findings: [], notes: new Map(), expired })).toThrow(RefereePayloadTooLarge);
 });
