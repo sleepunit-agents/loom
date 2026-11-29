@@ -92,6 +92,17 @@ it('keeps today\'s rule for a stale reading: no room, and the job waits for a fr
   expect(decided.decision[0].options?.[0]).toEqual({ model: 'opus-x', account: 'acct', score: null, window: 'week', out: 'No current reading.' });
 });
 
+it('keeps a hold\'s end for the deadline when the held account\'s reading is also full (round 4 referee)', () => {
+  const { db, account } = household();
+  // The only account: its week reads full, and a failed attempt holds it three days.
+  account('only', 'anthropic', 0.99, 0.5);
+  db.insert(jobs).values({ id: 'job-old', agent: 'art', title: 'Old', state: 'failed', brief: '', houseRepository: '', houseFile: '', houseBranch: '', model: 'opus-x', account: 'only', startedByKind: 'agent', startedBy: 'art',
+    queuedAt: now, endedAt: now, failedReason: 'usage-limit', limitedUntil: later(72 * hour) }).run();
+  const decided = decidePlacement(db, input);
+  expect(decided.placement).toBeUndefined();
+  expect(decided).toMatchObject({ quotaLimited: true, heldUntil: later(72 * hour) });
+});
+
 it('moves past an account a recent attempt found out of room, until its hold ends', () => {
   const { db, account } = household();
   account('a-best', 'anthropic', 0.1, 0.5); account('b-next', 'anthropic', 0.5, 0.5);

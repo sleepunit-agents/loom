@@ -183,6 +183,10 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
         const capacity = reportedAccountCapacity(account.hasRoom, account.modelAccountWindowsByAccount, input.now, role);
         const option: PlacementOption = { model: role.model, account: account.id, score: null, window: null };
         options.push(option);
+        // A hold counts toward the job's deadline whatever else keeps the account out now: a full or stale reading
+        // beside it must not let the 24 h queue deadline fail a job the hold is still waiting out (round 4 referee).
+        const until = held.get(account.id);
+        if (until && (!heldUntil || Date.parse(until) > Date.parse(heldUntil))) heldUntil = until;
         if (!capacity.hasRoom) {
           if (signedIn) {
             const windows = capacity.windows;
@@ -200,11 +204,9 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
           option.out = expired ? 'Sign-in expired.' : 'Signed out.';
           continue;
         }
-        const until = held.get(account.id);
         if (until) {
           // A recent attempt on it ran out of room (limit-hold.ts). The readings may not show it yet.
           if (signedIn) quota = worse(quota, 'held');
-          if (!heldUntil || Date.parse(until) > Date.parse(heldUntil)) heldUntil = until;
           option.out = `Held until ${until}: an attempt on it hit a usage limit.`;
           continue;
         }
