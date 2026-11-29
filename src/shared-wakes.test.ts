@@ -248,6 +248,12 @@ it('wakes a member\'s conversation once when a watched pull request merges, on t
  expect(marker.map(wakeFacts)).toMatchObject([{event:'merged',number:7,change:'github:fictional/pump#7',trigger:id,word:'alice',chainAt:anchor.at}]);
  expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,f.thread.conversation),eq(s.turns.kind,'wake'))).all()).toHaveLength(1);
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
+ // The member's page reads the marker as a wake, with no words.
+ const read=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.member},
+  body:JSON.stringify({query:`{commsMessages(thread:${JSON.stringify(f.thread.id)}){kind sender words wake{event number change trigger word chainAt}}}`})});
+ const rows=(await read.json()).data.commsMessages as {kind:string;sender:string;words:string|null;wake:unknown}[];
+ expect(rows.filter(row=>row.wake)).toEqual([{kind:'notice',sender:'loom',words:null,wake:{event:'merged',number:7,change:'github:fictional/pump#7',trigger:id,word:'alice',chainAt:anchor.at}}]);
+ expect(rows.filter(row=>!row.wake).every(row=>row.kind!=='notice')).toBe(true);
 });
 
 it('refuses a loom-conversation trigger that is not a body\'s pull-request watch in its own conversation',async()=>{

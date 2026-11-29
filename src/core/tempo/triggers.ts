@@ -566,3 +566,20 @@ export function finishProgramFiring(db: DataDatabase, firing: typeof programFiri
   if (changed.changes && status === 'done' && state !== undefined)
     db.update(triggers).set({ programState: state === null ? sql`'null'` : state }).where(eq(triggers.id, firing.trigger)).run();
 }
+
+/** The writes for a watch whose firing is a delivery's, not the engine's (core/conversations/wakes.ts): a session's end
+ * reaches the asking conversation where its result is delivered, so it is fired there, in that write. Set like any
+ * trigger and logged `set`; fired once, logged `observed` and `fired` with the event id; or stopped, with why. */
+export function recordWatch(db: DataDatabase, at: string, row: Pick<Trigger, 'id' | 'ownerKind' | 'owner' | 'sourceKind' | 'watches' | 'lifespan' | 'targetKind' | 'toKind' | 'to' | 'project' | 'note' | 'conversation'> & { askedByKind: 'member'; askedBy: string }): void {
+  db.insert(triggers).values({ ...row, enabled: true, state: 'standing', createdAt: at, changedAt: at, askedAt: at }).run();
+  logTrigger(db, at, row.id, 'set', '');
+}
+export function firedOutside(db: DataDatabase, at: string, id: string, event: string): void {
+  logTrigger(db, at, id, 'observed', event);
+  db.update(triggers).set({ enabled: false, state: 'fired', nextDueAt: null, lastFiredAt: at, changedAt: at }).where(eq(triggers.id, id)).run();
+  logTrigger(db, at, id, 'fired', event);
+}
+export function stoppedOutside(db: DataDatabase, at: string, id: string, why: string): void {
+  db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: at }).where(eq(triggers.id, id)).run();
+  logTrigger(db, at, id, 'stopped', why);
+}

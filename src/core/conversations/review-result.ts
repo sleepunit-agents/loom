@@ -19,7 +19,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, chainColumns, drawWake, fireHandoffWatch, onward, sessionEndWords, wakeChain, WAKES_PER_HOUR, type WakeFacts } from './wakes.js';
+import { briefChain, chainColumns, drawWake, fireHandoffWatch, onward, sessionEndWords, stopHandoffWatch, wakeChain, WAKES_PER_HOUR, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -314,6 +314,8 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
       const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`;
       changeReviewStore(db,service.now).fileFrozen(job.id,verdict,line,kept);
+      // A watch whose verdict can no longer be told never fires: it is stopped with the filing, not left standing.
+      if(!relay&&thread)stopHandoffWatch(db,at,cv.id,'The review was filed, and its thread could not be told.');
       if(relay&&tell()){
         if(!late)relay();
         // Filed by the sweep even when the thread's destination moved under it: the round is what must not wait.

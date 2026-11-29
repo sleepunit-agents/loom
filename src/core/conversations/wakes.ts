@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNotNull, like, max } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns, conversationTasks, changeTasks } from '../data/schema.js';
-import { logTrigger } from '../tempo/triggers.js';
+import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/triggers.js';
 
 /** How many wakes one conversation takes on a chain's word in an hour. A review loop round is one or two wakes (a
  * verdict per seat), a handed-off session one, a watched pull request one: the busiest chain seen so far (the
@@ -158,17 +158,15 @@ export function handoffWatch(db: DataDatabase, child: string): typeof triggers.$
 export function fireHandoffWatch(db: DataDatabase, at: string, child: string, event: string): typeof triggers.$inferSelect | undefined {
   const watch = handoffWatch(db, child);
   if (!watch) return undefined;
-  logTrigger(db, at, watch.id, 'observed', event);
-  db.update(triggers).set({ enabled: false, state: 'fired', nextDueAt: null, lastFiredAt: at, changedAt: at }).where(eq(triggers.id, watch.id)).run();
-  logTrigger(db, at, watch.id, 'fired', event);
+  firedOutside(db, at, watch.id, event);
   return watch;
 }
-/** Stop a session's watch that will never fire: its brief was withdrawn before a job took it. */
-export function stopHandoffWatch(db: DataDatabase, at: string, child: string): void {
+/** Stop a session's watch that will never fire: its brief was withdrawn before a job took it, or its result was filed
+ * where the thread could not be told. */
+export function stopHandoffWatch(db: DataDatabase, at: string, child: string, why = 'The handoff was cancelled.'): void {
   const watch = handoffWatch(db, child);
   if (!watch) return;
-  db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: at }).where(eq(triggers.id, watch.id)).run();
-  logTrigger(db, at, watch.id, 'stopped', 'The handoff was cancelled.');
+  stoppedOutside(db, at, watch.id, why);
 }
 /** The chain a trigger was set inside, kept in its log (CHAIN_LOG). */
 export function triggerChain(db: DataDatabase, trigger: string): Chain | undefined {
@@ -208,9 +206,7 @@ export function changeEnd(db: DataDatabase, id: string): { key: string; event: '
 export function setHandoffWatch(db: DataDatabase, at: string, parent: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'project' | 'member'>, child: Pick<typeof conversations.$inferSelect, 'id' | 'label'>, chain: Chain | undefined): void {
   const id = handoffWatchId(child.id);
   if (!parent.member || db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, id)).get()) return;
-  db.insert(triggers).values({ id, ownerKind: 'agent', owner: parent.agent, sourceKind: 'job', watches: wakeWatch.handoff(child.id), lifespan: 'once', targetKind: 'inbox',
-    toKind: 'agent', to: parent.agent, project: parent.project, note: `Wake when “${child.label}” ends`, enabled: true, state: 'standing', createdAt: at, changedAt: at,
-    conversation: parent.id, askedByKind: 'member', askedBy: parent.member, askedAt: at }).run();
-  logTrigger(db, at, id, 'set', '');
+  recordWatch(db, at, { id, ownerKind: 'agent', owner: parent.agent, sourceKind: 'job', watches: wakeWatch.handoff(child.id), lifespan: 'once', targetKind: 'inbox',
+    toKind: 'agent', to: parent.agent, project: parent.project, note: `Wake when “${child.label}” ends`, conversation: parent.id, askedByKind: 'member', askedBy: parent.member });
   if (chain) recordTriggerChain(db, at, id, chain);
 }

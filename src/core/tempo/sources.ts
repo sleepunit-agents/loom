@@ -104,6 +104,8 @@ export class TempoSources {
    * same end seen again is the same event and a watch fires on it once. Never from a notification's payload. */
   changeEnd(id: string): void {
     if (this.closed) return;
+    // Asked of the record only when a watch waits on this pull request's end: nothing else hears of one.
+    if (!this.db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.enabled, true), eq(triggers.sourceKind, 'pull-request'), eq(triggers.watches, tempoWatch.changeEnd(id)))).get()) return;
     const end = changeEnd(this.db, id);
     if (!end) return;
     this.engine.event('pull-request', tempoWatch.changeEnd(id), `change-end:${createHash('sha256').update(JSON.stringify(['change-end', id, end.key])).digest('hex')}`);
