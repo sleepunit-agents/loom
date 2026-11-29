@@ -36,9 +36,15 @@ it('freezes ranked tags and refuses ambiguous or invalid ranks',()=>{
  for(const rank of [0,1.5,-1])expect(()=>modelCatalog([{...role,ranks:{chat:rank}}])).toThrow('Invalid model role catalog');
  expect(()=>modelCatalog([{...role,ranks},{...role,model:'another',ranks:{coding:3}}])).toThrow('Invalid model role catalog');
 });
-it('names at most as many models as one owner reorder may list, so every ranked tag can be reordered',()=>{
- const rows=(count:number)=>Array.from({length:count},(_,i)=>({model:'m'+i,provider:'p',harness:'codex',series:'s',ranks:{coding:i+1}}));
+it('ranks at most as many models under one tag as one owner reorder may list, without capping the catalogue',()=>{
+ const rows=(count:number,ranked=count)=>Array.from({length:count},(_,i)=>({model:'m'+i,provider:'p',harness:'codex',series:'s',...(i<ranked?{ranks:{coding:i+1}}:{})}));
  const full=modelCatalog(rows(MODEL_CATALOGUE_MAX));
  expect(modelRankingInput.safeParse({tag:'coding',models:modelRankings(full)[0]!.models}).success).toBe(true);
  expect(()=>modelCatalog(rows(MODEL_CATALOGUE_MAX+1))).toThrow(/^Invalid model role catalog$/);
+ // Unranked rows do not count: a long existing catalogue, or a full ranking plus an adapter-only model, stays valid.
+ expect(modelCatalog(rows(MODEL_CATALOGUE_MAX+1,0))).toHaveLength(MODEL_CATALOGUE_MAX+1);
+ expect(modelCatalog(rows(MODEL_CATALOGUE_MAX+1,MODEL_CATALOGUE_MAX))).toHaveLength(MODEL_CATALOGUE_MAX+1);
+ // The bound is per tag: two tags may each rank a full reorder's worth.
+ const split=Array.from({length:MODEL_CATALOGUE_MAX*2},(_,i)=>({model:'m'+i,provider:'p',harness:'codex',series:'s',ranks:i<MODEL_CATALOGUE_MAX?{coding:i+1}:{review:i+1}}));
+ expect(modelCatalog(split)).toHaveLength(MODEL_CATALOGUE_MAX*2);
 });
