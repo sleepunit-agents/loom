@@ -42,7 +42,11 @@ case "${1:-}" in
     [ $# -eq 3 ] || { echo "usage: $0 --range BASE HEAD" >&2; exit 2; }
     # Not inline in the for: a failing substitution there (a SHA the clone
     # lacks) would check zero commits and pass.
-    shas=$(git rev-list "$2..$3")
+    if [[ "$2" == --root ]]; then
+      shas=$(git rev-list "$3")
+    else
+      shas=$(git rev-list "$2..$3")
+    fi
     missing=0
     for sha in $shas; do
       if [ "$(git log -1 --format='%p' "$sha" | wc -w)" -gt 1 ] &&

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Git copies this hook into a fresh clone in a build house, including one
+# checking out an existing PR. Repositories opt in with the range checker.
+set -eu
+checker="$(git rev-parse --show-toplevel)/scripts/check-signoff.sh"
+[[ -f "$checker" ]] || exit 0
+while read -r local_ref head remote_ref base; do
+  [[ "$head" =~ ^0+$ ]] && continue # deletion sends no commits
+  if [[ "$base" =~ ^0+$ ]]; then
+    # A new loom branch starts at next. Use the remote's default for
+    # checkouts without next, and check all history on an empty remote.
+    base=$(git rev-parse --verify --quiet "refs/remotes/$1/next^{commit}" ||
+           git rev-parse --verify --quiet "refs/remotes/$1/HEAD^{commit}" ||
+           echo --root)
+  fi
+  bash "$checker" --range "$base" "$head" || {
+    echo "Push refused: sign-off check failed for $remote_ref." >&2
+    exit 1
+  }
+done
