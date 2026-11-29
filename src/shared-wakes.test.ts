@@ -5,7 +5,7 @@ import {and,eq,like} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import {bodyConversationClient} from './runtime/conversation-client.js';
-import {handoffWatchId,memberChain,wakeChain,wakeFacts,fireHandoffWatch,drawWake,setHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {handoffWatchId,memberChain,wakeChain,wakeFacts,wakesInHour,fireHandoffWatch,drawWake,setHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {logTrigger} from './core/tempo/triggers.js';
 import {lateMailJoins} from './shared-place-mail.js';
 import {mergeTargetFor} from './apps/merge-target.js';
@@ -49,7 +49,7 @@ const parsed=(row:{chain:string|null;chainStartedAt:string|null;onWordKind:strin
 const memberMessage=(f:F)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'),eq(s.inbox.fromKind,'person'))).get()!;
 const markers=(f:F)=>f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.sender,'loom'),like(s.messages.clientId,'wake:%'))).all();
 /** Hand a build session off from the parent body, run it to its end with a reply, and wait for its wake. */
-async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:string,token=bodyCredentials.body,mark='c'){
+async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:string,token=bodyCredentials.body,mark='c',exitCode=0){
  const response=await f.call('handoff',{role:'build',label:'Build the fictional pump page',clientId,words:'Open a pull request for t-1.'},clientId,token);
  expect(response.status,await response.clone().text()).toBe(200);
  const child=(await response.json()).value.conversation as string;
@@ -66,7 +66,7 @@ async function handOffAndEnd(f:Awaited<ReturnType<typeof roleFixture>>,clientId:
  clean.push(()=>sdk.close());
  expect((await sdk.takeAndAccept(async()=>{})).accepted).toBe(1);
  await sdk.reply({clientId:'done',words:'Opened a fictional pull request.',model:'builder'});
- const finish=await f.root.http.request('/api/runtime/finish',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.runner},body:JSON.stringify({id:'finish-'+clientId,input:{job:assignment.id,exitCode:0,logTail:''}})});
+ const finish=await f.root.http.request('/api/runtime/finish',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.runner},body:JSON.stringify({id:'finish-'+clientId,input:{job:assignment.id,exitCode,logTail:''}})});
  expect(finish.status).toBe(200);
  const marker=await committed(f,()=>markers(f).find(row=>wakeFacts(row)?.session===child),'the session\'s wake marker');
  return {child,brief,marker,job:assignment.id};
@@ -187,6 +187,21 @@ it('caps the reply of a session that exits cleanly',async()=>{
  expect(wakeFacts(marker)).toMatchObject({capped:true});
  const mail=f.db.select().from(s.inbox).where(eq(s.inbox.id,marker.inboxItem!)).get()!;
  expect(memberChain(f.db,cv,[mail.id])).toBeUndefined();
+ // The relayed reply was the wake, counted once; its clean end is not counted again.
+ expect(wakesInHour(f.db,cv.id,new Date(f.clock.now()).toISOString())).toBe(WAKES_PER_HOUR+1);
+});
+
+it('counts a relayed reply and a separate failed end as two wakes, a clean end as one',async()=>{
+ const f=await roleFixture();
+ await f.send('Build t-1, then t-2.','start');
+ const cv=f.root.services.conversations.conversation(f.thread.conversation),now=()=>new Date(f.clock.now()).toISOString();
+ const clean=await handOffAndEnd(f,'build-clean');
+ expect(wakeFacts(clean.marker)).toMatchObject({event:'ended',outcome:'done'});
+ expect(wakesInHour(f.db,cv.id,now())).toBe(1);
+ const failed=await handOffAndEnd(f,'build-failed',bodyCredentials.body,'d',1);
+ expect(wakeFacts(failed.marker)).toMatchObject({event:'ended',session:failed.child});
+ // The failed session's reply is one wake and loom's end mail about its failure another.
+ expect(wakesInHour(f.db,cv.id,now())).toBe(3);
 });
 
 it('makes a wake that arrives during a running turn wait for that turn',async()=>{
@@ -265,6 +280,11 @@ it('wakes a member\'s conversation once when a watched pull request merges, on t
  expect(marker.map(wakeFacts)).toMatchObject([{event:'merged',number:7,change:'github:fictional/pump#7',trigger:id,word:'alice',chainAt:anchor.at}]);
  expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,f.thread.conversation),eq(s.turns.kind,'wake'))).all()).toHaveLength(1);
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
+ // The marker is a thread message as any other: the thread's activity is its time, and it is what last named the pull request.
+ const thread=f.db.select().from(s.threads).where(eq(s.threads.id,f.thread.id)).get()!;
+ expect(thread.lastAt).toBe(marker[0].at);
+ expect(f.db.select().from(s.threadRefs).where(and(eq(s.threadRefs.thread,f.thread.id),eq(s.threadRefs.ref,'github:fictional/pump#7'))).get()?.messageSeq).toBe(marker[0].seq);
+ expect(f.db.select().from(s.threadRefs).where(and(eq(s.threadRefs.thread,f.thread.id),eq(s.threadRefs.ref,id))).get()?.messageSeq).toBe(marker[0].seq);
  // The member's page reads the marker as a wake, with no words.
  const read=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.member},
   body:JSON.stringify({query:`{commsMessages(thread:${JSON.stringify(f.thread.id)}){kind sender words wake{event number change trigger word chainAt}}}`})});
