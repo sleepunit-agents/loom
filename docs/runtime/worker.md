@@ -1476,14 +1476,33 @@ at once (`pick`), never pair by pair, so neither the order placements are
 looked at in nor the machines' order changes the answer:
 
 1. Take the best score among them.
-2. Of those scoring at least best / 1.25 (`MODEL_ORDER_BAND`), the earliest
-   model in the agent's list. A later model wins only when no earlier one comes
-   within the band of the best.
+2. Keep placements scoring at least best / 1.25 (`MODEL_ORDER_BAND`). Among
+   those, prefer the smallest catalogue rank for the job's purpose. Rank 1
+   comes first, followed by larger ranks, then models without that rank. Ties
+   follow the agent's model order. If every eligible model lacks a purpose
+   rank, this preserves the existing order.
 3. Then the higher score.
 4. Then the machine's place in the agent's order.
 5. Then the account id in byte order.
 
-House programs have no account and go by machine order alone.
+The initial ranks come from each model's `ranks` in program.json's
+`modelCatalogue`, or from the installation adapter on older households.
+The catalogue names at most 256 models, the most one reorder may list.
+An owner can reorder a tag on the Subscriptions brick. Only the owner's own
+answer allows that approval card, never a program credential, whatever it was
+granted. Answering it records the order in the household database. It takes effect on the next
+placement and keeps newly added models in their configured rank slots.
+Schema 61 retains `agent_models.position` as the fallback because two agents
+can have different pre-upgrade orders. The same rows still decide which
+models each agent may use.
+
+Build handoffs use the coding rank. Frozen and cold reviews use the review
+rank. Other named handoffs use the single purpose tag they select, defaulting
+to review. A ranked tag that also names a model, such as `codex`, counts as a
+purpose; a ranked tag that names no model comes first, so `codex, planning`
+uses the planning rank. Ordinary jobs use chat. The winning decision row names the model,
+purpose and rank when it takes a ranked model. House programs have no account
+and go by machine order alone.
 
 What the step guarantees and what it does not: it spreads a burst over
 accounts with comparable scores, and it makes a start that no reading shows

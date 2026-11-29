@@ -44,6 +44,9 @@ it('first install publishes a private prepared inventory and the ordinary startu
  const opened=vi.mocked(fs.openSync).mock.results[openIndex].value,openAt=vi.mocked(fs.openSync).mock.invocationCallOrder[openIndex],holderAt=vi.mocked(startSharedHolder).mock.invocationCallOrder.at(-1)!;
  expect(vi.mocked(fs.fsyncSync).mock.calls.some(([fd],index)=>fd===opened&&vi.mocked(fs.fsyncSync).mock.invocationCallOrder[index]>openAt&&vi.mocked(fs.fsyncSync).mock.invocationCallOrder[index]<holderAt)).toBe(true);
  expect(program.secretHolder).toBe(true);
+ expect(program.modelCatalogue.map((row:{model:string;ranks:{coding:number}})=>[row.model,row.ranks.coding])).toEqual([
+  ['gpt-6.2-astra',1],['gpt-6.1-sol',2],['gpt-6-astra',3],['gpt-6-luna',4],
+ ]);
  expect(await secretPost(app.url,'set',{id:randomUUID(),name:'EXAMPLE',mode:'add',value:secretValue})).toEqual({ok:true,value:{saved:true}});
  const holderDb=new Database(join(home,'secret-holder/holder.db'),{readonly:true});try{const row=holderDb.prepare('SELECT ciphertext FROM holder_values WHERE name=?').get('EXAMPLE') as {ciphertext:Buffer};expect(row.ciphertext.includes(Buffer.from(secretValue))).toBe(false);}finally{holderDb.close();}
  for(const name of readdirSync(home).filter(name=>name.startsWith('loom.db')))expect(readFileSync(join(home,name)).includes(Buffer.from(secretValue))).toBe(false);

@@ -493,6 +493,8 @@ function tell(change: string, input: Rec, context: CardContext): Told | undefine
         field('Machines, in order', 'boxes', value => numbered(strings(value).map(machineName))), field('Ports its house may open', 'ports', ports)]);
       return { title: (isNew ? 'Set how ' : 'Change how ') + name(input.agent) + ' runs' + (input.houseFile === '' ? ', in the core house with no Housefile of its own' : ''), ...told };
     }
+    case 'modelRanking': return { title: 'Rank models for ' + str(input.tag),
+      ...changes(before, [field('Models, in order', 'models', value => numbered(strings(value)))]) };
     case 'models': {
       const told = changes(before, [field('Models, in order', 'models', value => numbered(strings(value)))]);
       return { title: 'Change the models ' + name(input.agent) + ' may use', ...told };

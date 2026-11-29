@@ -134,6 +134,25 @@ After the initial scan the ordinary idle polls and job heartbeats maintain healt
 
 ## Configured model roles
 
+A household can set `modelCatalogue` in program.json. Each entry names its model,
+provider, harness and series. Its optional `ranks` object maps tags to positive
+integer positions, for example `"ranks":{"coding":1,"review":3}`. Smaller
+numbers come first. Within a tag each position belongs to one model. A work role
+can select `"tags":["codex","coding"]` to admit native Codex models carrying
+the coding rank. All tags in that selector must match. A legacy model or
+provider selector can independently admit a model. Agent model permissions
+still apply.
+
+A work role's tags may also name a model family (`gemini` admits `agy` models).
+A named handoff's models are ordered by the one role tag that names a ranked
+purpose rather than a model, for example `"tags":["codex","planning"]` ranks by
+`planning`; a build handoff ranks by `coding`, reviews by `review`, ordinary
+work by `chat`.
+
+When program.json has `modelCatalogue` and the installation also has an
+adapter, the catalogue comes first and wins for each model it names; models
+only the adapter names follow it. Without that program field the server uses
+the installation's existing adapter.
 The server entry can parse a JSON array with modelCatalogJson from
 src/runtime/model-catalog.ts, then supply the resulting snapshot through
 sharedRoot's modelRoles callback. Each record explicitly names model, provider,

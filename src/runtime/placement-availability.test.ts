@@ -4,6 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { createDataSchema } from '../core/data/database.js';
 import { agents, members, memberAgents, boxes, boxFacts, agentBoxes, agentModels, jobs, modelAccounts, modelAccountWindows, modelAccountBoxes, modelAccountLogins } from '../core/data/schema.js';
+import { eligibleModels, workRoleCatalog } from './work-roles.js';
 import { placeByFamily } from './review-families.js';
 import { decidePlacement, HOLD_WAIT_REASON, MODEL_ORDER_BAND, pick, QUOTA_REFRESH_REASON, START_SCORE_STEP, type Workable } from './placement.js';
 
@@ -144,6 +145,27 @@ it('keeps an earlier model unless a later one is clearly more available', () => 
   // Codex at 2.0 against 1.4 is past the band: the later model wins.
   db.update(modelAccountWindows).set({ usage: 0 }).where(eq(modelAccountWindows.account, 'codex')).run();
   expect(decidePlacement(db, input).placement).toMatchObject({ model: 'gpt-x', account: 'codex' });
+});
+
+it('takes a newly allowed higher-ranked model for the same tag-selected role inside the band', () => {
+  const { db, account } = household();
+  account('claude', 'anthropic', 0.3, 0.5);
+  account('codex', 'openai', 0.2, 0.5);
+  const [role] = workRoleCatalog.parse([{ agent: 'art', id: 'build', description: 'Build', tags: ['coding'] }]);
+  const catalog = [{ ...roles[2], ranks: { coding: 2, review: 1 } }];
+  const place = (purpose: 'coding' | 'review') => decidePlacement(db, {
+    ...input, purpose, roles: eligibleModels(role, catalog, new Set(['codex', 'claude'])),
+  });
+  expect(place('coding').placement?.model).toBe('gpt-x');
+  catalog.push({ ...roles[0], model: 'new-x', ranks: { coding: 1, review: 2 } });
+  expect(place('coding').placement?.model).toBe('gpt-x'); // The agent must allow the model.
+  db.insert(agentModels).values({ agent: 'art', model: 'new-x', position: 3 }).run();
+  expect(place('coding')).toMatchObject({ placement: { model: 'new-x' }, decision: [
+    { outcome: 'taken', reason: expect.stringContaining('new-x at coding rank 1') }, { outcome: 'passed' },
+  ] });
+  expect(place('review').placement?.model).toBe('gpt-x');
+  db.update(modelAccountWindows).set({ usage: 0 }).where(eq(modelAccountWindows.account, 'codex')).run();
+  expect(place('coding').placement?.model).toBe('gpt-x'); // The higher rank lies outside the band.
 });
 
 it('never lets a score overrule a hard rule or a preference', () => {

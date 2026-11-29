@@ -35,11 +35,12 @@ const detail = (over: object = {}) => ({ __typename: 'RuntimeAccountDetail', lab
 const summary = { __typename: 'RuntimeAccountSummary', label: 'Shared account', level: 'almost full' };
 const week = { window: 'week', resetsAt: later, usage: 0.3, unattributed: 0.05, agents: [{ key: 'art', title: 'art', share: 0.2, href: null }], triggers: [{ key: null, title: 'No visible trigger', share: 0.2, href: null }],
   conversations: [{ key: 'cv-fence-1', title: 'Fence talk', share: 0.2, href: '/p/comms-preview/conversation/cv-fence-1' }] };
-type World = { accounts?: object[] | null; setup?: object | null; loading?: boolean };
+type World = { accounts?: object[] | null; setup?: object | null; owner?: boolean; rankings?: object[] | null; loading?: boolean };
 const answer = (w: World = {}) => feed.mockImplementation((query: string, variables?: object, options?: { pause?: boolean }) => {
   if (options?.pause || w.loading) return { status: 'loading' };
   if (query.startsWith('query RuntimeModelAccounts')) return w.accounts === null ? { status: 'error' } : { status: 'live', data: { deskTime: { timezone: 'UTC' }, agents: [{ id: 'art', removedAt: null }, { id: 'gone', removedAt: recent }],
     agentModels: [{ agent: 'art', model: 'big-one', position: 0 }, { agent: 'art', model: 'small-one', position: 1 }, { agent: 'gone', model: 'hidden-one', position: 0 }], modelAccounts: w.accounts ?? [detail(), summary] } };
+  if (query.includes('modelRankings')) return { status: 'live', data: { modelRankings: w.rankings ?? null, householdSetup: w.owner ? { __typename: "HouseholdSetup" } : null } };
   if (query.includes('subscriptionSetup')) return { status: 'live', data: { subscriptionSetup: w.setup === undefined ? { member: 'sam', providers: ['acme', 'other'], machines: [{ id: 'box-2', name: 'Attic' }, { id: 'box-1', name: 'Den' }] } : w.setup } };
   if (query.startsWith('query WeeklySubscriptions')) { expect(variables).toEqual({ detailId: 'account-1' }); return { status: 'live', data: { modelAccounts: [{ id: 'account-1', label: 'Main subscription', weeklyUsage: [week] }] } }; }
   throw new Error('A read the subscriptions brick should not make: ' + query);
@@ -59,7 +60,7 @@ it('lists accounts by service in the desktop\'s words: a full account with its s
   await draw('primary');
   for (const words of ['2 subscriptions · 1 almost full · 1 sign-in needed', // A service is a small heading with its count and level; an account is a row: its label, a quiet line, its level.
     'acme', '1 · plenty · Sign-in needed', 'Main subscription', 'sam · 1 signed in · 1 needs attention', 'plenty',
-    'Shared summaries', '1 · almost full', 'Shared account', 'almost full', 'big-one · Primary, small-one']) expect(shown(), words).toContain(words);
+    'Shared summaries', '1 · almost full', 'Shared account', 'almost full', 'Fallback model order', 'big-one → small-one']) expect(shown(), words).toContain(words);
   expect(shown()).not.toContain('hidden-one');
   expect(placed()).toEqual([{ brick: 'agent', params: { agent: 'art' } }]);
   expect(sent).not.toHaveBeenCalled();
@@ -182,4 +183,39 @@ it('flags itself when another sign-in is needed, and is headed by its name', asy
   expect(raised).toHaveBeenCalledWith('Sign-in needed');
   expect(bricks.subscriptions.title({})).toBe('Subscriptions');
   expect(bricks.subscriptions.sub({})).toBe('');
+});
+
+it('files one proposed order for the selected tag and keeps the current rank visible while the card waits', async () => {
+  answer({ owner: true, rankings: [{ tag: 'coding', models: ['first', 'second'], ranks: [3, 17] }, { tag: 'review', models: ['only'], ranks: [7] }] });
+  vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+    const body = JSON.parse(init.body);
+    sent(url, body.input, body.id);
+    return { ok, json: async () => ({ ok, value: { state: 'pending' } }) };
+  });
+  await draw('primary');
+  await press('Reorder models');
+  expect(buttons().find(b => said(b) === 'Propose ranking')?.props.disabled).toBe(true);
+  await act(async () => buttons().find(b => b.props['aria-label'] === 'Move second up')!.props.onClick());
+  expect(shown()).toContain('second3');
+  expect(shown()).toContain('first17');
+  ok = false;
+  await press('Propose ranking');
+  expect(reported).not.toHaveBeenCalled();
+  ok = true;
+  await press('Propose ranking');
+  expect(sent.mock.calls[1]).toEqual(sent.mock.calls[0]);
+  expect(sent.mock.calls[1].slice(0, 2)).toEqual(['/api/household/propose', {
+    change: 'modelRanking', input: { tag: 'coding', models: ['second', 'first'] }, why: expect.any(String),
+  }]);
+  expect(reported).toHaveBeenCalledWith('rankModels', {});
+  expect(shown()).toContain('Review the change in the Inbox.');
+  expect(shown()).toContain('first3second17');
+});
+
+it('has no ranking editor when loom withholds the owner read', async () => {
+  answer({ rankings: [{ tag: 'chat', models: ['first', 'second'], ranks: [3, 17] }] });
+  await draw('primary');
+  expect(shown()).not.toContain('Reorder models');
+  expect(shown()).toContain('Model rankings by kind of work');
+  expect(shown()).toContain('chatfirst3second17');
 });

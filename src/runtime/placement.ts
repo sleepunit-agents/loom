@@ -12,7 +12,7 @@ import { sharedSharing } from '../shared-sharing.js';
 
 /** `tag` is the operator's word for what kind of model this is within its family, such as best, normal or low.
  * Work that wants a tag runs on any allowed model carrying it, whichever family has room. */
-export interface ModelRole { model: string; provider: string; harness: string; series: string; tag?: string }
+export interface ModelRole { model: string; provider: string; harness: string; series: string; tag?: string; ranks?: Record<string, number> }
 export interface Placement { box: string; model: string; account: string; harness: string }
 
 /** Both reported and owner-labelled capabilities describe the worker. */
@@ -24,10 +24,14 @@ export function meetsNeed(facts: readonly string[], need: string): boolean {
   });
 }
 
+/** The ranked tag a job's models are ordered by: coding, review, chat, or any other tag the catalogue ranks. */
+export type ModelPurpose = string;
+
 interface PlacementInput {
   agent: string; now: string; roles: readonly ModelRole[]; needs?: readonly string[]; prefers?: readonly string[];
-  /** A model name or a tag carried by an allowed model. */
+  purpose?: ModelPurpose;
   eligibleBoxes?: ReadonlySet<string>;
+  /** A model name or a tag carried by an allowed model. */
   wants?: string | null;
   /** Machines that advertised the clock-program protocol on their most recent poll. */
   programBoxes?: ReadonlySet<string>;
@@ -50,7 +54,7 @@ const signedOutReason = 'An account for an allowed model is signed out on this m
 /** One model and account placement looked at on a machine: its availability score and worst window (quota.ts,
  * availability), or why it was ruled out. Account is the account's id; the job read shows its label. */
 export interface PlacementOption { model: string; account: string; score: number | null; window: string | null; out?: string }
-export type Workable = { placement: Placement; score: number; window: string; order: number; boxOrder: number };
+export type Workable = { placement: Placement; score: number; window: string; rank?: number; order: number; boxOrder: number };
 /** Why a machine with a signed-in account could not start the job for quota, worst first: a window too full, every
  * account with room held by a recent limit, no current reading. Decided from each placement's state, never from words. */
 type QuotaWait = 'full' | 'held' | 'refresh';
@@ -63,7 +67,7 @@ export type Decision = { box: string; outcome: 'taken' | 'passed'; reason: strin
 
 /** How many placements a machine's decision row keeps; the rest are summed up in its reason. */
 export const OPTIONS_KEPT = 12;
-/** The agent's model order holds among placements within this factor of the most available one: a later model
+/** The purpose rank and then the agent's model order hold among placements within this factor of the most available one: a later model
  * wins only when no earlier one comes within it (pick). */
 export const MODEL_ORDER_BAND = 1.25;
 /** What each start on an account since its last reading takes off its score, so that a burst of starts read
@@ -72,14 +76,17 @@ export const START_SCORE_STEP = 0.2;
 const rounded = (score: number | null) => score === null ? null : Math.round(score * 1000) / 1000;
 const text = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 /** The one placement to take from a set of workable ones, whatever order they come in: the best score among them;
- * then, of those scoring at least best / MODEL_ORDER_BAND, the earliest model in the agent's order; then the higher
+ * then, of those scoring at least best / MODEL_ORDER_BAND, the smallest purpose rank, then the earliest model in the agent's order; then the higher
  * score; then the machine's place in the agent's order; then the account id in byte order. It reads the set as a
  * whole, never pairs of it: a pairwise band is not transitive (1.0, 1.2 and 1.45 would go round in a circle). */
 export function pick(workable: readonly Workable[]): Workable | undefined {
   if (!workable.length) return undefined;
   const best = Math.max(...workable.map(one => one.score));
-  return workable.filter(one => one.score >= best / MODEL_ORDER_BAND).reduce((a, b) =>
-    (b.order - a.order || a.score - b.score || b.boxOrder - a.boxOrder || text(b.placement.account, a.placement.account)) < 0 ? b : a);
+  return workable.filter(one => one.score >= best / MODEL_ORDER_BAND).reduce((a, b) => {
+    if (a.rank !== b.rank) return (b.rank ?? Infinity) < (a.rank ?? Infinity) ? b : a;
+    const tie = b.order - a.order || a.score - b.score || b.boxOrder - a.boxOrder || text(b.placement.account, a.placement.account);
+    return tie < 0 ? b : a;
+  });
 }
 
 /** How many jobs were claimed on each account after its latest window reading: starts the readings cannot show yet. */
@@ -180,6 +187,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
     let readingFailed = false;
     const options: PlacementOption[] = [], workable: Workable[] = [];
     roles.forEach((role, order) => {
+      const rank = role.ranks?.[input.purpose ?? 'chat'];
       const enabled = accounts.filter(account => account.provider === role.provider && bindings.some(binding => binding.account === account.id && binding.box === id));
       for (const account of enabled) {
         const login = logins.find(row => row.account === account.id && row.box === id && row.harness === role.harness);
@@ -227,7 +235,7 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
         // Each start since the last reading spends room the reading cannot show yet.
         const scored = Math.max(0, score.score - START_SCORE_STEP * (starts.get(account.id) ?? 0));
         option.score = rounded(scored); option.window = score.window;
-        workable.push({ placement: { box: id, model: role.model, account: account.id, harness: role.harness }, score: scored, window: score.window!, order, boxOrder });
+        workable.push({ placement: { box: id, model: role.model, account: account.id, harness: role.harness }, score: scored, window: score.window!, rank, order, boxOrder });
       }
     });
     const best = pick(workable);
@@ -253,9 +261,11 @@ export function decidePlacement(db: DataDatabase, input: PlacementInput): { plac
     if (candidate.missingPreferred.length) facts = `Missing preferred facts: ${describeFacts(candidate.missingPreferred)}. `;
     else if (input.prefers?.length) facts = `Matches preferred facts: ${describeFacts(input.prefers)}. `;
     const tail = more(candidate.options);
-    if (candidate === winner) return { box, outcome: 'taken', ...kept(candidate.options), reason: facts + (chosen
+    if (candidate === winner) return { box, outcome: 'taken', ...kept(candidate.options), reason: facts + (chosen?.rank !== undefined
+      ? `Took ${chosen.placement.model} at ${input.purpose ?? 'chat'} rank ${chosen.rank} within the availability band.` : chosen
       ? 'The most available placement among equally preferred eligible machines.' : "First in the agent's order among equally preferred eligible machines.") + tail };
     const order = candidate.missingPreferred.length && !winner!.missingPreferred.length ? 'Another eligible machine meets every preference.'
+      : chosen?.rank !== undefined ? 'Another eligible machine was preferred by purpose rank and availability.'
       : candidate.workable ? 'Another eligible machine has a more available placement, or one earlier in the agent\'s order.' : "Another eligible machine comes first in the agent's order.";
     return { box, outcome: 'passed', reason: facts + order + tail, ...kept(candidate.options) };
   });

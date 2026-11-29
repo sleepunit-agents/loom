@@ -2,12 +2,12 @@
  * from the authenticated runner; installed callers use this directly. Nothing
  * here executes a process, opens credentials or invents another transport. */
 import { PAIR_THREAD } from './pair-thread.js';
-import { frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewSession, reviewBriefExpired, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
+import { BUILD_ROLE, frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewSession, reviewBriefExpired, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
 import { familyOf, secondSeatFamilies } from '../core/conversations/review-loop.js';
 import { placeByFamily } from './review-families.js';
 import { handoffDeadline } from '../core/conversations/handoff-words.js';
 import { commsKeepDays } from '../core/data/comms-days.js';
-import {eligibleModels,roleRevision,type WorkRole} from './work-roles.js';
+import {eligibleModels,rolePurpose,roleRevision,type WorkRole} from './work-roles.js';
 import { Threads } from '../core/conversations/threads.js';
 import { lateMailWaits } from '../core/conversations/index.js';
 import { describePlace, jobRoom, othersMail } from '../shared-place-mail.js';
@@ -19,7 +19,7 @@ import type { DataDatabase } from '../core/data/database.js';
 import { agentModels, agentRunSettings, agentHousePorts, boxes, programFirings, changes, changeReviewRounds, jobNeeds, jobs, inbox, conversations, modelAccountBoxes, modelAccounts, threads, triggers } from '../core/data/schema.js';
 import { Jobs, workingIn, type Job } from './jobs.js';
 import { Machines } from './machines.js';
-import { decidePlacement, type ModelRole } from './placement.js';
+import { decidePlacement, type ModelPurpose, type ModelRole } from './placement.js';
 import type { WorkerRunPolicy } from './worker.js';
 import type { WorkerExitBy } from './job-exit.js';
 import type { JobFailure } from './job-failure.js';
@@ -27,6 +27,14 @@ import { SILENCE_MS } from './silence.js';
 import { rowsWritten } from '../core/data/rows-written.js';
 /** What loom records on a job on anybody else's word that no harness the agent has can run. */
 export const UNHELD_NOTE = 'Never started: this job is not working for the agent\'s owners, so it runs with loom\'s tools only, and none of its models has a harness that can enforce that limit. Give the agent a model that runs on Claude Code.';
+/** The purpose a job's models are ranked by: a review round or frozen review is review, a build handoff coding, another
+ * named handoff its role's purpose tag (rolePurpose), and ordinary work chat. */
+export function jobPurpose(job: {round?: boolean; frozen?: boolean; review?: boolean; role?: WorkRole}, catalog: readonly ModelRole[]): ModelPurpose {
+  if (job.round || job.frozen) return 'review';
+  if (!job.review) return 'chat';
+  if (job.role?.id === BUILD_ROLE) return 'coding';
+  return job.role ? rolePurpose(job.role, catalog) : 'review';
+}
 export class Dispatcher {
   readonly jobs: Jobs;
   readonly machines: Machines;
@@ -49,13 +57,13 @@ export class Dispatcher {
     const boxes=frozen?new Set([...this.reviewBoxes].filter(box=>this.frozenReviewBoxes.has(box))):this.reviewBoxes;
     return this.workRoles.filter(role=>role.agent===agent && (id===undefined || role.id===id)).map(role=>({
       id:role.id,description:role.description,revision:roleRevision(role),
-      ...this.reviewAvailability(agent,eligibleModels(role,this.roles(),this.nativeHarnesses),boxes),
+      ...this.reviewAvailability(agent,eligibleModels(role,this.roles(),this.nativeHarnesses),boxes,jobPurpose({frozen,review:true,role},this.roles())),
     }));
   }
-  reviewAvailability(agent:string, models=this.roles().filter(role=>role.harness==='codex'), boxes:ReadonlySet<string>=this.reviewBoxes) {
+  reviewAvailability(agent:string, models=this.roles().filter(role=>role.harness==='codex'), boxes:ReadonlySet<string>=this.reviewBoxes, purpose:ModelPurpose='review') {
     const settings=this.db.select().from(agentRunSettings).where(eq(agentRunSettings.agent,agent)).get();
     if (!settings) return {available:false};
-    const decision=decidePlacement(this.db,{agent,now:this.now(),roles:models,
+    const decision=decidePlacement(this.db,{agent,now:this.now(),roles:models,purpose,
       eligibleBoxes:boxes,needs:settings.gpu?['gpu']:[]});
     if (decision.placement) return {available:true};
     return decision.quotaWaitReason ? {available:false,reason:decision.quotaWaitReason} : {available:false};
@@ -155,7 +163,9 @@ export class Dispatcher {
           continue;
         }
         const policy = jobRoom(this.db, job);
-        const candidates:Parameters<typeof decidePlacement>[1] = { agent: job.agent, now: at, eligibleBoxes: round ? this.coldReviewBoxes : frozen ? new Set([...this.reviewBoxes].filter(one => this.frozenReviewBoxes.has(one))) : review ? this.reviewBoxes : undefined, roles: workRole ? eligibleModels(workRole,roles,this.nativeHarnesses) : review ? roles.filter(role=>role.harness==='codex') : roles, needs, prefers: job.prefers ?? [], wants: this.wants(job.conversation),
+        const candidates:Parameters<typeof decidePlacement>[1] = { agent: job.agent, now: at,
+          purpose: jobPurpose({round:!!round,frozen:!!frozen,review:!!review,role:workRole},roles),
+          eligibleBoxes: round ? this.coldReviewBoxes : frozen ? new Set([...this.reviewBoxes].filter(one => this.frozenReviewBoxes.has(one))) : review ? this.reviewBoxes : undefined, roles: workRole ? eligibleModels(workRole,roles,this.nativeHarnesses) : review ? roles.filter(role=>role.harness==='codex') : roles, needs, prefers: job.prefers ?? [], wants: this.wants(job.conversation),
           cannotRun: harness => this.cannotRun(harness, policy) };
         // Prefer an eligible runner that can publish native work events for this room.
         const pairing = cv?.venue==='loom' && PAIR_THREAD.test(cv.place||'') && this.pairingBoxes.size
