@@ -465,6 +465,16 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const again=reviewTargetFor(ctx.viewer,cv.agent,input);
    if(again.head!==target.head || again.change!==target.change)throw new OperationError('conflict','The pull request moved while the review was prepared; ask again');
    if(who==='build')confined(work,input,again);
+   // Write-time forge access and tickets are judged before any receipt is kept: a request that would be refused gets no
+   // durable success, the shared stop card's included.
+   const fetchRefused=self?.reviewFetch?.(target.repository.split('/')[0],cv.agent);
+   if(fetchRefused)throw new OperationError('unavailable',fetchRefused);
+   const tickets=[...new Set(input.tickets??[])];
+   if(tickets.length){
+    const readable=new Set(db.select({id:tasks.id}).from(tasks).where(and(inArray(tasks.id,tickets),taskVisibility(ctx.viewer).tasks!(getTableColumns(tasks)))).all().map(row=>row.id));
+    const unknown=tickets.filter(id=>!readable.has(id));
+    if(unknown.length)throw new OperationError('invalid','Unknown ticket: '+unknown.join(', '));
+   }
    // Two distinct oversized requests can both be prepared before either writes. The first files the stop card; the second
    // finds the loop stopped by that same card (same head, reason and conversation, loom's own), keeps its own retry key on
    // it and gets its receipt, rather than a conflict that every retry of it would then repeat.
@@ -482,14 +492,6 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    // And the loop: the same step of the same kind, or the request is asked again.
    const now=again.change?loopFor(work,again.change,input,who==='build').loop:undefined;
    if(JSON.stringify(now?[now.kind,now.step]:null)!==JSON.stringify(loop?[loop.kind,loop.step]:null))throw new OperationError('conflict','The review loop moved while the review was prepared; ask again');
-   const fetchRefused=self?.reviewFetch?.(target.repository.split('/')[0],cv.agent);
-   if(fetchRefused)throw new OperationError('unavailable',fetchRefused);
-   const tickets=[...new Set(input.tickets??[])];
-   if(tickets.length){
-    const readable=new Set(db.select({id:tasks.id}).from(tasks).where(and(inArray(tasks.id,tickets),taskVisibility(ctx.viewer).tasks!(getTableColumns(tasks)))).all().map(row=>row.id));
-    const unknown=tickets.filter(id=>!readable.has(id));
-    if(unknown.length)throw new OperationError('invalid','Unknown ticket: '+unknown.join(', '));
-   }
    if('escalation' in (prepared as object)){
     if(!target.change||!loop)throw new OperationError('conflict','The review loop changed; ask again');
     const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);

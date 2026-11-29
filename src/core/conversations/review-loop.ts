@@ -1,4 +1,5 @@
-import {lastChangeAnswer} from '../../apps/approval-answer.js';
+import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
+import {parseMergeTarget} from '../../apps/merge-target.js';
 /** Loom's own review loop for a pull request (docs/runtime/worker.md, "Frozen reviews", "The review loop"): the build
  * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge.
  * When they stop converging, or after the third round without CLEAR, loom calls a referee in a model family that has
@@ -255,10 +256,14 @@ export const MIGRATION_ASKS = 'The change carries a schema migration, so it is a
  * waits for green. */
 /** A payload overflow ends review admission durably in the owner's card, across subsequent pushes. */
 export const LOOP_STOPPED = 'Review loop stopped: ';
+/** The loop is stopped only by its own stop card: one whose request event carries the service's marker (loopStopCard),
+ * never by a card whose `why` merely starts with LOOP_STOPPED, which any request may write. The earliest such card for
+ * the change decides, so the reason is the same on every read. */
 export function stoppedLoop(db: DataDatabase, change: string): string | undefined {
-  const row = db.select({why:approvals.why}).from(approvals)
-    .where(and(eq(approvals.kind,'merge'),like(approvals.target,change+'@%'),like(approvals.why,LOOP_STOPPED+'%'))).limit(1).get();
-  return row?.why;
+  // The LIKE narrows the scan; `_` and `%` in a change id are wildcards there, so the exact test is parseMergeTarget's.
+  return db.select({why:approvals.why,target:approvals.target}).from(approvals)
+    .where(and(eq(approvals.kind,'merge'),like(approvals.target,change+'@%'),like(approvals.why,LOOP_STOPPED+'%'),loopStopCard(db,approvals.id)))
+    .orderBy(asc(approvals.askedAt),asc(approvals.id)).all().find(row=>parseMergeTarget(row.target)?.change===change)?.why;
 }
 export function loopMergeAllowance(db: DataDatabase, change: string, head: string, steps: readonly Step[] = loopSteps(db, change)): MergeAllowance {
   const row = db.select().from(changes).where(eq(changes.id, change)).get();
