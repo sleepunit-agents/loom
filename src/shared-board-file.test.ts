@@ -15,10 +15,10 @@ import * as s from './core/data/schema.js';
 import { FILE_CHUNK_BYTES, Notes, type NoteFileOpen } from './notes.js';
 import { sharedRoot } from './shared-root.js';
 import { sharedWeb } from './shared-web.js';
-import { changeFilePatches, GITHUB_PLACE_MS, limiter, UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
+import { changeFilePatches, GITHUB_PLACE_MS, limitedRead, limiter, UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
 import { githubListingReader } from './pieces/changes/github.js';
 import { githubFileReader, REPOSITORY_FILE_MAX } from './pieces/changes/github-file.js';
-import { boardFileFields, boardFileRoute, boardFiles, BUSY_WORDS, dispositionName, FILE_ANSWERS_MAX, FILE_ANSWERS_PER_MEMBER, FILE_GUARD_HEADERS, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
+import { BOARD_FILES_PER_DOCUMENT, boardFileFields, boardFileRoute, boardFiles, BUSY_WORDS, FILE_KEEP_PER_MEMBER, GITHUB_READS_PER_MEMBER, TOO_MANY_WORDS, dispositionName, FILE_ANSWERS_MAX, FILE_ANSWERS_PER_MEMBER, FILE_GUARD_HEADERS, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
 import { fileSource } from './pieces/files/source.js';
 import { markHidden } from './core/hidden-characters.js';
 import { isCleanLine } from './core/line-name.js';
@@ -315,8 +315,11 @@ it('keeps at most FILE_KEEP_ENTRIES files, a miss counted as one, and sweeps tho
   const f = fixture();
   let reads = 0;
   const files = boardFiles({ db: f.db, now: () => f.clock.now(), repository: async (_repo, _commit, path) => { reads++; return path === 'here.ts' ? { state: 'file', bytes: Buffer.from('here\n') } : { state: 'missing' }; } });
+  // Spread over enough members that no one of them reaches their own share (FILE_KEEP_PER_MEMBER).
+  const many = Math.ceil((FILE_KEEP_ENTRIES + 40) / FILE_KEEP_PER_MEMBER) + 1;
+  f.db.insert(s.members).values(Array.from({ length: many }, (_, i) => ({ id: `m${i}`, role: 'owner' as const, joinedAt: '2026-11-28T18:00:00Z' }))).run();
   const alice = { kind: 'member' as const, id: 'alice' };
-  for (let i = 0; i < FILE_KEEP_ENTRIES + 40; i++) expect(await files.describe(alice, { change, path: `none/${'x'.repeat(200)}-${i}.ts` })).toBeNull();
+  for (let i = 0; i < FILE_KEEP_ENTRIES + 40; i++) expect(await files.describe({ kind: 'member', id: `m${i % many}` }, { change, path: `none/${'x'.repeat(200)}-${i}.ts` })).toBeNull();
   expect(files.kept().files).toBe(FILE_KEEP_ENTRIES);
   expect(files.kept().bytes).toBeGreaterThan(0);
   // A miss is kept, as a file is: asked again, GitHub is not asked again.
@@ -482,18 +485,26 @@ it('cancels a GitHub read whole at its time, the credential\'s wait included: no
   const late = [files.describe(alice_, { change, path: 'slow/a.ts' }), patches.read(alice_, change, 'src/pump.ts')];
   await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
   expect((await Promise.all(late)).map(got => got && ('state' in got ? got.state : 'patch' in got ? 'patch' : got))).toEqual(['unavailable', expect.anything()]);
-  // A third slow one takes a place freed by the two that timed out, and times out in its turn.
+  // Their callers are answered, but both reads still wait on their credential: they keep their places. A third slow
+  // one waits for a place and does not start (its credential is not asked), and its caller is answered at 20 s.
+  expect(asked).toBe(2);
   const third = files.describe(alice_, { change, path: 'slow/c.ts' });
   await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
-  expect([(await third)?.state, running, sent]).toEqual(['unavailable', 0, []]);
+  expect([(await third)?.state, asked, running, sent]).toEqual(['unavailable', 2, 0, []]);
+  // The first two credentials arrive: those reads see their abort and stop, sending nothing, and give their places up.
+  // The third, still waiting, takes one; its slow credential is asked, and it times out in its turn.
+  for (const go of slow.splice(0)) go();
+  await vi.advanceTimersByTimeAsync(1);
+  expect([asked, running, sent]).toEqual([3, 0, []]);
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
+  for (const go of slow.splice(0)) go();
+  await vi.advanceTimersByTimeAsync(1);
   // Two quick ones now hold both places with a request each; a third waits for a place.
   const quick = [files.describe(alice_, { change, path: 'quick/a.ts' }), files.describe(alice_, { change, path: 'quick/b.ts' })];
   await vi.advanceTimersByTimeAsync(1);
   expect(running).toBe(2);
-  const waiting = files.describe(alice_, { change, path: 'quick/c.ts' });
-  await vi.advanceTimersByTimeAsync(1);
-  // The slow credentials arrive at last: the reads they belonged to are cancelled and send nothing.
-  for (const go of slow.splice(0)) go();
+  // Another member's: alice has her two (GITHUB_READS_PER_MEMBER), so a third of hers would be refused at once.
+  const waiting = files.describe({ kind: 'member', id: 'olive' }, { change, path: 'quick/c.ts' });
   await vi.advanceTimersByTimeAsync(1);
   expect([running, sent.some(path => path.includes('slow') || path.includes('/pulls/'))]).toEqual([2, false]);
   for (let turn = 0; turn < 10 && release.length; turn++) { release.shift()!(); await vi.advanceTimersByTimeAsync(1); }
@@ -591,3 +602,132 @@ it('answers at most four files at once for one member and sixteen in all, each p
   ended.abort();
   expect(closed).toBe(opened);
 });
+
+it('holds a GitHub place until the read itself has stopped: a read that ignores its abort keeps it, for file reads and patches alike', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const limit = limiter(1, 8), started: string[] = [], stop: Record<string, () => void> = {};
+  // A read that never looks at its signal: it ends only when told.
+  const deaf = (name: string) => () => { started.push(name); return new Promise<string>(done => { stop[name] = () => done(name); }); };
+  const a = limitedRead(limit, deaf('a')), b = limitedRead(limit, deaf('b'));
+  const failed = a.catch((error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
+  // A's caller is answered at its time, but A still runs: B has not started.
+  expect([await failed, started]).toEqual(['GitHub read too slow', ['a']]);
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS * 3);
+  expect(started).toEqual(['a']);
+  stop.a();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(started).toEqual(['a', 'b']);
+  stop.b();
+  expect(await b).toBe('b');
+  // The pull brick's patches use the same read: a patch read deaf to its abort holds the place from a file read too.
+  const f = fixture();
+  f.db.insert(s.changeFiles).values({ change, path: 'src/pump.ts', additions: 1, deletions: 0 }).run();
+  const shared = limiter(1, 8);
+  let fileStarted = false, endPatch = () => {};
+  const patches = changeFilePatches(f.db, () => new Promise(done => { endPatch = () => done([]); }), Date.now, shared);
+  const files = boardFiles({ db: f.db, limit: shared, repository: async () => { fileStarted = true; return { state: 'missing' }; } });
+  const alice_ = { kind: 'member' as const, id: 'alice' };
+  const patch = patches.read(alice_, change, 'src/pump.ts');
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
+  expect((await patch)?.state).toBe('unavailable');
+  const file = files.describe(alice_, { change, path: 'x.ts' });
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS);
+  expect(fileStarted).toBe(false);
+  endPatch();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fileStarted).toBe(true);
+  await file;
+});
+
+it('lets one member have at most two GitHub file reads running or waiting, counted until each has stopped, beside the shared limit', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const f = fixture();
+  const asked: string[] = [], release: (() => void)[] = [];
+  // Reads deaf to their abort, ended when told.
+  const files = boardFiles({ db: f.db, limit: limiter(2, 8), repository: (_repo, _commit, path) => { asked.push(path); return new Promise(done => release.push(() => done({ state: 'missing' }))); } });
+  const alice_ = { kind: 'member' as const, id: 'alice' }, olive_ = { kind: 'member' as const, id: 'olive' };
+  expect(GITHUB_READS_PER_MEMBER).toBe(2);
+  const mine = [files.describe(alice_, { change, path: 'a.ts' }), files.describe(alice_, { change, path: 'b.ts' })];
+  await vi.advanceTimersByTimeAsync(1);
+  // Her third is unavailable at once, sends nothing and is not kept; asking a file already being read joins it, free.
+  expect((await files.describe(alice_, { change, path: 'c.ts' }))?.state).toBe('unavailable');
+  const joined = files.describe(alice_, { change, path: 'a.ts' });
+  await vi.advanceTimersByTimeAsync(1);
+  expect([asked, files.of('alice'), files.kept().files]).toEqual([['a.ts', 'b.ts'], { files: 0, reads: 2 }, 0]);
+  // Another member is not refused: they wait for the shared limit.
+  const theirs = files.describe(olive_, { change, path: 'd.ts' });
+  // Past their time her callers are answered, but the reads still run: they still count against her.
+  await vi.advanceTimersByTimeAsync(GITHUB_PLACE_MS + 1);
+  expect((await Promise.all([...mine, joined])).map(got => got?.state)).toEqual(['unavailable', 'unavailable', 'unavailable']);
+  expect([files.of('alice').reads, (await files.describe(alice_, { change, path: 'e.ts' }))?.state, asked]).toEqual([2, 'unavailable', ['a.ts', 'b.ts']]);
+  // They stop: her count is given back, and olive's read takes a place.
+  release.shift()!(); release.shift()!();
+  await vi.advanceTimersByTimeAsync(1);
+  expect([files.of('alice').reads, files.of('olive').reads, asked]).toEqual([0, 1, ['a.ts', 'b.ts', 'd.ts']]);
+  release.shift()!();
+  await vi.advanceTimersByTimeAsync(1);
+  await theirs;
+  expect(files.of('olive').reads).toBe(0);
+});
+
+it('counts HEAD and as=image GitHub reads against the same per-member bound', async () => {
+  const f = fixture();
+  const asked: string[] = [], release: (() => void)[] = [];
+  const service = boardFiles({ db: f.db, limit: limiter(2, 8), repository: (_repo, _commit, path) => { asked.push(path); return new Promise(done => release.push(() => done({ state: 'file', bytes: PNG }))); } });
+  const route = boardFileRoute(service, request => ({ viewer: { kind: 'member', id: request.headers.get('x-who')! }, valid: () => true }), () => true);
+  const app = new Hono();
+  app.get('/f', c => route(c));
+  const ask = (path: string, as: string, method = 'GET', who = 'alice') => app.request('/f?' + new URLSearchParams({ change, path: `docs/${path}`, as }), { method, headers: { 'x-who': who } });
+  const tick = () => new Promise(go => setTimeout(go, 5));
+  // A HEAD and an image ask hold both of her reads.
+  const first = [ask('a.png', 'download', 'HEAD'), ask('b.png', 'image')];
+  await tick();
+  expect(service.of('alice').reads).toBe(2);
+  // A third of either kind is 503 at once and asks GitHub nothing.
+  for (const [path, as, method] of [['c.png', 'image', 'GET'], ['d.png', 'download', 'HEAD']] as const) {
+    const answer = await ask(path, as, method);
+    expect([answer.status, method === 'HEAD' ? null : ((await answer.json()) as { message: string }).message], path).toEqual([503, method === 'HEAD' ? null : 'File unavailable']);
+  }
+  expect(asked).toEqual(['docs/a.png', 'docs/b.png']);
+  for (const go of release.splice(0)) go();
+  expect((await Promise.all(first)).map(answer => answer.status)).toEqual([200, 200]);
+  expect(service.of('alice').reads).toBe(0);
+});
+
+it('keeps at most 64 files for one member, dropping their own oldest, never another member\'s', async () => {
+  const f = fixture();
+  let reads = 0;
+  const files = boardFiles({ db: f.db, now: () => f.clock.now(), repository: async () => { reads++; return { state: 'missing' }; } });
+  const alice_ = { kind: 'member' as const, id: 'alice' }, olive_ = { kind: 'member' as const, id: 'olive' };
+  for (let i = 0; i < 5; i++) await files.describe(olive_, { change, path: `olive/${i}.ts` });
+  for (let i = 0; i < FILE_KEEP_PER_MEMBER + 30; i++) await files.describe(alice_, { change, path: `alice/${i}.ts` });
+  expect([files.of('alice').files, files.of('olive').files, files.kept().files]).toEqual([FILE_KEEP_PER_MEMBER, 5, FILE_KEEP_PER_MEMBER + 5]);
+  // Olive's are all still kept (asked again, GitHub is not asked); alice's oldest are gone, her newest kept.
+  const before = reads;
+  for (let i = 0; i < 5; i++) await files.describe(olive_, { change, path: `olive/${i}.ts` });
+  await files.describe(alice_, { change, path: `alice/${FILE_KEEP_PER_MEMBER + 29}.ts` });
+  expect(reads).toBe(before);
+  await files.describe(alice_, { change, path: 'alice/0.ts' });
+  expect(reads).toBe(before + 1);
+});
+
+it('answers at most eight boardFile fields in one document: the ninth is null with an error and reads nothing', async () => {
+  const f = fixture();
+  const path = f.notes.filePath(NOTE, 'readme.md')!;
+  const ask = (count: number, at: string) => f.root.http.request('/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + alice },
+    body: JSON.stringify({ query: `{${Array.from({ length: count }, (_, i) => `f${i}:boardFile(agent:"art",note:${JSON.stringify(NOTE)},name:${JSON.stringify(at)}){state}`).join(' ')}}` }) })
+    .then(response => response.json() as Promise<{ data: Record<string, { state: string } | null>; errors?: { message: string; path: string[] }[] }>);
+  expect(BOARD_FILES_PER_DOCUMENT).toBe(8);
+  const nine = await ask(9, 'readme.md');
+  expect(Object.values(nine.data).filter(Boolean).map(got => got!.state)).toEqual(Array(8).fill('file'));
+  expect(nine.errors?.map(error => error.message)).toEqual([TOO_MANY_WORDS]);
+  expect(Object.values(nine.data).filter(got => got === null)).toHaveLength(1);
+  // The ninth opens nothing: a file made unreadable now would fail eight reads of a document, never a ninth.
+  rmSync(path);
+  const after = await ask(12, 'readme.md');
+  expect([Object.values(after.data).filter(got => got?.state === 'unavailable').length, after.errors?.filter(error => error.message === TOO_MANY_WORDS).length]).toEqual([8, 4]);
+  // The bound is per document: a new one is answered again.
+  expect(Object.keys((await ask(8, 'pump.ts')).data)).toHaveLength(8);
+});
+

@@ -10,7 +10,7 @@
  * 404 with the same body to the address. */
 import { and, eq, getTableColumns } from 'drizzle-orm';
 import type { Context as HonoContext } from 'hono';
-import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString, type GraphQLFieldConfigMap } from 'graphql/index.js';
+import { GraphQLBoolean, GraphQLError, GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString, type GraphQLFieldConfigMap } from 'graphql/index.js';
 import type { DataDatabase } from '../../core/data/database.js';
 import { changes } from '../../core/data/schema.js';
 import { markUnscoped } from '../../core/data/table-tracker.js';
@@ -64,7 +64,19 @@ function keptBody(bytes: Buffer): FileBody {
     } }, { highWaterMark: 0 });
   } };
 }
-type Kept = { until: number; got: RepositoryFile | 'unavailable'; bytes: number };
+/** `member`: whose ask read it, the one its place in `FILE_KEEP_PER_MEMBER` counts against. */
+type Kept = { until: number; got: RepositoryFile | 'unavailable'; bytes: number; member: string };
+
+/** GitHub reads of pull requests' files one member has running or waiting at once: 2, on top of the shared limit
+ * (`GITHUB_AT_ONCE` running and `GITHUB_WAITING_MAX` waiting for everyone, the pull brick's patches included). A read
+ * counts from its ask until it has stopped, past its caller's answer if it is slow to stop (file-patch.ts,
+ * `limitedRead`). Whatever asks it counts: `boardFile`, `as=image`, `as=download` and HEAD alike. Past it, the file is
+ * `unavailable` at once, nothing is sent and nothing kept. An ask that joins a read already under way for the same
+ * file sends nothing and counts nothing. */
+export const GITHUB_READS_PER_MEMBER = 2;
+/** Files one member's asks hold in the shared keep at most: 64 of `FILE_KEEP_ENTRIES`, a miss counted as one. A
+ * member's 65th drops their own oldest, never another member's. */
+export const FILE_KEEP_PER_MEMBER = 64;
 
 export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; repository?: RepositoryFileReader; now?: () => number;
   /** The GitHub limit shared with the pull brick's patches (file-patch.ts, `changeFilePatches`), so both together
@@ -74,7 +86,13 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
   const kept = new Map<string, Kept>(), asking = new Map<string, Promise<RepositoryFile | 'unavailable'>>();
   const limit = options.limit ?? limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX);
   let keptBytes = 0;
-  const drop = (key: string) => { const was = kept.get(key); if (was) { keptBytes -= was.bytes; kept.delete(key); } };
+  /** How many kept files each member's asks hold, and how many GitHub reads each has running or waiting. */
+  const keptBy = new Map<string, number>(), readsBy = new Map<string, number>();
+  const count = (counts: Map<string, number>, member: string, by: number) => {
+    const left = (counts.get(member) ?? 0) + by;
+    if (left > 0) counts.set(member, left); else counts.delete(member);
+  };
+  const drop = (key: string) => { const was = kept.get(key); if (was) { keptBytes -= was.bytes; kept.delete(key); count(keptBy, was.member, -1); } };
   const keep = (key: string, value: Kept) => {
     drop(key);
     // Expired entries go first, whatever was asked: nothing past its time is held for a key never asked again.
@@ -82,7 +100,11 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     for (const [old, entry] of kept) if (at >= entry.until) drop(old);
     // A file larger than all that may be kept is not kept.
     if (value.bytes > LISTING_KEEP_BYTES) return;
-    kept.set(key, value); keptBytes += value.bytes;
+    // A member at their share gives up their own oldest: one member's asks never push out another's.
+    if ((keptBy.get(value.member) ?? 0) >= FILE_KEEP_PER_MEMBER) {
+      for (const [old, entry] of kept) if (entry.member === value.member) { drop(old); break; }
+    }
+    kept.set(key, value); keptBytes += value.bytes; count(keptBy, value.member, 1);
     while ((keptBytes > LISTING_KEEP_BYTES || kept.size > FILE_KEEP_ENTRIES) && kept.size > 1) drop(kept.keys().next().value!);
   };
   const unavailable = (name: string): Got => ({ file: { state: 'unavailable', name, drawing: null, type: null, why: null, text: null, bytes: null, download: false }, body: null });
@@ -98,21 +120,27 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     return row && COMMIT.test(row.commit) ? row : null;
   }
 
-  /** One file at one commit: kept, being read for another ask, or read now; shared by every viewer. */
-  function fetchFile(repository: string, commit: string, path: string): Promise<RepositoryFile | 'unavailable'> {
+  /** One file at one commit: kept, being read for another ask, or read now for `member`; shared by every viewer. */
+  function fetchFile(member: string, repository: string, commit: string, path: string): Promise<RepositoryFile | 'unavailable'> {
     const key = JSON.stringify([repository, commit, path]), hit = kept.get(key);
     if (hit && now() < hit.until) return Promise.resolve(hit.got);
     if (hit) drop(key);
     const pending = asking.get(key);
     if (pending) return pending;
+    // The member's own bound, ahead of the shared one: past it nothing is sent, waits or is kept.
+    if ((readsBy.get(member) ?? 0) >= GITHUB_READS_PER_MEMBER) return Promise.resolve('unavailable');
+    count(readsBy, member, 1);
+    // The member's read counts until the shared limit gives its place up: when the read itself has stopped, or at
+    // once when the shared limit refuses it.
+    const theirs: GitHubLimit = work => { const held = limit(work), done = () => count(readsBy, member, -1); held.then(done, done); return held; };
     const read = options.repository!;
-    // Past its time the read is cancelled whole, the credential's included, before its place is given up (`limitedRead`).
-    const asked = limitedRead(limit, signal => read(`github:${repository}`, commit, path, signal)).then((got): RepositoryFile => {
+    // Past its time the read is cancelled whole, the credential's included; its place is held until it has stopped (`limitedRead`).
+    const asked = limitedRead(theirs, signal => read(`github:${repository}`, commit, path, signal)).then((got): RepositoryFile => {
       // A key counts what it holds as JavaScript does (two bytes a character), so a miss counts too.
-      keep(key, { until: now() + FILE_KEEP_MS, got, bytes: 2 * key.length + (got.state === 'file' ? got.bytes.byteLength : 0) });
+      keep(key, { until: now() + FILE_KEEP_MS, got, bytes: 2 * key.length + (got.state === 'file' ? got.bytes.byteLength : 0), member });
       return got;
     }, (error: unknown): 'unavailable' => {
-      if (error !== tooMany) keep(key, { until: now() + UNAVAILABLE_KEEP_MS, got: 'unavailable', bytes: 2 * key.length });
+      if (error !== tooMany) keep(key, { until: now() + UNAVAILABLE_KEEP_MS, got: 'unavailable', bytes: 2 * key.length, member });
       return 'unavailable';
     }).finally(() => asking.delete(key));
     asking.set(key, asked);
@@ -140,7 +168,7 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<'unavailable'>(done => { timer = setTimeout(() => done('unavailable'), PATCH_ANSWER_MS); timer.unref?.(); });
     let got: RepositoryFile | 'unavailable';
-    try { got = await Promise.race([fetchFile(at.repository, at.commit, source.path), late]); } finally { clearTimeout(timer); }
+    try { got = await Promise.race([fetchFile(viewer.id, at.repository, at.commit, source.path), late]); } finally { clearTimeout(timer); }
     if (got === 'unavailable') return unavailable(name);
     if (got.state === 'missing') return null;
     if (got.state === 'large') return { file: { state: 'file', name, drawing: 'download', type: 'application/octet-stream', why: 'large', text: null,
@@ -159,11 +187,21 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
       return file && cut && file.text !== null ? { ...file, text: excerpt(file.text) } : file;
     },
     get,
-    /** How much is kept, in files and bytes: for the tests. */
+    /** How much is kept, in files and bytes, and one member's share of it and of GitHub reads: for the tests. */
     kept: () => ({ files: kept.size, bytes: keptBytes }),
+    of: (member: string) => ({ files: keptBy.get(member) ?? 0, reads: readsBy.get(member) ?? 0 }),
   };
 }
 export type BoardFiles = ReturnType<typeof boardFiles>;
+
+/** `boardFile` fields one GraphQL document asks at most: 8, aliases included. The 9th and every one after it is
+ * null with an error saying why (`TOO_MANY_WORDS`), and reads nothing: a note's file is not opened nor hashed, GitHub
+ * is not asked. A board draws a file brick's file with one document each. */
+export const BOARD_FILES_PER_DOCUMENT = 8;
+export const TOO_MANY_WORDS = `Too many files asked in one request (at most ${BOARD_FILES_PER_DOCUMENT})`;
+/** How many `boardFile` fields each request's document has asked, by its context: one context a request
+ * (core/data/http.ts), forgotten with it. */
+const askedBy = new WeakMap<object, number>();
 
 const argNames = ['agent', 'note', 'name', 'change', 'path'] as const;
 /** Only the arguments given: a source names three or two of them. */
@@ -186,7 +224,10 @@ export function boardFileFields(service: BoardFiles): GraphQLFieldConfigMap<unkn
   return { boardFile: outsideRead({
     type, args,
     description: 'A file a `file` brick names, read when asked and not stored: a note\'s file, or a pull request\'s file at its head. Null for a file that is not there and for one the viewer may not read.',
-    resolve: (_source, values, { viewer }) => {
+    resolve: (_source, values, context) => {
+      const { viewer } = context, asked = (askedBy.get(context) ?? 0) + 1;
+      askedBy.set(context, asked);
+      if (asked > BOARD_FILES_PER_DOCUMENT) throw new GraphQLError(TOO_MANY_WORDS);
       // A note store is another database file, and a pull request's file is read from GitHub: never skippable.
       markUnscoped('a file brick\'s file');
       return service.describe(viewer, given(values as Record<string, unknown>), (values as { excerpt?: boolean | null }).excerpt === true);
