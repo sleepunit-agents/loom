@@ -23,7 +23,7 @@ import { OperationError } from '../operations/index.js';
 import type { CommsQueryPolicy } from './comms-query.js';
 import type { CommsMessages } from './messages.js';
 import { traceCutoff, traceDeadline, traceKeepUntil, traceKept } from './retention.js';
-import { reviewParent, reviewThread } from './review-place.js';
+import { frozenReview, reviewParent, reviewSession, reviewThread } from './review-place.js';
 import type { WordsKey } from './words.js';
 
 type Step = typeof jobTrace.$inferSelect;
@@ -55,7 +55,7 @@ export async function prepareJobTrace(service: CommsMessages, cv: typeof convers
   // Checked here, on the server, each time: the job is this conversation's own, and the conversation is a handoff
   // with a member whose result returns to that member's own open thread.
   const origin = () => cv.venue === 'handoff' && cv.member
-    && db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, job), eq(jobs.conversation, cv.id))).get() ? reviewThread(db, cv) : undefined;
+    && db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, job), eq(jobs.conversation, cv.id))).get() ? reviewThread(db, cv) ?? (frozenReview(cv) ? reviewSession(db, cv) : undefined) : undefined;
   if (!origin()) throw new OperationError('not-found', NO_TRACE);
   const kind = card.kind ?? 'tool', tool = kind === 'tool' ? card.tool : TRACE_KIND_TOOL[kind];
   if (tool.length > TRACE_TOOL_MAX || !isCleanLine(tool)) throw new OperationError('invalid', `A step's tool is one line of at most ${TRACE_TOOL_MAX} characters, with no control or invisible formatting characters.`);

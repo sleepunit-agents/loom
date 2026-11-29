@@ -161,7 +161,11 @@ it.each([
  expect(filed.findings).not.toContain('No findings');expect(filed.findings).not.toContain('pump');expect(filed.findings).not.toContain('Looks fine');
  if(verdict!=='NONE'){
   expect(words.startsWith(`Frozen review of acme/app@${head.slice(0,12)}: VERDICT ${verdict}.`)).toBe(true);
-  expect(filed.findings).toBe(`VERDICT ${verdict}. ${FROZEN_FINDINGS_SEALED}`);
+  // Loom's count of the answer's findings is its own line, and the loop's record of the round (review-loop.ts).
+  const major=mode==='blocking'?1:0;
+  expect(filed.findings).toBe(`VERDICT ${verdict}. Loom counted 0 CRITICAL, ${major} MAJOR, 0 MINOR and 0 NIT. ${FROZEN_FINDINGS_SEALED}`);
+  expect(filed).toMatchObject({kind:'review',step:1,seat:1,family:harness,critical:0,major,minor:0,nit:0,ruling:null});
+  expect(words).toContain(mode==='clear'?'Review loop: CLEAR on '+head.slice(0,12):'Review loop: fix what is real');
  }else{
   expect(words.startsWith(`Frozen review of acme/app@${head.slice(0,12)}: NO VERDICT.`)).toBe(true);
   const reason={'no-verdict':NO_VERDICT,'tree-changed':TREE_CHANGED,'no-tree':FROZEN_NO_TREE,'no-answer':FROZEN_NO_ANSWER} as Record<string,string>;
