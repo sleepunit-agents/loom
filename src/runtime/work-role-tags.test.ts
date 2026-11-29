@@ -16,6 +16,7 @@ it('keeps queued frozen roles through model additions, while preserving the othe
   const [role] = workRoleCatalog.parse([{ agent:'art', id:'review', description:'Review', models:['a','b'] }]);
   for (const revision of [roleRevision(role), frozenRoleRevision(role)]) {
     expect(matchesFrozenRole({...role, models:['a','extra','b']}, revision)).toBe(true);
+    expect(matchesFrozenRole({...role, models:['a','x','b','y']}, revision)).toBe(true);
     expect(matchesFrozenRole({...role, models:['a']}, revision)).toBe(false);
     expect(matchesFrozenRole({...role, providers:['different']}, revision)).toBe(false);
     expect(matchesFrozenRole({...role, description:'Different'}, revision)).toBe(false);

@@ -65,7 +65,7 @@ export function changeReviewFields(db: DataDatabase, words?: { key: WordsKey; no
           });
       };
       const result:{approval:string;words:string}[]=[];
-      for(const card of cards()){
+      for(const card of cards().sort((a,b)=>b.step-a.step)){
         if(!words)break;
         let expiry=Infinity;
         if(card.legacy&&!await legacyLoopCard(db,words.key,words.now,card,card.step,at=>{expiry=Math.min(expiry,at);}))continue;

@@ -212,10 +212,20 @@ export function reviewEndReason(job:Pick<typeof jobs.$inferSelect,'state'|'exitC
 /** A build can finish its fix after the parent's once-only watch fired on an earlier turn.
  * Tell the member when this turn received the last blocking round and never requested its successor.
  * Read the admitted verdict mail, not the build's reply or an assumption that GitHub already saw its push. */
-function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: string) {
+function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: typeof jobs.$inferSelect) {
   if (!cv.member || reviewRequest(cv)?.role?.id !== BUILD_ROLE) return;
   const { db } = service;
-  const received = db.select({ source: inbox.sourceId }).from(inbox).where(and(eq(inbox.job, job),
+  // Confirmed mail stays on the attempt that read it when a retry finishes the same turn.
+  const attempts = new Set([job.id]);
+  let parent = job.retryOf;
+  while (parent && !attempts.has(parent)) {
+    const prior = db.select({ retryOf: jobs.retryOf }).from(jobs)
+      .where(and(eq(jobs.id, parent), eq(jobs.conversation, cv.id))).get();
+    if (!prior) break;
+    attempts.add(parent);
+    parent = prior.retryOf;
+  }
+  const received = db.select({ source: inbox.sourceId }).from(inbox).where(and(inArray(inbox.job, [...attempts]),
     eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), like(inbox.sourceId, 'review:%'))).all();
   for (const { source } of received) {
     const child = db.select().from(conversations).where(eq(conversations.id, source!.slice('review:'.length))).get();
@@ -265,7 +275,7 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
       return worker+' returned no result for “'+cv.label+'”'+(placementReason?'. '+placementReason:' ('+reason+').');})();
   const deliver=await prepareSessionEnd(service,cv,thread,job,end.words+'\n\n'+said,facts);
   // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
-  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,id);}});
+  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,job);}});
 }
 
 /** A frozen review's ending, filed and relayed once its job has ended, whichever way it ended (Jobs.end tells loom of

@@ -244,6 +244,22 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  expect((await evidence(bodyCredentials.member,legacy.id))[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
  const imitation=f.root.services.approvals.request({...fields,conversation:continued.id,askedFrom:continued.id});
  expect(await evidence(bodyCredentials.member,imitation.id)).toEqual([]);
+ // A reused card keeps the evidence through its greatest marked step.
+ const reused=f.root.services.approvals.request({...fields,conversation:continued.id,askedFrom:continued.id});
+ f.root.services.approvals.retainLoopEvidence(reused.id,1);
+ f.root.services.approvals.retainLoopEvidence(reused.id,6);
+ expect((await evidence(bodyCredentials.member,reused.id))[0].words).toContain('Step 6 · referee');
+ // A thread wake points at the retained reply. Its own keep time governs those words.
+ const mail=mailed(f,first.receipt.conversation)[0];
+ const reply={thread:f.thread.id,seq:900,kind:'reply' as const,sender:'art',at:f.now(),
+   keepUntil:new Date(f.clock.now()+60_000).toISOString(),words:await f.key.seal(first.words),
+   run:first.assignment.id,clientId:mail.sourceId};
+ f.db.insert(s.messages).values(reply).run();
+ f.db.update(s.inbox).set({words:null,seq:null,thread:reply.thread,messageSeq:reply.seq,conversation:f.thread.conversation})
+   .where(eq(s.inbox.id,mail.id)).run();
+ expect((await evidence(bodyCredentials.member))[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
+ f.db.update(s.messages).set({keepUntil:f.now()}).where(and(eq(s.messages.thread,reply.thread),eq(s.messages.seq,reply.seq))).run();
+ expect((await evidence(bodyCredentials.member))[0].words).not.toContain('MUST-FIX src/pump.ts:10 a real defect.');
  // No fifth round from the session, and the rule is the owner's, not the loop's.
  const fifth=await f.ask({},'r-fifth');
  expect(fifth.status).toBe(409);expect(JSON.stringify(await fifth.json())).toContain('no further round');
@@ -813,11 +829,13 @@ it('reports approval filing failure truthfully and retries the still-pending res
  expect(mailed(f,final.receipt.conversation)).toHaveLength(1);expect(failures()).toHaveLength(1);
 });
 
-it('tells the member once when a build ends after a blocking verdict without asking again',async()=>{
+it.each([false,true])('tells the member once when a build ends after a blocking verdict without asking again (retried %s)',async(retried)=>{
  const f=await fixture(),one=await round(f,{},blocking(1),'unanswered-round');
  f.push();
  f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,'build-job')).run();
- const end=()=>reportAgain(f,'build-job');
+ const original=f.db.select().from(s.jobs).where(eq(s.jobs.id,'build-job')).get()!;
+ if(retried)f.db.insert(s.jobs).values({...original,id:'retry-build',retryOf:original.id}).run();
+ const end=()=>reportAgain(f,retried?'retry-build':original.id);
  const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().filter(row=>row.words?.includes('BLOCKING round'));
  await end();
  expect(notices()).toHaveLength(0); // The verdict is still waiting to start the fix turn.

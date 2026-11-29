@@ -26,12 +26,34 @@ export function frozenRoleRevision(role: WorkRole) {
 }
 
 /** A frozen review keeps its role while that role gains models. Earlier releases kept just the
- * hash; recognize an added model anywhere, or a group appended to the previous list. */
+ * hash. Check possible prior model sets without allowing a large catalog to stall dispatch. */
 export function matchesFrozenRole(role: WorkRole, revision: string) {
   const withModels = (models: string[]) => roleRevision({ ...role, models });
   if (SHA256_HEX.test(revision)) {
-    return roleRevision(role) === revision || role.models.some((_,index) =>
-      withModels(role.models.filter((_,i) => i !== index)) === revision || withModels(role.models.slice(0,index)) === revision);
+    const models = [...new Set(role.models)];
+    if (withModels(models) === revision) return true;
+    // Preserve the cheap path for a long list with additions at the end.
+    if (models.some((_, index) => withModels(models.slice(0, index)) === revision)) return true;
+    // Legacy hashes carry no selectors. Try the smallest changes first. At the catalog
+    // maximum (32 models), an exhaustive negative lookup would take 2^32 hashes.
+    let remaining = 4096;
+    const omitted = new Set<number>();
+    function matchesSubset(start: number, count: number): boolean {
+      if (count === 0) {
+        remaining--;
+        return withModels(models.filter((_, index) => !omitted.has(index))) === revision;
+      }
+      for (let i = start; i <= models.length - count && remaining > 0; i++) {
+        omitted.add(i);
+        if (matchesSubset(i + 1, count - 1)) return true;
+        omitted.delete(i);
+      }
+      return false;
+    }
+    for (let count = 1; count < models.length && remaining > 0; count++) {
+      if (matchesSubset(0, count)) return true;
+    }
+    return false;
   }
   try {
     const [prior, models] = JSON.parse(revision);

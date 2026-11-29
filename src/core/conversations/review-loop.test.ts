@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -396,4 +396,11 @@ describe('what a step allows for merging', () => {
 
 it('does not count an emphasized none line', () => {
   expect(severityCounts('**Critical: none**\n**Major findings: none found.**')).toEqual({ critical: 0, major: 0, minor: 0, nit: 0 });
+});
+
+it.each(['src/shared-work-access.ts', 'src/shared-work-body.ts'])('requires two review families for %s', path => {
+  const { db } = household();
+  expect(needsTwoFamilies(db, id)).toBe(false);
+  db.insert(changeFiles).values({ change: id, path, additions: 1, deletions: 0 }).run();
+  expect(needsTwoFamilies(db, id)).toBe(true);
 });

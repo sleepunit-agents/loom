@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { changeReviewRounds as rounds, conversations, inbox, jobs, messages, threads } from '../data/schema.js';
-import { reviewRequest } from './review-place.js';
+import { reviewRequest, reviewThread } from './review-place.js';
 import { wordsDeadline } from './retention.js';
 import { parseMergeTarget } from '../../apps/merge-target.js';
 import { commsKeepDays } from '../data/comms-days.js';
@@ -23,17 +23,28 @@ export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string
     if(scope&&(row.agent!==scope.agent||row.member!==scope.member||row.project!==scope.project))continue;
     if(latestOnly && row.kind==='review' && row.step!==latest)continue;
     let held={at:row.at!,words:row.words},legacy=false;
+    let reply:Pick<typeof messages.$inferSelect,'at'|'words'|'keepUntil'>|undefined;
     if(!held.words && row.ruling && row.conversation){
-      const mail=db.select({at:inbox.at,words:inbox.words}).from(inbox).where(and(eq(inbox.source,'handoff'),eq(inbox.sourceId,'review:'+row.conversation),
-        eq(inbox.toKind,'agent'),eq(inbox.to,row.agent))).get();
-      if(mail){held=mail;legacy=true;}
+      const mail=db.select({at:inbox.at,words:inbox.words,thread:inbox.thread,seq:inbox.messageSeq,conversation:inbox.conversation}).from(inbox).where(and(eq(inbox.source,'handoff'),eq(inbox.sourceId,'review:'+row.conversation),
+        eq(inbox.toKind,'agent'),eq(inbox.to,row.agent),eq(inbox.fromKind,'agent'),eq(inbox.fromId,row.agent))).get();
+      if(mail?.words)held=mail;
+      else {
+        const child=db.select().from(conversations).where(eq(conversations.id,row.conversation)).get();
+        const thread=mail?.thread??(child&&reviewThread(db,child)?.id);
+        if(thread)reply=db.select({at:messages.at,words:messages.words,keepUntil:messages.keepUntil}).from(messages)
+          .innerJoin(threads,eq(threads.id,messages.thread))
+          .where(and(eq(messages.thread,thread),mail?.conversation?eq(threads.conversation,mail.conversation):undefined,eq(messages.kind,'reply'),eq(messages.run,row.job),eq(messages.sender,row.agent),
+            eq(messages.clientId,'review:'+row.conversation),
+            mail?.seq!=null?eq(messages.seq,mail.seq):undefined)).get();
+      }
+      legacy=true;
     }
     let lines:string[]=[];
-    if(held.words){
-      const deadline=()=>handoffDeadline(held,commsKeepDays(db));
+    if(held.words||reply?.words){
+      const deadline=()=>reply?wordsDeadline(reply,commsKeepDays(db)):handoffDeadline(held,commsKeepDays(db));
       try{
         if(deadline()>Date.parse(now())){
-          const plain=await key.open(Buffer.from(handoffEnvelope(held.words)!.cipher,'base64'));
+          const plain=await key.open(reply?.words??Buffer.from(handoffEnvelope(held.words)!.cipher,'base64'));
           if(deadline()>Date.parse(now())){
             retain?.(deadline());
             const parsed:unknown=legacy?refereeLines(plain.slice(plain.indexOf('\n\n',plain.indexOf('\n\n')+2)+2)):JSON.parse(plain);
