@@ -11,6 +11,7 @@ import { memberOperation } from '../data/operation';
 import { useDeadline } from '../pieces/comms/use-deadline';
 import { accountServices, loginCounts, loginLine, loginState, modelGroups, runtimeAccountsQuery, serviceLevel, serviceNeedsSignIn, subscriptionSetupQuery, subscriptionWords, usagePercent, usageReadStale, weeklyNote, weeklyUsageQuery, windowName,
   type AccountLogin, type RuntimeAccountDetail, type RuntimeAccountsData, type SubscriptionSetup, type WeeklyAccount, type WeeklyDimension } from '../pieces/runtime/model-query';
+import { ModelRankings } from './model-rankings';
 import { isMember, isRef } from './admin-data';
 import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, Meter, More, Note, Opened, Opens, Row, Rows, Section, Segmented, State, Time, Unavailable, count, useOwnFlag, type Act, type BodyProps, type Tone, Input } from './brick-kit';
 
@@ -222,6 +223,7 @@ export function Subscriptions({ form, act, raise }: BodyProps) {
           )}
         </Section>
       )}
+      {primary && <ModelRankings act={act} />}
       {primary && setup && !!setup.providers.length && <Add key={setup.member} setup={setup} act={act} />}
     </>
   );

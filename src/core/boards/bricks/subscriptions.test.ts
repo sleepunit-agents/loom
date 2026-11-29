@@ -11,7 +11,7 @@ it('subscriptions: whether it can be big, what it flags itself for, how it is na
     flags: ['sign-in needed'],
     linkKey: null,
     references: {},
-    actions: { signIn: 'runtime.accountSignIn', create: 'runtime.accountCreate' },
+    actions: { rankModels: 'household.propose', signIn: 'runtime.accountSignIn', create: 'runtime.accountCreate' },
   });
 });
 
@@ -21,7 +21,7 @@ it('takes no parameter, and tells the board that a sign-in was asked for or a su
   for (const params of [{ account: 'account-1' }, { search: 'main' }, { provider: 'acme' }]) expect(place(params), JSON.stringify(params)).toThrow(Refused);
   expect(catalogue().find((b) => b.name === 'subscriptions')).toMatchObject({ canBeBig: true, linkKey: null, references: {}, flagsItselfFor: ['sign-in needed'] });
   const board = place({})().board;
-  for (const action of ['signIn', 'create']) {
+  for (const action of ['signIn', 'create', 'rankModels']) {
     expect(() => actRow(board, 'p1', action, {}), action).not.toThrow();
     for (const detail of [{ account: 'account-1' }, { box: 'box-1' }, { label: 'I typed this' }, { provider: 'acme' }]) expect(() => actRow(board, 'p1', action, detail), action).toThrow(Refused);
   }
