@@ -112,7 +112,7 @@ describe('upgrading a household database', () => {
       VALUES ('github:acme/app#3','acme/app',3,'Pump','','https://github.com/acme/app/pull/3','open',0,'art-bot','art/t1','${head}','next','passing','not_required','unknown','agent','${at}','${at}');
       INSERT INTO change_review_rounds(job,change,head_commit,tier,round,requested_at,completed_at,verdict,findings)
       VALUES ('j-1','github:acme/app#3','${head}','medium',1,'${at}','${at}','CLEAR','Loom line.')`);
-    old.exec(`INSERT INTO inbox(id,to_kind,"to",source,source_id,from_kind,from_id,words,at,state) VALUES ('review-input','agent','art','handoff','input','agent','art','old sealed brief','${at}','waiting')`);
+    old.exec(`INSERT INTO inbox(id,to_kind,"to",source,source_id,from_kind,from_id,words,at,changed_at,state) VALUES ('review-input','agent','art','handoff','input','agent','art','old sealed brief','${at}','${at}','waiting')`);
     const beforeInbox = old.prepare('SELECT * FROM inbox').get();
     const before = old.prepare('SELECT * FROM change_review_rounds').get();
     applyUpgrades(old, 58, () => at, 59);

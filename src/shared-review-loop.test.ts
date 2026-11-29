@@ -520,3 +520,17 @@ it('refuses new reviews after an owner denial across heads until a later owner a
  f.root.writes.run(()=>f.root.services.approvals.allow(allowed.id,'alice'));
  expect((await f.ask({},'allowed-review-new')).status).toBe(200);
 });
+
+it('cannot spend a cached automatic allowance after a newer review starts, while an owner can still override',async()=>{
+ const f=await fixture();
+ await round(f,{},'VERDICT: CLEAR','cached-clear');
+ const target=`${change}@${f.head()}`;
+ const card=(await f.op('approvals.request',mergeRequest(target),'cached-card')).body.value!;
+ expect(card.state).toBe('allowed');
+ expect((await f.ask({},'new-review')).status).toBe(200);
+ expect((await f.op('approvals.use',{kind:'merge',target,id:card.id},'cached-use')).body.value).toEqual({id:card.id,used:false});
+ const explicit=(await f.op('approvals.request',mergeRequest(target),'owner-card')).body.value!;
+ expect(explicit.state).toBe('pending');
+ f.root.writes.run(()=>f.root.services.approvals.allow(String(explicit.id),'alice'));
+ expect((await f.op('approvals.use',{kind:'merge',target,id:explicit.id},'owner-use')).body.value).toEqual({id:explicit.id,used:true});
+});

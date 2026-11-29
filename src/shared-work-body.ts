@@ -21,6 +21,7 @@ import {loopMergeRule} from './core/conversations/review-loop.js';
 import {ownerWoken} from './shared-place-mail.js';
 /** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
 export const LOOP_SCOPE='review-loop';
+const LOOP_ALLOWANCE='Review loop permits this exact head on the owner’s word';
 
 /** Who is asking, taken from the credential and never from input.
  *  - A body in its conversation: the conversation's labels, and its principal (policy.ts, `workPrincipal`).
@@ -88,7 +89,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // The same final decision as approvals.rule: once the loop answers, never consult a standing rule.
    const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
    if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
-    changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:'Review loop permits this exact head on the owner’s word'});
+    changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:LOOP_ALLOWANCE});
    if(binding.change&&service.get(row.id).state==='allowed')ctx.changed('changes',binding.change.id);
    ctx.changed('approvals',row.id);return {id:row.id,state:service.get(row.id).state};
   },
@@ -128,6 +129,17 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   may:(viewer,input)=>belongs(viewer,input.id,true),
   // A body that is refused this door for its job's word writes nothing on the card, an audit line included.
   rejected(viewer,input,failure){if(held(viewer))return;if(failure.code==='denied'&&belongs(viewer,input.id)&&!belongs(viewer,input.id,true)){const row=card(viewer,input.id);service.refuseUse(row.id,row.agent,'Cached merge target no longer matches');}},
-  run(ctx,input){refuseHeld(ctx.viewer);const row=card(ctx.viewer,input.id),result=service.use(row.id,row.agent,input.kind,input.target,'literalShell' in input);ctx.changed('approvals',row.id);return {id:row.id,used:result.ok};},
+  run(ctx,input){
+   refuseHeld(ctx.viewer);const row=card(ctx.viewer,input.id);
+   const bound=current(ctx.viewer),target=row.kind==='merge'?parseMergeTarget(row.target):undefined;
+   const loop=bound&&target?loopMergeRule(db,bound.cv,target.change,target.head,ownerWoken(db,bound.job)):undefined;
+   const answer=loop?service.record(row.id).filter(event=>event.event==='allow').at(-1):undefined;
+   // A cached automatic allowance is not an owner's override of a newer loop state.
+   if(loop?.tier==='ask'&&answer&&(answer.note===LOOP_ALLOWANCE||answer.note.startsWith('Standing '))){
+    service.refuseUse(row.id,row.agent,loop.reason??'The review loop no longer permits this merge');
+    ctx.changed('approvals',row.id);return {id:row.id,used:false};
+   }
+   const result=service.use(row.id,row.agent,input.kind,input.target,'literalShell' in input);ctx.changed('approvals',row.id);return {id:row.id,used:result.ok};
+  },
  }));
 }

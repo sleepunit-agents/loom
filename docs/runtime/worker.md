@@ -2461,7 +2461,9 @@ session may merge. Each rule, and why it is so:
   7. Otherwise: `{"tier":"do","scope":"review-loop"}`.
 
   A target an owner denied answers `ask`. Every no is `ask`, and **no standing rule
-  is read after it**: a standing `do` does not override an approval the loop
+  is read after it**. Spending a cached automatic allowance rechecks the loop too;
+  a later pending round or FIX cannot be bypassed by a card obtained earlier. An
+  explicit owner allowance remains an override. A standing `do` does not override an approval the loop
   requires, a newer round, or a FIX. A change with no step in the loop, or a body
   that is not its build session, is answered by the standing rules as before. The
   session merges with nobody looking: the merge power is for the session, and loom
