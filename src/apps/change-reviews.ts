@@ -1,6 +1,7 @@
 import { and, desc, eq, getTableColumns, isNull, type SQL } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
-import { changes, conversations, jobs, changeReviewRounds as rounds } from '../core/data/schema.js';
+import { changes, conversations, inbox, jobs, changeReviewRounds as rounds } from '../core/data/schema.js';
+import { familyOf } from '../core/conversations/review-loop.js';
 import { frozenReview, type ReviewLoop, type ReviewTarget } from '../core/conversations/review-place.js';
 
 type Review = typeof rounds.$inferSelect;
@@ -90,11 +91,12 @@ export function changeReviewStore(db: DataDatabase, now = () => new Date().toISO
     if (!change) return;
     const existing = db.select().from(rounds).where(eq(rounds.job, input.job)).get();
     if (existing) return existing;
-    const job = db.select({ state: jobs.state }).from(jobs).where(eq(jobs.id, input.job)).get();
+    const job = db.select({ state: jobs.state, conversation: jobs.conversation }).from(jobs).where(eq(jobs.id, input.job)).get();
     if (job?.state !== 'queued' || !db.select({ id: changes.id }).from(changes).where(eq(changes.id, change)).get()) return;
+    const contract = job.conversation ? db.select({ contract: inbox.reviewContract }).from(inbox).where(and(eq(inbox.conversation, job.conversation), eq(inbox.source, 'handoff'))).get()?.contract ?? null : null;
     const round = (db.select({ round: rounds.round }).from(rounds).where(eq(rounds.change, change)).orderBy(desc(rounds.round)).limit(1).get()?.round ?? 0) + 1;
     const loop = input.loop ? { kind: input.loop.kind, step: input.loop.step, seat: input.loop.seat, authorFamily: input.loop.author.family } : {};
-    return db.insert(rounds).values({ job: input.job, change, headCommit: input.target.head, tier: input.target.tier, round, requestedAt: now(), ...loop }).returning().get();
+    return db.insert(rounds).values({ job: input.job, change, headCommit: input.target.head, tier: input.target.tier, round, requestedAt: now(), contract, ...loop }).returning().get();
   }
   /** A frozen review's round, filed once its job has ended (core/conversations/review-result.ts, reportFrozenReviewEnd).
    * `findings` is loom's own words, never the reviewer's: those are kept only sealed, in the reply to the asking thread. */
@@ -105,11 +107,11 @@ export function changeReviewStore(db: DataDatabase, now = () => new Date().toISO
     db.update(rounds).set({ verdict, findings, completedAt: now(), ...loop }).where(and(eq(rounds.job, job), isNull(rounds.completedAt))).run();
   }
   function history(change: string, visibility?: { change: SQL; job: SQL }) {
-    return db.select({ ...getTableColumns(rounds), currentHead: changes.headCommit, conversation: jobs.conversation }).from(rounds)
+    return db.select({ ...getTableColumns(rounds), currentHead: changes.headCommit, conversation: jobs.conversation, placedHarness: jobs.harness }).from(rounds)
       .innerJoin(changes, eq(rounds.change, changes.id)).innerJoin(jobs, eq(rounds.job, jobs.id))
       .where(and(eq(rounds.change, change), visibility?.change, visibility?.job))
       .orderBy(desc(rounds.requestedAt), desc(rounds.job)).all()
-      .map(({ currentHead, ...row }) => ({ ...row, current: row.headCommit === currentHead }));
+      .map(({ currentHead, placedHarness, ...row }) => ({ ...row, family: row.family ?? familyOf(placedHarness), current: row.headCommit === currentHead }));
   }
   return { assign, finish, assignFrozen, fileFrozen, history };
 }

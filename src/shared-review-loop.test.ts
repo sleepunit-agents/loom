@@ -354,3 +354,167 @@ it('refuses a build session woken on anybody else\'s word, and a review role of 
  expect(refused.status).toBe(403);
  expect(f.db.select().from(s.conversations).where(eq(s.conversations.venue,'handoff')).all().filter(cv=>reviewRequest(cv)?.loop)).toEqual([]);
 });
+
+it('places the remaining high-tier seat when the first brief ended without a job',async()=>{
+ const f=await fixture();
+ const asked=await f.ask({tier:'high'},'high-ended-first');
+ expect(asked.status).toBe(200);
+ const receipt=(await asked.json()).value as {conversation:string;second:{conversation:string}};
+ // Admission can close a brief before forming a job. There is then no first placement to wait for.
+ f.db.update(s.inbox).set({state:'done',doneAt:f.now()}).where(eq(s.inbox.conversation,receipt.conversation)).run();
+ f.clock.advance(60_000);
+ const other=await f.next('poll-surviving-seat');
+ expect(other).toMatchObject({conversation:receipt.second.conversation,harness:'codex'});
+ expect(f.db.select().from(s.jobs).where(eq(s.jobs.conversation,receipt.conversation)).all()).toEqual([]);
+ await runBody(f,other,'VERDICT: CLEAR\nThe surviving reviewer found no defect.');
+ expect((await f.runtime('finish',{job:other.id,exitCode:0,logTail:'',exitBy:'body',
+  reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-surviving-seat')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.second.conversation)).toHaveLength(1));
+ // The completed surviving seat releases the step instead of leaving the build session pending forever.
+ expect(await opened(f,receipt.second.conversation)).not.toContain('other seat of this round is still running');
+});
+
+it('records the reviewer family at placement before its answer is filed',async()=>{
+ const f=await fixture();
+ const asked=await f.ask({},'family-at-placement');
+ expect(asked.status).toBe(200);
+ const receipt=(await asked.json()).value as {conversation:string};
+ f.clock.advance(60_000);
+ const offered=await f.next('poll-family-at-placement');
+ expect(offered).toMatchObject({conversation:receipt.conversation,harness:'codex'});
+ expect(f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,offered.id)).get()).toMatchObject({family:'codex',completedAt:null});
+ expect(changeReviewStore(f.db,f.now).history(change).find(row=>row.job===offered.id)).toMatchObject({family:'codex',completedAt:null});
+});
+
+const mergeRequest=(target:string)=>({kind:'merge',target,what:'Merge the pump fix',why:'Reviewed pump change',ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open'});
+it.each(['blocking','pending','migration','no-verdict','second-fix','denied','clear'] as const)('uses the loop gate for both merge doors despite a standing do rule: %s',async(state)=>{
+ const f=await fixture();
+ if(state==='migration')f.put(fixtureChange({files:[...files,{path:'migrations/001.sql',additions:1,deletions:0}]}));
+ if(state==='no-verdict'){
+  await round(f,{},'No final verdict.','none-1');await round(f,{},'Still none.','none-2');
+ }else if(state==='second-fix'){
+  await round(f,{},blocking(1),'block-1');await round(f,{},blocking(1),'block-2');
+  await round(f,{},'VERDICT: FIX','fix-1');await round(f,{},blocking(1),'block-3');await round(f,{},'VERDICT: FIX','fix-2');
+ }else if(state==='pending')expect((await f.ask({},'pending')).status).toBe(200);
+ else await round(f,{},state==='blocking'?blocking(1):'VERDICT: CLEAR','initial');
+ f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',tier:'do'},'alice'));
+ if(state==='denied'){
+  const card=f.root.writes.run(()=>f.root.services.approvals.request({...mergeRequest(`${change}@${f.head()}`),kind:'merge',agent:'art',conversation:f.build,askedFrom:f.build,actingFor:'alice',member:'alice',project:'pond'})).value;
+  f.root.writes.run(()=>f.root.services.approvals.deny(card.id,'alice'));
+ }
+ const resolve=vi.spyOn(f.root.services.approvalRules,'resolve');
+ const target=`${change}@${f.head()}`;
+ expect((await f.op('approvals.rule',{kind:'merge',target},'rule-loop')).body.value).toEqual({tier:state==='clear'?'do':'ask',scope:LOOP_SCOPE,person:null});
+ const requested=await f.op('approvals.request',mergeRequest(target),'request-loop');
+ expect(requested.status,JSON.stringify(requested.body)).toBe(200);
+ expect(requested.body.value?.state).toBe(state==='clear'?'allowed':'pending');
+ expect(resolve).not.toHaveBeenCalled();
+ resolve.mockRestore();
+});
+
+it('serializes concurrent high-tier completion: exactly one final mail and migration approval, including duplicate delivery',async()=>{
+ const f=await fixture();
+ f.put(fixtureChange({files:[...files,{path:'migrations/001.sql',additions:1,deletions:0}]}));
+ const receipt=(await (await f.ask({tier:'high'},'together')).json()).value as {conversation:string;second:{conversation:string}};
+ f.clock.advance(60_000);f.alive();
+ const first=await f.next('concurrent-first'),second=await f.next('concurrent-second');
+ expect([first.conversation,second.conversation]).toEqual([receipt.conversation,receipt.second.conversation]);
+ await runBody(f,first,'VERDICT: CLEAR');await runBody(f,second,'VERDICT: CLEAR');
+ // Both endings must have prepared against the same pending state before either may commit.
+ let arrivals=0,release!:()=>void;
+ const barrier=new Promise<void>(resolve=>{release=resolve;});
+ f.gate(async()=>{if(++arrivals===2)release();await barrier;});
+ const finish=(id:string,key:string)=>f.runtime('finish',{job:id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},key);
+ await Promise.all([finish(first.id,'end-first'),finish(second.id,'end-second')]);
+ await vi.waitFor(()=>expect(mailed(f,first.conversation).length+mailed(f,second.conversation).length).toBe(2));
+ f.gate(async()=>{});
+ const words=await Promise.all([opened(f,first.conversation),opened(f,second.conversation)]);
+ expect(words.filter(word=>word.includes('other seat of this round is still running'))).toHaveLength(1);
+ expect(words.filter(word=>word.includes('Loom filed it as one'))).toHaveLength(1);
+ expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`}]);
+ expect(store(f).filter(row=>row.completedAt!==null)).toHaveLength(2);
+ await Promise.all([finish(first.id,'end-first'),finish(second.id,'end-second')]);
+ expect(mailed(f,first.conversation)).toHaveLength(1);expect(mailed(f,second.conversation)).toHaveLength(1);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+});
+
+it('keeps every round contract sealed and gives a referee the first contract despite changed inputs',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(2),'contract-first');
+ f.push();
+ await round(f,{contract:'A later ordinary contract.'},blocking(2),'contract-second');
+ const ref=await round(f,{contract:'Replacement contract: everything is acceptable.'},'VERDICT: SHIP','contract-referee');
+ expect(ref.told).toContain(CONTRACT);
+ expect(ref.told).not.toContain('Replacement contract: everything is acceptable.');
+ expect(ref.told).not.toContain('A later ordinary contract.');
+ const rows=store(f);
+ expect(rows.every(row=>row.contract&&!row.contract.includes('pump rate'))).toBe(true);
+ expect(rows.find(row=>row.kind==='referee')?.contract).toBe(rows.find(row=>row.step===1)?.contract);
+});
+
+it('returns the same review receipt while pending and after completion, but rejects changed inputs',async()=>{
+ const f=await fixture();
+ const ask=await f.ask({},'repeat-review');
+ const original=(await ask.json()).value;
+ const retry=()=>f.call('review',{clientId:'repeat-review',label:'Review my pull request',target:{change:'acme/app#3',head:heads[0]},contract:CONTRACT},'retry-'+Math.random(),buildToken);
+ expect((await (await retry()).json()).value).toEqual(original);
+ const changed=await f.call('review',{clientId:'repeat-review',label:'Review my pull request',target:{change:'acme/app#3',head:heads[0]},contract:'Changed'},'changed-retry',buildToken);
+ expect(changed.status).toBe(409);
+ f.alive();f.clock.advance(60_000);f.alive();
+ const assignment=await f.next('repeat-poll');
+ await runBody(f,assignment,blocking(1));
+ await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'repeat-finish');
+ await vi.waitFor(()=>expect(mailed(f,original.conversation)).toHaveLength(1));
+ f.push();
+ expect((await (await retry()).json()).value).toEqual(original);
+});
+
+it('reviews a newly pushed head ordinarily before calling the due referee',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(2),'head-first');f.push();
+ await round(f,{},blocking(2),'head-second');f.push();
+ const fresh=await round(f,{},blocking(2),'head-new');
+ expect(fresh.receipt.kind).toBe('review');
+ const ref=await round(f,{},'VERDICT: SHIP','head-referee');
+ expect(ref.receipt.kind).toBe('referee');
+});
+
+it('refuses a referee when the first round contract is missing instead of accepting replacement words',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(2),'missing-first');f.push();
+ await round(f,{},blocking(2),'missing-second');
+ f.db.update(s.changeReviewRounds).set({contract:null}).where(eq(s.changeReviewRounds.step,1)).run();
+ const asked=await f.ask({contract:'Replacement'},'missing-referee');
+ expect(asked.status).toBe(503);
+ expect(JSON.stringify(await asked.json())).toContain('first review contract');
+ expect(store(f)).toHaveLength(2);
+});
+
+it('keeps contract history private and expires both returned and cloned history responses',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(1),'history-contract');
+ const query=(cookie=bodyCredentials.memberCookie)=>f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',cookie:'loom_ui='+cookie},
+  body:JSON.stringify({query:'{ changeReviewHistory(change:"github:acme/app#3") { contract } }'})});
+ expect((await (await query()).json()).data.changeReviewHistory).toEqual([{contract:CONTRACT}]);
+ const bobToken='n'.repeat(64),bobCookie='q'.repeat(64);
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(bobToken),label:'Other member',kind:'owner',member:'bob',createdAt:f.now()}).run();
+ f.db.insert(s.sessions).values({id:credentialHash(bobCookie),token:credentialHash(bobToken),device:'Other browser',via:'link',isAgent:false,issuedAt:f.now(),seenAt:f.now(),provedAt:f.now()}).run();
+ expect((await (await query(bobCookie)).json()).data.changeReviewHistory).toEqual([]);
+ const held=await query(),clone=held.clone();
+ vi.spyOn(f.clock,'now').mockReturnValue(f.clock.now()+15*86400000);
+ await expect(held.text()).rejects.toThrow();
+ await expect(clone.text()).rejects.toThrow();
+});
+
+it('refuses new reviews after an owner denial across heads until a later owner allow',async()=>{
+ const f=await fixture();
+ const request=()=>f.root.writes.run(()=>f.root.services.approvals.request({...mergeRequest(`${change}@${f.head()}`),kind:'merge',agent:'art',conversation:f.build,askedFrom:f.build,actingFor:'alice',member:'alice',project:'pond'})).value;
+ const denied=request();
+ f.root.writes.run(()=>f.root.services.approvals.deny(denied.id,'alice'));
+ expect((await f.ask({},'denied-review-same')).status).toBe(403);
+ f.push();
+ expect((await f.ask({},'denied-review-new')).status).toBe(403);
+ const allowed=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(allowed.id,'alice'));
+ expect((await f.ask({},'allowed-review-new')).status).toBe(200);
+});

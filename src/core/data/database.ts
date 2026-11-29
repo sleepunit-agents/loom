@@ -529,7 +529,10 @@ const upgrades: readonly (readonly string[])[] = [
    `ALTER TABLE change_review_rounds ADD COLUMN minor integer CONSTRAINT "change_review_rounds_minor" CHECK("change_review_rounds"."minor" is null or (typeof("change_review_rounds"."minor") = 'integer' and "change_review_rounds"."minor" >= 0))`,
    `ALTER TABLE change_review_rounds ADD COLUMN nit integer CONSTRAINT "change_review_rounds_nit" CHECK("change_review_rounds"."nit" is null or (typeof("change_review_rounds"."nit") = 'integer' and "change_review_rounds"."nit" >= 0))`,
    `ALTER TABLE change_review_rounds ADD COLUMN ruling text CONSTRAINT "change_review_rounds_ruling" CHECK("change_review_rounds"."ruling" is null or "change_review_rounds"."ruling" in ('SHIP','FIX'))`,
-   `ALTER TABLE change_review_rounds ADD COLUMN open_findings text`],
+   `ALTER TABLE change_review_rounds ADD COLUMN open_findings text`,
+   `ALTER TABLE change_review_rounds ADD COLUMN contract text`,
+   `ALTER TABLE inbox ADD COLUMN review_contract text`,
+   `ALTER TABLE inbox ADD COLUMN review_request_hash text`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

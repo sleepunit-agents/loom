@@ -1,3 +1,4 @@
+import type { WordsKey } from './core/conversations/words.js';
 import {contextTicketFields} from './core/data/context-tickets.js';
 import { boardQueryFields } from './core/boards/query.js';
 import {workspaceDirectoryFields} from './core/data/workspace-directory.js';
@@ -55,7 +56,7 @@ export const STAMP_WAKE_MS = 60_000;
  * last of them and no more: docs/specs/boards.md, "Live reads and their cost". A selection its client opened
  * `relaxed` waits `LIVE_RELAXED_MS` instead (core/data/live-pace.ts), and this time when the client asks for it now. */
 export const LIVE_SETTLE_MS = 100;
-export function nextData(db: DataDatabase, baseClock: Clock, originAllowed: (request: IncomingMessage) => boolean, publicOrigin?: string, fields: ReturnType<typeof memoryQueryFields>['fields'] = {}, admitted: () => boolean = () => true, authentication?: NonNullable<Parameters<typeof dataHttp>[1]>, measure?: MeasureRead, programRecords?: (viewer:Viewer)=>readonly string[]|undefined, canReadUsage: (viewer:Viewer)=>boolean = () => true, canReadProgram: (viewer:Viewer)=>boolean = canReadUsage) {
+export function nextData(db: DataDatabase, baseClock: Clock, originAllowed: (request: IncomingMessage) => boolean, publicOrigin?: string, fields: ReturnType<typeof memoryQueryFields>['fields'] = {}, admitted: () => boolean = () => true, authentication?: NonNullable<Parameters<typeof dataHttp>[1]>, measure?: MeasureRead, programRecords?: (viewer:Viewer)=>readonly string[]|undefined, canReadUsage: (viewer:Viewer)=>boolean = () => true, canReadProgram: (viewer:Viewer)=>boolean = canReadUsage, reviewWords?: {key: WordsKey; now:()=>string}) {
   // t-2431 (core/data/live-scope.ts). Off, none of this is installed and nothing below differs. Shadow and on, a
   // reading that asks the clock, or resolves a field this composition is given (memory and the other databases,
   // comms, accounts, notices and the rest from shared-root.ts: not yet inspected one by one), or reads a cache
@@ -86,7 +87,7 @@ export function nextData(db: DataDatabase, baseClock: Clock, originAllowed: (req
   const live = new DataLive(measure, LIVE_SETTLE_MS, LIVE_RELAXED_MS, scope);
   const bridges = new BridgeQueries(db, () => clock.now());
   let activityRead = false, currentJobsRead = false;
-  const ownFields = { ...boardQueryFields(db), ...contextTicketFields(db), ...epicWorkFields(db), ...workspaceDirectoryFields(db), ...workJobFields(db, () => clock.now(), () => { if (!currentJobsRead) { currentJobsRead = true; schedule(); } }), ...backlogWindowFields(db), ...workBoardFields(db), ...changeReviewFields(db), ...bridgeSecretsReaderFields(db), ...bridgeQueryFields(bridges, viewer => {
+  const ownFields = { ...boardQueryFields(db), ...contextTicketFields(db), ...epicWorkFields(db), ...workspaceDirectoryFields(db), ...workJobFields(db, () => clock.now(), () => { if (!currentJobsRead) { currentJobsRead = true; schedule(); } }), ...backlogWindowFields(db), ...workBoardFields(db), ...changeReviewFields(db,reviewWords), ...bridgeSecretsReaderFields(db), ...bridgeQueryFields(bridges, viewer => {
     const visibility = bridgeSecretsVisibility(viewer);
     return { connections: visibility.bridgeConnections!(getTableColumns(bridgeConnections)), incoming: visibility.bridgeIncoming!(getTableColumns(bridgeIncoming)) };
   }, () => { activityRead = true; schedule(); }) };

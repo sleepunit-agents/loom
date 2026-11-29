@@ -488,6 +488,9 @@ export const inbox = sqliteTable('inbox', {
   fromKind: text('from_kind', { enum: ["person", "agent", "schedule", "unknown"] }).notNull(),
   fromId: text('from_id'),
   words: text('words'),
+  // Frozen review inputs: private sealed words and a keyed fingerprint for exact retries.
+  reviewContract: text('review_contract'),
+  reviewRequestHash: text('review_request_hash'),
   at: text('at').notNull(),
   state: text('state', { enum: ["waiting", "taken", "done", "answered", "resolved"] }).notNull(),
   volume: text('volume', { enum: ["full", "dim", "mute"] }).notNull().default('full'),
@@ -2182,6 +2185,7 @@ export const changeReviewRounds = sqliteTable('change_review_rounds', {
   // A review's finding lines (core/conversations/review-loop.ts, findingLines), sealed with the household's words key in
   // a handoff envelope that carries its keep time: what loom gives a referee, so the session never chooses them.
   openFindings: text('open_findings'),
+  contract: text('contract'),
 }, t => [
   index('change_review_rounds_history').on(t.change, t.headCommit, t.requestedAt),
   check('change_review_rounds_commit', sql`length(cast(${t.headCommit} as blob)) = 40 and length(${t.headCommit}) = 40 and ${t.headCommit} not glob '*[^0-9a-f]*'`),

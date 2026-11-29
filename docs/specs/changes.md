@@ -452,3 +452,23 @@ That replaces "may I merge" asks in words. It widens no write access.
 
 Before this doc merges, a context-stripped reviewer reviews it, and each finding is recorded in the PR thread as folded,
 accepted as a trade-off, or rejected with a quote.
+
+### Review loop contract (t-2446)
+
+The detailed runtime contract is [The review loop](../runtime/worker.md#the-review-loop).
+Both merge approval doors use the loop's final decision before standing rules. Each
+round retains its sealed contract under the round's existing visibility and words
+retention; the referee receives the first round's pinned contract and may judge only
+a head already reviewed by an ordinary round. Identical request retries return their
+receipt; changed inputs under the same client id are refused. Owner denial prevents
+a build session requesting further reviews. High-tier completion is serialized at
+filing so the final notice and migration approval are neither lost nor duplicated.
+A second seat proceeds alone if the first brief ends without a job, and each placed
+round exposes its actual family immediately.
+
+Finding lines start with a whole severity word, optionally after Markdown list,
+number, heading or emphasis marks. Explicit none lines do not count. The referee's
+quoted findings payload (including labels, notes and quoting) is at most 16,000
+characters; an oversized payload is refused without dropping any finding. Busy
+capable families remain awaited. Schema step 59 contains these unshipped additions;
+step 58 remains unchanged.

@@ -317,3 +317,7 @@ describe('what a step allows for merging', () => {
     expect(refereeFamilies('claude', steps)).toEqual(['gemini', 'codex', 'claude']);
   });
 });
+
+it('does not count an emphasized none line', () => {
+  expect(severityCounts('**Critical: none**\n**Major findings: none found.**')).toEqual({ critical: 0, major: 0, minor: 0, nit: 0 });
+});

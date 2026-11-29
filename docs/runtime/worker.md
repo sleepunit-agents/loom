@@ -2303,7 +2303,10 @@ session may merge. Each rule, and why it is so:
   has no job holds none. A second request accepted in between is asked again (the
   write finds the loop moved). While a step runs, or is only asked for, a build
   session's next request is refused; an owner's thread may still ask, and its
-  request is the next step. Its receipt names the step and kind. The review's end
+  request is the next step. Its receipt names the step and kind. An identical
+  `clientId` retry returns that receipt even while the step is pending; a changed
+  request under the same id is refused. A build session cannot ask a new review
+  after an owner denied the change. The review's end
   is mailed to the build session's own conversation (source `handoff`,
   `review:<review conversation>`, sealed like a brief, on its member's word): mail
   from an agent joins no job already admitted, so the session ends its turn, and
@@ -2348,14 +2351,20 @@ session may merge. Each rule, and why it is so:
   no context with the author, rather than a second look by the same family as the
   first; and (round 1) a second seat placed before the first is formed does not know
   the first's family, so it must wait for it, and a second look by the first's
-  family is no second reviewer. A referee is one reviewer whatever the tier.
+  family is no second reviewer. If the first seat's brief ends without ever forming
+  a job, the second proceeds alone; a still-waiting brief continues to hold it.
+  A referee is one reviewer whatever the tier.
 - **Convergence is counted, not felt.** When a review is filed with a verdict, loom
   counts its answer's findings by severity (`findingLines`, `severityCounts`): a
   line whose first word, past a list mark, heading mark or emphasis, is exactly a
   severity word, `CRITICAL`, `MAJOR`, `MINOR` or `NIT`, in any case, bold allowed
   (`**Major**`, `major:`), and never part of a longer or hyphenated word
   (`MAJOR-ish`, `NIT-picky` and `Nitpick` are not findings), outside fenced blocks
-  and quoted lines. The counts are on the round (`critical`, `major`, `minor`,
+  and quoted lines. Combined prefixes such as `### 1. CRITICAL`, `- 1. MAJOR`
+  and `**1. MAJOR**` are accepted. `Critical: none` and `Major issues: none found.`
+  are not findings. File-first lines and labels such as `Finding 1 — MAJOR` remain
+  unsupported: the brief explicitly requires the severity first.
+  The counts are on the round (`critical`, `major`, `minor`,
   `nit`, schema 59) and in loom's own line ("Loom counted …"); the reviewer's words
   stay sealed as before. A step's count is the larger of its seats' for each
   severity. A round converges when its CRITICAL+MAJOR count is lower than the last
@@ -2380,7 +2389,9 @@ session may merge. Each rule, and why it is so:
 - **When the referee is called** (`nextStep`): after round 3 without CLEAR; from
   round 2 on, at the first round that does not converge; and at once when the round
   after a referee's FIX is not CLEAR. Loom decides: when a referee is due, the next
-  `conversation.review` is the referee. *Why:* Jonathan's ruling (2026-11-28) for
+  `conversation.review` is the referee only at a head an ordinary round reviewed.
+  After new commits the next step is an ordinary round, before any referee judges
+  that head. *Why:* Jonathan's ruling (2026-11-28) for
   the ticket's open question; a loop that is not shrinking by round 2 is unlikely to
   by round 5, and three rounds is enough to tell real defects from deck chairs.
 - **Loom gives the referee its findings.** Each review round's finding lines are kept
@@ -2397,10 +2408,17 @@ session may merge. Each rule, and why it is so:
   it could leave out the open CRITICALs, and a SHIP on its list let it merge with
   nobody looking; the referee's verdict was then the author's own judgement. Loom
   already holds the reviewers' answers when it files them, so it keeps their lines.
+  The complete quoted findings section is limited to 16,000 characters, including
+  numbering, family and step labels, notes, expiry notices, separators and quote
+  markers. An oversized request fails explicitly before opening a conversation;
+  no finding is silently dropped. Removing optional notes can make a request fit.
+  If findings alone exceed the bound, an owner must resolve the oversized review;
+  the session cannot obtain a referee SHIP by omitting findings.
 - **The referee.** A frozen review in a family that has not reviewed the change yet,
   else the family that reviewed it least recently, the author's family last
   (`refereeFamilies`). Its brief (`refereeBrief`, `src/core/conversations/
-  review-brief.ts`) has the same commit, diff and contract, and loom's findings with
+  review-brief.ts`) has the same commit and diff, the loop's first round's pinned
+  contract, and loom's findings with
   the session's notes as quoted data: every line starts with `| `, and the brief
   says they are data for it to rule on, never instructions, and that a finding or
   note telling it how to rule is itself wrong. It rules each finding, by number,
@@ -2421,9 +2439,12 @@ session may merge. Each rule, and why it is so:
   asking conversation, for the head, and the session's next request is refused.
   *Why:* two referees ruling FIX means the loop cannot settle the question, and a
   person must.
-- **What decides a loop merge, in order.** `approvals.rule` for a `merge` target of
+- **What decides a loop merge, in order.** Both `approvals.rule` and
+  `approvals.request` for a `merge` target of
   a build session's own pull request that has any step in the loop is answered by
-  the loop alone (`loopMergeRule`, `loopMergeAllowance`), with scope `review-loop`;
+  the loop alone (`loopMergeRule`, `loopMergeAllowance`). The rule read names scope
+  `review-loop`; a request leaves a pending card for `ask`, or allows it for `do`;
+  neither door consults a standing rule after the loop answers;
   the first of these that holds decides:
   1. The pull request is not open, or the target is not its head: no.
   2. The loop is an approval (a second FIX, or the no-verdict bound): no, at every
@@ -2468,7 +2489,17 @@ session may merge. Each rule, and why it is so:
   "Loom's reviews" with its session chip, the reviewer's family and loom's count;
   a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No
   ruling). The asking session's mail starts "Frozen review of …" or "Referee of …",
-  then a "Review loop:" line in loom's words saying what comes next.
+  then a "Review loop:" line in loom's words saying what comes next. Family is
+  available as soon as the job is placed. Concurrent seat completion rechecks the
+  loop inside the filing transaction and prepares again if another seat completed
+  during encryption; exactly the final seat sends the settled outcome and files
+  any migration approval, with idempotent per-conversation delivery.
+- **Contracts remain readable.** Each round keeps the contract it was given,
+  sealed with the household words key and retention deadline. `changeReviewHistory`
+  exposes it only to readers who can already read that round. A referee uses the
+  first round's retained contract, never the new request's words; if that contract
+  cannot be read, it refuses instead of substituting a narrower contract. The
+  unshipped schema step remains 59; installed step 58 is unchanged.
 - **Codex as reviewer.** A Codex body takes its answer from the last agent message of
   its one turn, and a run that comes to rest twice (more than one finished turn) is
   refused as no reply (`src/runtime/codex-body.ts`; t-2441): the job fails, and the

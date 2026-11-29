@@ -112,10 +112,13 @@ describe('upgrading a household database', () => {
       VALUES ('github:acme/app#3','acme/app',3,'Pump','','https://github.com/acme/app/pull/3','open',0,'art-bot','art/t1','${head}','next','passing','not_required','unknown','agent','${at}','${at}');
       INSERT INTO change_review_rounds(job,change,head_commit,tier,round,requested_at,completed_at,verdict,findings)
       VALUES ('j-1','github:acme/app#3','${head}','medium',1,'${at}','${at}','CLEAR','Loom line.')`);
+    old.exec(`INSERT INTO inbox(id,to_kind,"to",source,source_id,from_kind,from_id,words,at,state) VALUES ('review-input','agent','art','handoff','input','agent','art','old sealed brief','${at}','waiting')`);
+    const beforeInbox = old.prepare('SELECT * FROM inbox').get();
     const before = old.prepare('SELECT * FROM change_review_rounds').get();
     applyUpgrades(old, 58, () => at, 59);
     expect(old.prepare('SELECT * FROM change_review_rounds').get()).toEqual({ ...before as object, kind: 'review', step: null, seat: null, author_family: null, family: null,
-      critical: null, major: null, minor: null, nit: null, ruling: null, open_findings: null });
+      critical: null, major: null, minor: null, nit: null, ruling: null, open_findings: null, contract: null });
+    expect(old.prepare('SELECT * FROM inbox').get()).toEqual({ ...beforeInbox as object, review_contract: null, review_request_hash: null });
     for (const set of [`kind='other'`, 'step=0', 'seat=3', 'critical=-1', 'major=1.5', `ruling='CLEAR'`])
       expect(() => old.exec(`UPDATE change_review_rounds SET ${set}`), set).toThrow(/CHECK/);
     const pinned = open(); pinned.exec(shipped(59));

@@ -1,3 +1,8 @@
+import { keepReadUntil } from '../../core/data/read-lease.js';
+import { commsKeepDays } from '../../core/data/comms-days.js';
+import { contractDeadline, openReviewContract } from '../../core/conversations/review-contract.js';
+import type { WordsKey } from '../../core/conversations/words.js';
+import { familyOf } from '../../core/conversations/review-loop.js';
 import { and, desc, eq, getTableColumns, lt, or } from 'drizzle-orm';
 import { GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString, type GraphQLFieldConfigMap } from 'graphql/index.js';
 import { changeReviewStore } from '../../apps/change-reviews.js';
@@ -6,7 +11,7 @@ import { changes, changeTasks, githubReviews, changeReviewRounds as rounds, jobs
 import type { Viewer } from '../../policy.js';
 import { sqlVisibility } from '../../policy-sql.js';
 
-export function changeReviewFields(db: DataDatabase): GraphQLFieldConfigMap<unknown, { viewer: Viewer }> {
+export function changeReviewFields(db: DataDatabase, words?: { key: WordsKey; now: () => string }): GraphQLFieldConfigMap<unknown, { viewer: Viewer }> {
   const text = new GraphQLNonNull(GraphQLString);
   const reviewRoundType = new GraphQLObjectType({ name: 'ChangeReviewRound', fields: {
     change: { type: text }, job: { type: text }, headCommit: { type: text }, tier: { type: text },
@@ -20,6 +25,17 @@ export function changeReviewFields(db: DataDatabase): GraphQLFieldConfigMap<unkn
     authorFamily: { type: GraphQLString }, family: { type: GraphQLString },
     critical: { type: GraphQLInt }, major: { type: GraphQLInt }, minor: { type: GraphQLInt }, nit: { type: GraphQLInt },
     ruling: { type: GraphQLString },
+    contract: { type: GraphQLString, async resolve(row, _args, context) {
+      const { viewer } = context;
+      if (!words) return null;
+      const opened = await openReviewContract(db, words.key, row.contract, words.now);
+      // Opening private words yields: recheck both the change and job policy and the retained cell afterwards.
+      const scope = sqlVisibility(viewer, ['changes', 'jobs']);
+      const current = db.select({ contract: rounds.contract }).from(rounds).innerJoin(changes, eq(changes.id, rounds.change))
+        .innerJoin(jobs, eq(jobs.id, rounds.job)).where(and(eq(rounds.job, row.job), scope.changes(getTableColumns(changes)), scope.jobs(getTableColumns(jobs)))).get();
+      if (opened !== null) keepReadUntil(context, contractDeadline(row.contract, commsKeepDays(db)));
+      return current?.contract === row.contract ? opened : null;
+    } },
   } });
   const store = changeReviewStore(db);
   const submitted = new GraphQLObjectType({name:'SubmittedGithubReview',fields:{
@@ -52,11 +68,11 @@ export function changeReviewFields(db: DataDatabase): GraphQLFieldConfigMap<unkn
     resolve: (_source, args, { viewer }) => {
       const scope = sqlVisibility(viewer, ['changeTasks', 'jobs']);
       // The link policy checks both endpoints; review findings also belong to the review job.
-      return db.select({ ...getTableColumns(rounds), conversation: jobs.conversation }).from(changeTasks)
+      return db.select({ ...getTableColumns(rounds), conversation: jobs.conversation, placedHarness: jobs.harness }).from(changeTasks)
         .innerJoin(rounds, eq(rounds.change, changeTasks.change))
         .innerJoin(jobs, eq(jobs.id, rounds.job))
         .where(and(eq(changeTasks.task, args.task), scope.changeTasks(getTableColumns(changeTasks)), scope.jobs(getTableColumns(jobs))))
-        .orderBy(rounds.requestedAt, rounds.job).all();
+        .orderBy(rounds.requestedAt, rounds.job).all().map(({ placedHarness, ...row }) => ({ ...row, family: row.family ?? familyOf(placedHarness) }));
     },
   } };
 }

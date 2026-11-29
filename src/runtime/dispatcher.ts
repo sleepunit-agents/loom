@@ -14,7 +14,7 @@ import { describePlace, jobRoom, othersMail } from '../shared-place-mail.js';
 import { loomToolsOnly, mayRunPrivateWork } from '../policy.js';
 import { sharedSharing } from '../shared-sharing.js';
 import { wakePlaceTriggers } from '../core/tempo/tempo.js';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
 import { agentModels, agentRunSettings, agentHousePorts, boxes, programFirings, changes, changeReviewRounds, jobNeeds, jobs, inbox, conversations, modelAccountBoxes, modelAccounts, threads, triggers } from '../core/data/schema.js';
 import { Jobs, workingIn, type Job } from './jobs.js';
@@ -161,14 +161,17 @@ export class Dispatcher {
         const pairing = cv?.venue==='loom' && PAIR_THREAD.test(cv.place||'') && this.pairingBoxes.size
           ? decidePlacement(this.db,{...candidates,eligibleBoxes:this.pairingBoxes}) : undefined;
         // A review in the loop goes to the families its record names, in order (review-families.ts). A high tier's second
-        // seat waits until its first seat's job is formed and placed, then avoids both the author's family and the first
-        // seat's, which it never takes, not even as the fallback.
+        // seat waits while its first seat can still be placed, then avoids both the author's family and the first
+        // seat's, which it never takes, not even as the fallback. A first seat whose brief ended without a job
+        // has no family to avoid and must not strand the remaining seat.
         const loop=review?.loop;
         let families=loop?.families,never:string[]=[];
         if(loop?.sibling){
           const first=this.db.select({state:jobs.state,harness:jobs.harness}).from(jobs).where(eq(jobs.conversation,loop.sibling)).orderBy(asc(jobs.queuedAt)).limit(1).get();
-          if(!first||first.state==='queued')continue;
-          const taken=familyOf(first.harness);
+          if(first?.state==='queued')continue;
+          if(!first && this.db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,loop.sibling),
+            eq(inbox.source,'handoff'),eq(inbox.state,'waiting'),isNull(inbox.job))).limit(1).get())continue;
+          const taken=familyOf(first?.harness);
           families=secondSeatFamilies(loop.author.family,taken);
           never=taken?[taken]:[];
         }
@@ -194,6 +197,7 @@ export class Dispatcher {
         // column needs before that (the agent's first model, also on a retry); this records the model,
         // account and harness the worker is actually asked for.
         this.db.update(jobs).set({ placementDecision: decision, model: placement.model, account: placement.account, harness: placement.harness }).where(eq(jobs.id, job.id)).run();
+        if(loop)this.db.update(changeReviewRounds).set({family:familyOf(placement.harness)}).where(eq(changeReviewRounds.job,job.id)).run();
         if (round && source) return { id: claimed.id, box, agent: claimed.agent, conversation: null, thread: null, coldReview: round,
           model: placement.model, account: placement.account, accountChoices: this.accountChoices(box, placement.account), harness: placement.harness,
           brief: '', house: { repository: `https://github.com/${source.repository}.git`, file: '', branch: source.branch } };

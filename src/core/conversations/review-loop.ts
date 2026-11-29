@@ -50,7 +50,7 @@ export function findingLines(answer: string): Finding[] {
     const word = line.replace(/^(?:(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)|[*_`[(])+/u, '');
     const severity = SEVERITY.exec(word)?.[1];
     const rest = severity ? word.slice(severity.length).replace(/^[*_`\])\s:–—-]+/u, '') : '';
-    const none = /^(?:(?:issues?|findings?)\s*:\s*)?none(?:\s+found)?[.!]?\s*$/iu.test(rest);
+    const none = /^(?:(?:issues?|findings?)\s*:\s*)?none(?:\s+found)?[.!]?\s*$/iu.test(rest.replace(/[*_`]+$/u, '').trimEnd());
     if (severity && !none) found.push({ severity: severity.toLowerCase() as keyof Severity,
       line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
   }
