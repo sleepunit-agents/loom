@@ -657,11 +657,14 @@ it('reports approval filing failure truthfully and retries the still-pending res
  expect(record().filedAt).toBeNull();expect(record().answer).not.toBeNull();
  expect(review().completedAt).toBeNull();
  expect(mailed(f,final.receipt.conversation)).toHaveLength(0);
- // Repeated storage failures neither consume the result nor duplicate the warning.
- await reportAgain(f,final.assignment.id);
+ // Repeated storage failures neither consume the result nor duplicate the warning, and signal retry to the root.
+ await expect(reportAgain(f,final.assignment.id)).rejects.toThrow();
  expect(failures()).toHaveLength(1);expect(record().filedAt).toBeNull();
  f.db.$client.exec('DROP TRIGGER reject_loop_approval');
- await reportAgain(f,final.assignment.id);
+ // Repair needs no manual report or hour-long late sweep: the runtime's scheduled retry preserves CLEAR.
+ f.alive();f.clock.advance(30_000);f.alive();
+ await vi.waitFor(()=>expect(record().filedAt).not.toBeNull());
+ expect(record().verdict).toBe('CLEAR');
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${final.head}`}]);
  expect(record().filedAt).not.toBeNull();expect(record().answer).toBeNull();
  expect(review().completedAt).not.toBeNull();

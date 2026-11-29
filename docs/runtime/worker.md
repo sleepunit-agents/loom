@@ -2442,8 +2442,9 @@ session may merge. Each rule, and why it is so:
   completion files an owner approval instead of allowing a sixth ordinary round.
   Approval cards name the reviewed head even when the branch has moved; they say
   that current-head CI does not describe the reviewed commit. If filing fails, the
-  session receives a truthful failure notice, the result stays pending, and filing
-  can retry without losing the answer or duplicating success mail.
+  session receives a truthful failure notice, the result stays pending, and the
+  existing 30-second delivery retry runs without losing the answer or duplicating
+  success mail.
 - **What decides a loop merge, in order.** Both `approvals.rule` and
   `approvals.request` for a `merge` target of
   any pull request that has any step in the loop, from every agent caller, is answered by

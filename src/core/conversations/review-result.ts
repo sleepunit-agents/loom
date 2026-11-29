@@ -261,7 +261,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const failureRelay = told?.approval && tell() ? (thread
       ? await prepareReviewResult(service,cv,job.id,failureWords,model,':approval-failed')
       : await prepareSessionResult(service,cv,session!,failureWords,':approval-failed')) : undefined;
-    let filed=false;
+    let filed=false,approvalFailed=false;
     commit(()=>{
       const now=record();
       if(now?.filedAt){filed=true;return;}
@@ -269,7 +269,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       if(snapshot!==undefined&&target.change&&loopSnapshot(target.change)!==snapshot)return;
       if(told?.approval&&target.change&&loop){
         try{fileLoopApproval(service,cv,session,loop,{change:target.change,head:steps!.at(-1)!.head,...told.approval});}
-        catch{if(failureRelay&&tell())failureRelay();filed=true;return;}
+        catch{if(failureRelay&&tell())failureRelay();approvalFailed=true;return;}
       }
       const at=service.now();
       db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
@@ -283,6 +283,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       }
       filed=true;
     });
+    if(approvalFailed)throw new Error("Loom could not file the review approval; the result remains pending for retry");
     if(filed)return;
   }
   throw new Error('A frozen review\'s record kept changing while loom filed it');
