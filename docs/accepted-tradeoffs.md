@@ -1704,6 +1704,10 @@ presence implementation here. See `src/pieces/bridges/presence.ts`.
   such write. `src/stored-data.contract.test.ts` reads the writers of every table from the source and fails
   on one that is not in its list and in this one.
 - **Where, and whose fact it is.**
+  - `change_review_rounds.contract`: `src/core/conversations/review-contract.ts` erases only the sealed
+    contract when its original words-retention deadline expires. The review store owns creation and filing.
+  - `change_review_rounds.family`: `src/runtime/dispatcher.ts` records the actual harness family when
+    placement succeeds, in the same transaction as the job's placement; readers need it before filing.
   - `inbox.job`, `messages.delivery`, `threads.working`: `src/runtime/jobs.ts`. Which job holds a piece of
     mail, whether it was delivered to a body, and whether a body is working are facts about a job.
   - `inbox.volume`, `inbox.quiet_until`: `src/core/tempo/volume.ts`. Tempo owns how loudly an item is shown.

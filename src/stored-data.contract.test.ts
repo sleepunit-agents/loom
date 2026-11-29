@@ -167,6 +167,7 @@ it('lets no second module write a household table unless it is listed here and i
     bridge_incoming: { owner: bridges, others: [words] },
     bridge_person_sightings: { owner: bridges, others: [] },
     bridge_sends: { owner: bridges, others: [words] },
+    change_review_rounds: { owner: 'src/apps/change-reviews.ts', others: ['src/core/conversations/review-contract.ts', 'src/runtime/dispatcher.ts'] },
     changes: { owner: 'src/apps/changes', others: ['src/shared-work-lifetime.ts'] },
     conversations: { owner: conversations, others: [] },
     inbox: { owner: conversations, others: ['src/core/tempo/volume.ts', 'src/runtime/jobs.ts'] },
