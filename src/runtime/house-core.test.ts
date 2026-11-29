@@ -96,5 +96,5 @@ it('ships a core house that meets the image contract and the layout by itself, a
   expect(lines).toContain('CLAUDE_VERSION=2.1.326'); expect(lines.match(/sha256sum -c/g)).toHaveLength(2); expect(lines).toMatch(/@openai\/codex@\$\{CODEX_VERSION\}/);
   expect(lines).not.toMatch(/curl[^\n|]*\|\s*(sh|bash)/);
   // Only what the Housefile copies is in the definition.
-  expect(readdirSync(shipped, { recursive: true }).sort()).toEqual(['Housefile', 'body', 'body/claude.json', 'body/codex.json', 'pre-push']);
+  expect(readdirSync(shipped, { recursive: true }).sort()).toEqual(['Housefile', 'body', 'body/claude.json', 'body/codex.json', 'check-signoff.sh', 'pre-push']);
 });

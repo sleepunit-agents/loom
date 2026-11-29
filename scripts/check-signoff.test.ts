@@ -150,16 +150,16 @@ it('refuses an unsigned fix before the existing PR branch moves, then pushes a s
   const template = join(dir, 'template');
   const checkout = join(dir, 'resume');
   git(['init', '--bare', remote]);
-  mkdirSync(join(dir, 'scripts'));
-  copyFileSync(SCRIPT, join(dir, 'scripts/check-signoff.sh'));
-  git(['add', 'scripts/check-signoff.sh']);
-  git(['commit', '-sm', 'checker']);
   git(['push', remote, 'HEAD:refs/heads/topic']);
   mkdirSync(join(template, 'hooks'), { recursive: true });
   copyFileSync(resolve(__dirname, '../house/core/pre-push'), join(template, 'hooks/pre-push'));
+  copyFileSync(SCRIPT, join(template, 'hooks/check-signoff.sh'));
   git(['clone', '--template', template, '--branch', 'topic', remote, checkout]);
   const resume = (...args: string[]) => git(['-C', checkout, ...args]);
   const before = resume('rev-parse', 'HEAD');
+  // A URL push of a new branch excludes the already published, unsigned base.
+  resume('commit', '--allow-empty', '-sm', 'new branch');
+  resume('push', remote, 'HEAD:refs/heads/from-topic');
   resume('commit', '--allow-empty', '-m', 'unsigned fix');
   expect(() => resume('push')).toThrow(/missing 'Signed-off-by/);
   expect(git(['--git-dir', remote, 'rev-parse', 'topic'])).toBe(before);
