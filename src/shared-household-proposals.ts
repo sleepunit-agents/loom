@@ -307,7 +307,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   }
   if(value.change==='modelRanking'){
    const row=modelRankings(runtime.roles()).find(row=>row.tag===value.input.tag);
-   return row?sorted(row):null;
+   return row?sorted({tag:row.tag,models:row.models}):null;
   }
   if(value.change==='models')return sorted({agent:value.input.agent,models:db.select().from(agentModels).where(eq(agentModels.agent,value.input.agent)).orderBy(asc(agentModels.position)).all().map(row=>row.model)});
   if(value.change==='agentAccounts')return sorted({agent:value.input.agent,github:db.select().from(agentAccounts).where(eq(agentAccounts.agent,value.input.agent)).all().map(row=>row.login.toLowerCase()).sort()});
