@@ -796,7 +796,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `comments` | yes | a comment arrives from someone else |
 | `person` (a member or a contact) | yes: what People's reader shows (see below) | never |
 | `agent` | yes: everything it is doing, its last thirty jobs, and its activity posts (its five latest threads of posts, each opening to its posts 25 a page) | it starts waiting on the member (a question of its own joins the Inbox's "needs you" when none was there) |
-| `pull` | yes: also its branch and author, its failing and running checks by name, the people on it, whether it can be merged, its tickets with their titles, the files it changed with their added and removed lines, each opening in place to its patch (`changeFilePatch`, asked once each time it is opened, not live); when loom last read GitHub and whether that read failed, for a household owner; "Loom's reviews", a heading that opens in place to each round with its tier, verdict, commit and findings, and a `session` chip for a frozen review's round (`changeReviewHistory`, asked only while it is open); and "Read GitHub again", for the member loom says may use it | its checks go to failing, it is merged, it is closed |
+| `pull` | yes: also its branch and author, when it was opened and when it was merged or closed (or else last changed), its failing and running checks by name, the people on it, whether it can be merged, its tickets with their titles, the files it changed with their added and removed lines, each opening in place to its patch (`changeFilePatch`, asked once each time it is opened, not live); when loom last read GitHub and whether that read failed, for a household owner; "Loom's reviews", a heading that opens in place to each round with its tier, verdict, commit and findings, and a `session` chip for a frozen review's round (`changeReviewHistory`, asked only while it is open); and "Read GitHub again", for the member loom says may use it | its checks go to failing, it is merged, it is closed |
 | `repository` | yes: each open pull request with its title and where it stands | never |
 | `question` | no | never: being on the board is the flag |
 | `approval` | no: the page has a primary form for it, with the record's history, but the catalogue does not let it be big, so a board draws it side or compact | never: being on the board is the flag |
@@ -1855,8 +1855,7 @@ list: who a household token is for, a ticket's project, the trend brick's group 
 not its DropdownMenu (a menu of commands): the chosen one in a control, the rest in a listbox that floats over the
 page beside it, so opening it moves nothing under it. The list is drawn inside the page (not the document's body),
 so it wears the page's tokens. The Select and what it stands on are fetched with the first `Menu` drawn
-(`menu-floating.tsx`), not with the page. `Menu`'s `inPlace` draws the list as it was, opened under its control and
-pushing down what follows, until the owner has accepted or refused the floating one; `?kit=menu-uses` draws the
+(`menu-floating.tsx`), not with the page. The owner accepted the floating list (2026-11-28: "definitely floating"); `Menu`'s `inPlace` still draws the list as it was, opened under its control and pushing down what follows, and no brick uses it. `?kit=menu-uses` draws the
 three uses closed and open, both ways.
 
 Still plain elements, with the reason. `Asking` stays a question in place and is not an
