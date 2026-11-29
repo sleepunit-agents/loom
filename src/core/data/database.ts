@@ -504,6 +504,19 @@ const upgrades: readonly (readonly string[])[] = [
   // (docs/specs/boards.md, "Layouts"). Every board and blueprint kept before is the one layout there was, focus.
   [`ALTER TABLE boards ADD COLUMN layout text DEFAULT 'focus' NOT NULL CONSTRAINT "boards_layout_choice" CHECK("boards"."layout" in ('focus', 'compare'))`,
    `ALTER TABLE blueprints ADD COLUMN layout text DEFAULT 'focus' NOT NULL CONSTRAINT "blueprints_layout_choice" CHECK("blueprints"."layout" in ('focus', 'compare'))`],
+  // 58: what the review loop keeps of a frozen review's round (core/conversations/review-loop.ts; docs/runtime/worker.md,
+  // "Frozen reviews"): review or referee, its loop step and seat, the author's and the reviewer's model family, the
+  // findings loom counted by severity, and a referee's ruling. Every round kept before is a review that is no step.
+  [`ALTER TABLE change_review_rounds ADD COLUMN kind text DEFAULT 'review' NOT NULL CONSTRAINT "change_review_rounds_kind" CHECK("change_review_rounds"."kind" in ('review','referee'))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN step integer CONSTRAINT "change_review_rounds_step" CHECK("change_review_rounds"."step" is null or (typeof("change_review_rounds"."step") = 'integer' and "change_review_rounds"."step" >= 1))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN seat integer CONSTRAINT "change_review_rounds_seat" CHECK("change_review_rounds"."seat" is null or "change_review_rounds"."seat" in (1,2))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN author_family text`,
+   `ALTER TABLE change_review_rounds ADD COLUMN family text`,
+   `ALTER TABLE change_review_rounds ADD COLUMN critical integer CONSTRAINT "change_review_rounds_critical" CHECK("change_review_rounds"."critical" is null or (typeof("change_review_rounds"."critical") = 'integer' and "change_review_rounds"."critical" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN major integer CONSTRAINT "change_review_rounds_major" CHECK("change_review_rounds"."major" is null or (typeof("change_review_rounds"."major") = 'integer' and "change_review_rounds"."major" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN minor integer CONSTRAINT "change_review_rounds_minor" CHECK("change_review_rounds"."minor" is null or (typeof("change_review_rounds"."minor") = 'integer' and "change_review_rounds"."minor" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN nit integer CONSTRAINT "change_review_rounds_nit" CHECK("change_review_rounds"."nit" is null or (typeof("change_review_rounds"."nit") = 'integer' and "change_review_rounds"."nit" >= 0))`,
+   `ALTER TABLE change_review_rounds ADD COLUMN ruling text CONSTRAINT "change_review_rounds_ruling" CHECK("change_review_rounds"."ruling" is null or "change_review_rounds"."ruling" in ('SHIP','FIX'))`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

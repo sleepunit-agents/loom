@@ -1,14 +1,19 @@
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
-import { conversations, frozenReviewResults, jobs, messages } from '../data/schema.js';
+import { approvals, changes, conversations, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
 import type { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
 import { jobMatchesConversation,reviewRequest,reviewThread,reviewBriefExpired,REVIEW_ROLE_CHANGED } from './review-place.js';
 import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
-import { frozenReview, type ReviewTarget } from './review-place.js';
+import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
+import { familyOf, loopMergeAllowance, loopSteps, nextStep, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { sealHandoff } from './handoff-words.js';
+import { approvalService } from '../../apps/approvals.js';
+import { mergeTargetFor } from '../../apps/merge-target.js';
+import { workPrincipal } from '../../policy.js';
 import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../../apps/change-reviews.js';
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
@@ -24,8 +29,12 @@ type EndedJob = Pick<typeof jobs.$inferSelect,'state'|'exitCode'|'exitBy'|'faile
 /** How a frozen review ended, by one rule: a verdict exists only when its job ended with exit 0, the worker reported
  * the copy's fingerprints equal, and the body program's final answer ends with a verdict line. Every other ending is
  * no verdict, with the reason. Decided only once the job has ended (reportFrozenReviewEnd). */
-export function frozenReviewEnding(job: EndedJob, tree: string | null, answer: string | undefined, zone: string):
-  { verdict: 'CLEAR' | 'BLOCKING' } | { verdict: 'NONE'; reason: string } {
+export type FrozenEnding = { verdict: 'CLEAR' | 'BLOCKING' | 'SHIP' | 'FIX' } | { verdict: 'NONE'; reason: string };
+/** Why a referee has no ruling: its answer's last line is not `VERDICT: SHIP` or `VERDICT: FIX`. */
+export const NO_RULING = 'The referee did not return a final ruling.';
+/** `referee`: the review is a referee's (review-loop.ts), whose last line is `VERDICT: SHIP` or `VERDICT: FIX` and nothing
+ * else; every other rule is the same. */
+export function frozenReviewEnding(job: EndedJob, tree: string | null, answer: string | undefined, zone: string, referee = false): FrozenEnding {
   if (job.state !== 'done' || job.exitCode !== 0) {
     const unplaced = job.exitBy === 'loom' && job.exitCode === LOOM_EXIT.unplaced && job.endedNote;
     return { verdict: 'NONE', reason: unplaced ? job.endedNote! : `The review job did not finish (${reviewEndReason(job, zone)}).` };
@@ -33,20 +42,49 @@ export function frozenReviewEnding(job: EndedJob, tree: string | null, answer: s
   if (tree === 'changed') return { verdict: 'NONE', reason: TREE_CHANGED };
   if (tree !== 'same') return { verdict: 'NONE', reason: FROZEN_NO_TREE };
   if (answer === undefined) return { verdict: 'NONE', reason: FROZEN_NO_ANSWER };
+  if (referee) { const ruling = replyRuling(answer); return ruling ? { verdict: ruling } : { verdict: 'NONE', reason: NO_RULING }; }
   const verdict = replyVerdict(answer);
   return verdict ? { verdict } : { verdict: 'NONE', reason: NO_VERDICT };
 }
+/** What a round's verdict column holds for an ending: a referee's SHIP is filed CLEAR and its FIX BLOCKING, beside its ruling. */
+export const storedVerdict = (verdict: FrozenEnding['verdict']): 'CLEAR' | 'BLOCKING' | 'NONE' => verdict === 'SHIP' ? 'CLEAR' : verdict === 'FIX' ? 'BLOCKING' : verdict;
 
 /** What the asking thread is told of a frozen review, once it has ended: what was reviewed and the verdict loom filed,
  * then the reviewer's answer. With no verdict, the reason first, and the answer, if any, said to be none. Bounded like a
  * reply: the answer is cut by its end, never the line. The answer's citations of the container's copy become links to
  * the reviewed commit on the forge (review-citations.ts); the ending was decided before, from the answer as given. */
-export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: ReturnType<typeof frozenReviewEnding>, given?: string): string {
+export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: FrozenEnding, given?: string, loop?: { kind: 'review' | 'referee'; next: string }): string {
   const answer = given === undefined ? undefined : linkReviewCitations(given, target);
-  const what = `${target.repository}@${target.head.slice(0, 12)}`;
-  const words = ending.verdict !== 'NONE' ? `Frozen review of ${what}: VERDICT ${ending.verdict}.\n\n${answer ?? ''}`
-    : `Frozen review of ${what}: NO VERDICT. ${ending.reason}` + (answer !== undefined ? `\n\nThe reviewer's answer, which loom did not take as a verdict:\n\n${answer}` : '');
-  return words.slice(0, MESSAGE_WORDS_MAX);
+  const what = `${loop?.kind === 'referee' ? 'Referee' : 'Frozen review'} of ${target.repository}@${target.head.slice(0, 12)}`;
+  // The loop's line is loom's, and it goes first: the reviewer's answer is cut by its end, never loom's line.
+  const told = loop ? `Review loop: ${loop.next}\n\n` : '';
+  const words = ending.verdict !== 'NONE' ? `${what}: VERDICT ${ending.verdict}.\n\n${told}${answer ?? ''}`
+    : `${what}: NO VERDICT. ${ending.reason}\n\n${told}` + (answer !== undefined ? `The reviewer's answer, which loom did not take as a verdict:\n\n${answer}` : '');
+  return words.trimEnd().slice(0, MESSAGE_WORDS_MAX);
+}
+
+/** What loom files on the change when a round's end makes the loop an owner's question (review-loop.ts): a merge
+ * approval for the head, asked from the conversation that asked for the round. */
+type LoopApproval = { change: string; head: string; why: string; details: string };
+/** What the asking session is told of the loop once this round is filed, in loom's words, and what loom files with it. */
+function loopTold(db: CommsMessages['db'], target: ReviewTarget, steps: Step[]): { next: string; approval?: Omit<LoopApproval, 'change' | 'head'> } {
+  const next = nextStep(steps);
+  switch (next.kind) {
+    case 'pending': return { next: 'the other seat of this round is still running; loom tells you when it has ended.' };
+    case 'review': return { next: next.mustFix
+      ? 'the referee ruled FIX: one more round, on its MUST-FIX list only. Fix those, reply on the pull request to each, push, and ask conversation.review again at the new head with the MUST-FIX list as the contract.'
+      : 'fix what is real, reply on the pull request to each finding, push, and ask conversation.review again at the new head.' };
+    case 'referee': return { next: `loom calls a referee next. ${next.why} Ask conversation.review again at the pull request's head, giving the findings still open as \`findings\`.` };
+    case 'approval': return { next: 'a second referee FIX. Loom filed the merge as an approval for an owner; there is no fifth round. Its answer comes back here.',
+      approval: { why: 'The review loop did not settle: a second referee ruled FIX.', details: 'Two referees ruled FIX on this pull request. Loom runs no further round: merge it as it is, or leave it open.' } };
+    case 'done': {
+      const allowed = loopMergeAllowance(db, target.change!, next.head, steps);
+      if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. You may merge it at that commit: approvals.rule answers do while CI stays green there.` };
+      if (allowed.approval) return { next: `${next.outcome} on ${next.head.slice(0, 12)}, but ${allowed.reason.charAt(0).toLowerCase()}${allowed.reason.slice(1)} Loom filed it as one; its answer comes back here.`,
+        approval: { why: allowed.reason, details: `The review loop ended ${next.outcome} on this commit. ${allowed.reason}` } };
+      return { next: `${next.outcome} on ${next.head.slice(0, 12)}. ${allowed.reason}` };
+    }
+  }
 }
 
 /** What the worker reported of a frozen review's copy at the end of its body (runtime.finish, shared-runtime.ts): its two
@@ -177,24 +215,38 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     if(before?.filedAt)return;
     let answer:string|undefined,unreadable=false;
     if(before?.answer){try{answer=await service.key.open(before.answer);}catch{unreadable=true;}}
-    const ending:ReturnType<typeof frozenReviewEnding>=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
-      :unreadable?{verdict:'NONE',reason:FROZEN_ANSWER_UNREADABLE}:frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db));
-    const thread=reviewThread(db,cv);
+    const loop=loopRequest(cv)?.loop,referee=loop?.kind==='referee';
+    const ending:FrozenEnding=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
+      :unreadable?{verdict:'NONE',reason:FROZEN_ANSWER_UNREADABLE}:frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db),referee);
+    const verdict=storedVerdict(ending.verdict);
+    // What the loop keeps of the round: who reviewed (the harness the job ran on), and the findings loom counted in a
+    // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.
+    const counted=!referee&&ending.verdict!=='NONE'&&answer!==undefined?severityCounts(answer):undefined;
+    const kept={family:familyOf(job.harness),...(counted??{}),...(ending.verdict==='SHIP'||ending.verdict==='FIX'?{ruling:ending.verdict}:{})};
+    // Where the asker is told: its thread, or the build session that asked (review-place.ts, reviewSession), as mail that
+    // starts that session's next job. That mail is the loop's wake-up on the review's end.
+    const thread=reviewThread(db,cv),session=thread?undefined:reviewSession(db,cv);
     // An ended job with no end time is told nobody (it cannot be said to be fresh) and filed all the same.
     const fresh=!!job.endedAt&&Date.parse(service.now())-Date.parse(job.endedAt)<commsKeepDays(db)*DAY_MS;
-    const tell=()=>!!thread&&!!cv.member&&fresh&&jobMatchesConversation(job,cv)&&allowed(cv.member,cv.agent,cv.project)&&reviewThread(db,cv)?.id===thread.id;
-    const words=frozenReviewWords(target,ending,answer),model=before?.model??undefined;
+    const same=()=>thread?reviewThread(db,cv)?.id===thread.id:!!session&&reviewSession(db,cv)?.id===session.id;
+    const tell=()=>(!!thread||!!session)&&!!cv.member&&fresh&&jobMatchesConversation(job,cv)&&allowed(cv.member,cv.agent,cv.project)&&same();
+    const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...kept}):undefined;
+    const told=steps&&loop?loopTold(db,target,steps):undefined;
+    const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
-    const relay=!tell()?undefined:late?await prepareReviewResult(service,cv,job.id,words,model).catch(()=>undefined):await prepareReviewResult(service,cv,job.id,words,model);
+    const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model):prepareSessionResult(service,cv,session!,words);
+    const relay=!tell()?undefined:late?await prepare().catch(()=>undefined):await prepare();
     let filed=false;
     commit(()=>{
       const now=record();
       if(now?.filedAt){filed=true;return;}
       if((now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
       const at=service.now();
-      db.insert(frozenReviewResults).values({job:job.id,verdict:ending.verdict,filedAt:at,answer:null})
-        .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict:ending.verdict,filedAt:at,answer:null}}).run();
-      changeReviewStore(db,service.now).fileFrozen(job.id,ending.verdict,ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}. ${FROZEN_FINDINGS_SEALED}`);
+      db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
+        .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
+      const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`;
+      changeReviewStore(db,service.now).fileFrozen(job.id,verdict,line,kept);
+      if(told?.approval&&target.change&&loop)fileLoopApproval(service,cv,session,loop,{change:target.change,head:steps!.at(-1)!.head,...told.approval});
       if(relay&&tell()){
         if(!late)relay();
         // Filed by the sweep even when the thread's destination moved under it: the round is what must not wait.
@@ -205,4 +257,35 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     if(filed)return;
   }
   throw new Error('A frozen review\'s record kept changing while loom filed it');
+}
+
+/** The asking build session's copy of a frozen review's end (review-place.ts, reviewSession): mail in its conversation,
+ * sealed like a handoff brief, from the agent, on its member's word. It waits for the session's job to end and starts
+ * its next one, so the session that asked comes back to the verdict. Once: keyed by the review's conversation. */
+async function prepareSessionResult(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect,words:string){
+  const {db}=service,sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db)),sourceId='review:'+cv.id;
+  return ()=>{
+    const prior=db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,session.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
+    if(prior)return prior;
+    return service.threads.conversations.send({conversation:session.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,
+      words:sealed,onWordKind:'member',onWord:cv.member!,project:session.project,member:session.member,agent:cv.agent,refs:[cv.id]});
+  };
+}
+
+/** A merge the loop leaves to an owner (review-loop.ts): a change with a schema migration that ended CLEAR or SHIP, or a
+ * second referee FIX. Filed as a merge approval for the head, from the conversation that asked for the round, so its
+ * answer goes back there; never answered by a standing rule (the household's owners decide it). One per head: a card
+ * already waiting or allowed for it is the same question. */
+function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect|undefined,loop:ReviewLoop,a:LoopApproval){
+  const {db}=service,asker=session??(()=>{const parent=loopRequest(cv)?.parent;const row=parent?db.select({cv:conversations}).from(jobs).innerJoin(conversations,eq(conversations.id,jobs.conversation)).where(eq(jobs.id,parent)).get():undefined;return row?.cv;})();
+  const change=db.select().from(changes).where(eq(changes.id,a.change)).get();
+  if(!asker||!change||change.headCommit!==a.head)return;
+  const target=mergeTargetFor(a.change,a.head);
+  if(db.select({id:approvals.id}).from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']))).get())return;
+  const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
+  try{
+    db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
+      project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
+      details:`${a.details} Review loop step ${loop.step}; CI is ${change.checks} on this commit.`}));
+  }catch{/* No owner can answer (none in the household): the session is told the loop's end all the same. */}
 }

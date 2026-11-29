@@ -2148,6 +2148,20 @@ export const changeReviewRounds = sqliteTable('change_review_rounds', {
   completedAt: text('completed_at'),
   verdict: text('verdict', { enum: ['CLEAR', 'BLOCKING', 'NONE'] }),
   findings: text('findings'),
+  // What the review loop keeps of a frozen review's round (schema 58; core/conversations/review-loop.ts; docs/runtime/
+  // worker.md, "Frozen reviews"): a review or a referee's ruling, the loop step it belongs to and its seat in it (a high
+  // tier has two), the model family of the change's author and of the reviewer that ran, the findings loom counted by
+  // severity in the reviewer's answer, and a referee's ruling. A round from before has none of them: it is no step.
+  kind: text('kind', { enum: ['review', 'referee'] }).notNull().default('review'),
+  step: integer('step'),
+  seat: integer('seat'),
+  authorFamily: text('author_family'),
+  family: text('family'),
+  critical: integer('critical'),
+  major: integer('major'),
+  minor: integer('minor'),
+  nit: integer('nit'),
+  ruling: text('ruling', { enum: ['SHIP', 'FIX'] }),
 }, t => [
   index('change_review_rounds_history').on(t.change, t.headCommit, t.requestedAt),
   check('change_review_rounds_commit', sql`length(cast(${t.headCommit} as blob)) = 40 and length(${t.headCommit}) = 40 and ${t.headCommit} not glob '*[^0-9a-f]*'`),
@@ -2157,6 +2171,14 @@ export const changeReviewRounds = sqliteTable('change_review_rounds', {
   check('change_review_rounds_completed_utc', utc(t.completedAt)),
   check('change_review_rounds_result', sql`(${t.completedAt} is null and ${t.verdict} is null and ${t.findings} is null) or
     (${t.completedAt} is not null and ${t.verdict} is not null and ${t.verdict} in ('CLEAR','BLOCKING','NONE') and ${t.findings} is not null)`),
+  check('change_review_rounds_kind', sql`${t.kind} in ('review','referee')`),
+  check('change_review_rounds_step', sql`${t.step} is null or (typeof(${t.step}) = 'integer' and ${t.step} >= 1)`),
+  check('change_review_rounds_seat', sql`${t.seat} is null or ${t.seat} in (1,2)`),
+  check('change_review_rounds_critical', sql`${t.critical} is null or (typeof(${t.critical}) = 'integer' and ${t.critical} >= 0)`),
+  check('change_review_rounds_major', sql`${t.major} is null or (typeof(${t.major}) = 'integer' and ${t.major} >= 0)`),
+  check('change_review_rounds_minor', sql`${t.minor} is null or (typeof(${t.minor}) = 'integer' and ${t.minor} >= 0)`),
+  check('change_review_rounds_nit', sql`${t.nit} is null or (typeof(${t.nit}) = 'integer' and ${t.nit} >= 0)`),
+  check('change_review_rounds_ruling', sql`${t.ruling} is null or ${t.ruling} in ('SHIP','FIX')`),
 ]);
 
 /** A frozen review's (conversation.review) answer and ending, one row per review job (schema 56; core/conversations/

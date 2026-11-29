@@ -1733,6 +1733,16 @@ CREATE TABLE `change_review_rounds` (
 	`completed_at` text,
 	`verdict` text,
 	`findings` text,
+	`kind` text DEFAULT 'review' NOT NULL,
+	`step` integer,
+	`seat` integer,
+	`author_family` text,
+	`family` text,
+	`critical` integer,
+	`major` integer,
+	`minor` integer,
+	`nit` integer,
+	`ruling` text,
 	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`change`) REFERENCES `changes`(`id`) ON UPDATE no action ON DELETE no action,
 	CONSTRAINT "change_review_rounds_commit" CHECK(length(cast("change_review_rounds"."head_commit" as blob)) = 40 and length("change_review_rounds"."head_commit") = 40 and "change_review_rounds"."head_commit" not glob '*[^0-9a-f]*'),
@@ -1741,7 +1751,15 @@ CREATE TABLE `change_review_rounds` (
 	CONSTRAINT "change_review_rounds_requested_utc" CHECK("change_review_rounds"."requested_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "change_review_rounds"."requested_at") = "change_review_rounds"."requested_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "change_review_rounds"."requested_at") = "change_review_rounds"."requested_at", 0)),
 	CONSTRAINT "change_review_rounds_completed_utc" CHECK("change_review_rounds"."completed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "change_review_rounds"."completed_at") = "change_review_rounds"."completed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "change_review_rounds"."completed_at") = "change_review_rounds"."completed_at", 0)),
 	CONSTRAINT "change_review_rounds_result" CHECK(("change_review_rounds"."completed_at" is null and "change_review_rounds"."verdict" is null and "change_review_rounds"."findings" is null) or
-    ("change_review_rounds"."completed_at" is not null and "change_review_rounds"."verdict" is not null and "change_review_rounds"."verdict" in ('CLEAR','BLOCKING','NONE') and "change_review_rounds"."findings" is not null))
+    ("change_review_rounds"."completed_at" is not null and "change_review_rounds"."verdict" is not null and "change_review_rounds"."verdict" in ('CLEAR','BLOCKING','NONE') and "change_review_rounds"."findings" is not null)),
+	CONSTRAINT "change_review_rounds_kind" CHECK("change_review_rounds"."kind" in ('review','referee')),
+	CONSTRAINT "change_review_rounds_step" CHECK("change_review_rounds"."step" is null or (typeof("change_review_rounds"."step") = 'integer' and "change_review_rounds"."step" >= 1)),
+	CONSTRAINT "change_review_rounds_seat" CHECK("change_review_rounds"."seat" is null or "change_review_rounds"."seat" in (1,2)),
+	CONSTRAINT "change_review_rounds_critical" CHECK("change_review_rounds"."critical" is null or (typeof("change_review_rounds"."critical") = 'integer' and "change_review_rounds"."critical" >= 0)),
+	CONSTRAINT "change_review_rounds_major" CHECK("change_review_rounds"."major" is null or (typeof("change_review_rounds"."major") = 'integer' and "change_review_rounds"."major" >= 0)),
+	CONSTRAINT "change_review_rounds_minor" CHECK("change_review_rounds"."minor" is null or (typeof("change_review_rounds"."minor") = 'integer' and "change_review_rounds"."minor" >= 0)),
+	CONSTRAINT "change_review_rounds_nit" CHECK("change_review_rounds"."nit" is null or (typeof("change_review_rounds"."nit") = 'integer' and "change_review_rounds"."nit" >= 0)),
+	CONSTRAINT "change_review_rounds_ruling" CHECK("change_review_rounds"."ruling" is null or "change_review_rounds"."ruling" in ('SHIP','FIX'))
 );
 
 CREATE INDEX `change_review_rounds_history` ON `change_review_rounds` (`change`,`head_commit`,`requested_at`);

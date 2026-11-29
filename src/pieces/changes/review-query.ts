@@ -14,6 +14,12 @@ export function changeReviewFields(db: DataDatabase): GraphQLFieldConfigMap<unkn
     completedAt: { type: GraphQLString }, verdict: { type: GraphQLString }, findings: { type: GraphQLString },
     // The session that reviewed it: a frozen review's handoff conversation (conversation.review). Null for a cold review.
     conversation: { type: GraphQLString },
+    // The review loop's record of the round (core/conversations/review-loop.ts): review or referee, its step and seat, the
+    // author's and the reviewer's model family, the findings loom counted by severity, and a referee's SHIP or FIX.
+    kind: { type: text }, step: { type: GraphQLInt }, seat: { type: GraphQLInt },
+    authorFamily: { type: GraphQLString }, family: { type: GraphQLString },
+    critical: { type: GraphQLInt }, major: { type: GraphQLInt }, minor: { type: GraphQLInt }, nit: { type: GraphQLInt },
+    ruling: { type: GraphQLString },
   } });
   const store = changeReviewStore(db);
   const submitted = new GraphQLObjectType({name:'SubmittedGithubReview',fields:{

@@ -16,6 +16,9 @@ import {holds,rules as policyRules,workPrincipal,type Viewer} from './policy.js'
 import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
 import {MESSAGE_WORDS_MAX} from './core/conversations/words.js';
+import {buildSession,loopMergeAllowance,ownChange} from './core/conversations/review-loop.js';
+/** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
+export const LOOP_SCOPE='review-loop';
 
 /** Who is asking, taken from the credential and never from input.
  *  - A body in its conversation: the conversation's labels, and its principal (policy.ts, `workPrincipal`).
@@ -91,7 +94,16 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // Held to the same target a card would be: for a repository loom reads, a wrong head, another agent's
    // change or a closed one is refused here as it is at filing, never answered on its words.
    const project=merge(context,input.kind,input.target,true).project;
-   const rule=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny'?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
+   const denied=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny';
+   // The review loop's allowance (core/conversations/review-loop.ts): a build session's own pull request, CI green on the
+   // head, and a CLEAR or a referee SHIP filed on that head is a merge with nobody looking. Never one an owner denied,
+   // and never a change with a schema migration (that is an owner's approval, which the loop files itself).
+   if(input.kind==='merge'&&!denied){
+    const bound=current(ctx.viewer),target=parseMergeTarget(input.target);
+    if(bound&&target&&buildSession(bound.cv)&&ownChange(db,bound.cv,target.change)&&loopMergeAllowance(db,target.change,target.head).may)
+     return {tier:'do' as const,scope:LOOP_SCOPE,person:null};
+   }
+   const rule=denied?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
    return {tier:rule?.tier??'ask',scope:rule?.scope??null,person:rule?.person??null};
   },
  }));

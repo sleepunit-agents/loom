@@ -1,5 +1,5 @@
 import { changeReviewStore, closePendingReview, reviewJob } from '../apps/change-reviews.js';
-import { frozenReview } from '../core/conversations/review-place.js';
+import { frozenReview, reviewRequest } from '../core/conversations/review-place.js';
 /** What mail that reaches a frozen review's conversation after its one job is settled with. */
 export const FROZEN_REVIEW_ONCE = 'A frozen review runs once; ask for a new review to review again.';
 import {keepJobText} from './job-text.js';
@@ -273,7 +273,7 @@ export class Jobs {
       // commit the review was pinned to. A round's job is never tried again (retry, below), and a frozen review's
       // conversation admits no second job (above), so this is its one job.
       const frozen = frozenReview(conversation);
-      if (frozen) changeReviewStore(this.db, this.now).assignFrozen({ job: job.id, target: frozen });
+      if (frozen) changeReviewStore(this.db, this.now).assignFrozen({ job: job.id, target: frozen, loop: reviewRequest(conversation)?.loop });
       const waitingHere = and(eq(inbox.conversation, conversationId), eq(inbox.toKind, 'agent'), eq(inbox.to, conversation.agent), eq(inbox.state, 'waiting'), ne(inbox.volume, 'mute'));
       this.db.update(inbox).set({ job: job.id, changedAt: at }).where(and(waitingHere, inArray(inbox.id, mine.map(item => item.id)))).run();
       this.delivery(job.id,'held');

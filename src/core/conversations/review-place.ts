@@ -35,13 +35,43 @@ export function reviewTarget(value: unknown): ReviewTarget | undefined {
   return { repository: v.repository, head: v.head, base: v.base, change: v.change as string | null, tier: v.tier };
 }
 
+/** What the review loop (review-loop.ts) fixed of a frozen review of a pull request when it was asked for: a review or a
+ * referee, the loop step and seat it is, the change's author (the harness, model and family of the author's job), and
+ * the model families its placement tries in order (none for a high tier's second seat, whose order is decided once its
+ * `sibling`, the first seat's conversation, is placed). Kept in the place, so it never changes. */
+export interface ReviewLoop {
+  kind: 'review' | 'referee'; step: number; seat: 1 | 2;
+  author: { harness: string | null; model: string; family: string | null };
+  families: string[]; sibling: string | null;
+}
+const FAMILY = /^[a-z0-9-]{1,40}$/;
+export function reviewLoop(value: unknown): ReviewLoop | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const v = value as Record<string, unknown>;
+  if (Object.keys(v).sort().join() !== 'author,families,kind,seat,sibling,step') return;
+  if (v.kind !== 'review' && v.kind !== 'referee') return;
+  if (typeof v.step !== 'number' || !Number.isSafeInteger(v.step) || v.step < 1 || (v.seat !== 1 && v.seat !== 2)) return;
+  if (!Array.isArray(v.families) || v.families.length > 10 || !v.families.every(f => typeof f === 'string' && FAMILY.test(f))) return;
+  if (v.sibling !== null && (typeof v.sibling !== 'string' || !v.sibling.length || v.sibling.length > 200)) return;
+  if ((v.seat === 2) !== (v.sibling !== null) || v.seat === 2 && v.kind === 'referee') return;
+  const a = v.author as Record<string, unknown> | null;
+  if (!a || typeof a !== 'object' || Object.keys(a).sort().join() !== 'family,harness,model') return;
+  if (a.harness !== null && (typeof a.harness !== 'string' || a.harness.length > 100) || typeof a.model !== 'string' || a.model.length > 200
+    || a.family !== null && (typeof a.family !== 'string' || !FAMILY.test(a.family))) return;
+  return { kind: v.kind, step: v.step, seat: v.seat, author: { harness: a.harness as string | null, model: a.model, family: a.family as string | null },
+    families: [...v.families as string[]], sibling: v.sibling as string | null };
+}
+
 /** A distinct child conversation for each request, including parallel requests from one job. A frozen review's
- * target is its sixth part, so what it reviews is fixed with the conversation itself. */
-export function reviewPlace(parent: string, clientId: string, role?:{id:string;revision:string}, target?: ReviewTarget) {
+ * target is its sixth part, so what it reviews is fixed with the conversation itself; the loop's record of it, when
+ * it is a pull request's, is its seventh. */
+export function reviewPlace(parent: string, clientId: string, role?:{id:string;revision:string}, target?: ReviewTarget, loop?: ReviewLoop) {
   if (target && !role) throw new Error('A frozen review runs in a work role');
+  if (loop && !target?.change) throw new Error('A review loop is a pull request\'s');
   // The target is read back by the strict shape before the place is made: a place loom writes is one it can read.
   if (target && !reviewTarget(target)) throw new Error('Invalid frozen review target');
-  return JSON.stringify(['codex-review', parent, clientId, ...(role?[role.id,role.revision]:[]), ...(target?[JSON.stringify(target)]:[])]);
+  if (loop && !reviewLoop(loop)) throw new Error('Invalid review loop');
+  return JSON.stringify(['codex-review', parent, clientId, ...(role?[role.id,role.revision]:[]), ...(target?[JSON.stringify(target)]:[]), ...(loop?[JSON.stringify(loop)]:[])]);
 }
 
 /** A handed-off review's place that loom cannot read: it starts as one, but it is no request loom made, or its
@@ -56,13 +86,15 @@ export function reviewRequest(cv: {venue: string; place: string}) {
   if (cv.venue !== 'handoff' || !cv.place.startsWith('["codex-review",')) return;
   try {
     const parts: unknown = JSON.parse(cv.place);
-    if (Array.isArray(parts) && (parts.length === 3 || parts.length === 5 || parts.length === 6) && parts.every(p => typeof p === 'string')) {
-      let target: ReviewTarget | undefined;
-      if (parts.length === 6) { try { target = reviewTarget(JSON.parse(parts[5] as string)); } catch { return; } }
-      // A sixth part that is not a whole target is no request loom made: nothing is run for it (unrunnableReview).
-      if (parts.length === 6 && !target) return;
+    if (Array.isArray(parts) && (parts.length === 3 || parts.length === 5 || parts.length === 6 || parts.length === 7) && parts.every(p => typeof p === 'string')) {
+      let target: ReviewTarget | undefined, loop: ReviewLoop | undefined;
+      if (parts.length >= 6) { try { target = reviewTarget(JSON.parse(parts[5] as string)); } catch { return; } }
+      if (parts.length === 7) { try { loop = reviewLoop(JSON.parse(parts[6] as string)); } catch { return; } }
+      // A sixth part that is not a whole target, or a seventh that is not a whole loop record of a pull request's
+      // review, is no request loom made: nothing is run for it (unrunnableReview).
+      if (parts.length >= 6 && !target || parts.length === 7 && (!loop || !target?.change)) return;
       return {parent:parts[1] as string, clientId:parts[2] as string, role:parts.length>=5?{id:parts[3] as string,revision:parts[4] as string}:undefined,
-        ...(target ? {target} : {})};
+        ...(target ? {target} : {}), ...(loop ? {loop} : {})};
     }
   } catch { /* An ordinary handoff place has no review destination. */ }
 }
@@ -85,4 +117,19 @@ export function reviewThread(db: DataDatabase, cv: typeof conversations.$inferSe
     .where(and(eq(jobs.id, parent), eq(jobs.agent, cv.agent))).get();
   if (origin?.cv.venue === 'loom' && jobMatchesConversation(origin,origin.cv) && origin.cv.agent === cv.agent && origin.cv.project === cv.project &&
       origin.cv.member === cv.member && origin.cv.direct === cv.direct && !origin.thread.archivedAt) return origin.thread;
+}
+
+/** The work role whose session drives its own pull request's review loop (review-loop.ts). */
+export const BUILD_ROLE = 'build';
+/** The build session a frozen review of a pull request was asked from, when it was not asked from a thread: its parent
+ * job's conversation, a private handed-off session in the build role (not itself a review) of the same agent, member,
+ * project and room. The review's end goes to it as mail, which starts that session's next job (review-result.ts). */
+export function reviewSession(db: DataDatabase, cv: typeof conversations.$inferSelect) {
+  const request = reviewRequest(cv);
+  if (!request?.target?.change || !cv.member) return;
+  const origin = db.select({cv: conversations, agent: jobs.agent, member: jobs.member, project: jobs.project}).from(jobs)
+    .innerJoin(conversations, eq(jobs.conversation, conversations.id)).where(and(eq(jobs.id, request.parent), eq(jobs.agent, cv.agent))).get();
+  const asked = origin && reviewRequest(origin.cv);
+  if (origin && asked && !asked.target && asked.role?.id === BUILD_ROLE && jobMatchesConversation(origin, origin.cv) && origin.cv.agent === cv.agent &&
+      origin.cv.project === cv.project && origin.cv.member === cv.member && origin.cv.direct === cv.direct) return origin.cv;
 }
