@@ -46,6 +46,20 @@ function receive(f:Awaited<ReturnType<typeof fixture>>,cv:string){
  });
  const sdk=bodyConversationClient({url:'https://loom.invalid',token,job:row.id,conversation:cv,signal:new AbortController().signal,clock:f.clock,fetch:async(url,init)=>f.root.http.request(new Request(String(url),init))});clean.push(()=>sdk.close());return{sdk,job:row.id,token};
 }
+it('refuses a work-role handoff when the private conversation body woke on schedule mail', async () => {
+ const f = await bodyFixture(clean, {workRoles: [{agent: 'art', id: 'build', description: 'Build', models: ['fixture']}]});
+ const wake = f.root.services.conversations.send({
+  conversation: f.thread.conversation, toKind: 'agent', to: 'art', source: 'trigger',
+  sourceId: 'completion-event', fromKind: 'schedule', fromId: 'completion-watch', words: 'Job finished.',
+ });
+ f.db.update(s.inbox).set({job: 'job'}).where(eq(s.inbox.id, wake.id)).run();
+ const response = await f.call('handoff', {
+  role: 'build', clientId: 'wake-handoff', label: 'Follow-up', words: 'Start another job.',
+ }, 'wake-handoff');
+ expect(response.status, await response.clone().text()).toBe(403);
+ expect(f.db.select().from(s.conversations).where(eq(s.conversations.venue, 'handoff')).all()).toHaveLength(0);
+});
+
 it('limits handoff discovery to the private owner body and its currently assigned peers',async()=>{
  const f=await fixture();
  await f.send('Please delegate this work','owner-request');
