@@ -314,7 +314,7 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id)):undefined)).get();
   if(existing){
     // Both preparations can pass admission before either writes. Keep each request's retry identity on the shared card.
-    if(a.receiptKey&&!existing.details.includes(a.receiptKey))return db.update(approvals).set({details:existing.details+' '+a.receiptKey}).where(eq(approvals.id,existing.id)).returning().get()!;
+    if(a.receiptKey)return approvalService(db,undefined,service.now).retainRequestReceipt(existing.id,a.receiptKey);
     return existing;
   }
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;

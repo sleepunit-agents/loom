@@ -78,6 +78,14 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
         record(row, 'request', literalShell ? shellCommandRecord : ''); return row;
       });
     },
+    /** A deduplicated request keeps its own retry identity on the existing card, without answering it. */
+    retainRequestReceipt(id: string, key: string) {
+      return db.transaction(() => {
+        const row = get(id);
+        if (!row.details.includes(key)) db.update(approvals).set({details:row.details+' '+key}).where(eq(approvals.id,id)).run();
+        return get(id);
+      });
+    },
     get(id: string) { return db.transaction(() => expire(get(id))); },
     list() {
       return db.transaction(() => db.select().from(approvals).orderBy(asc(approvals.askedAt), asc(approvals.id)).all().map(expire));
