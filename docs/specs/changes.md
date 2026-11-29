@@ -456,7 +456,9 @@ accepted as a trade-off, or rejected with a quote.
 ### Review loop contract (t-2446)
 
 The detailed runtime contract is [The review loop](../runtime/worker.md#the-review-loop).
-Both merge approval doors use the loop's final decision before standing rules. Each
+For any change with a loop step, both merge approval doors use the loop's decision
+for every caller without reading standing rules. Only its own owner-woken build
+session can receive an automatic allowance. Each
 round retains its sealed contract under the round's existing visibility and words
 retention; the referee receives the first round's pinned contract and may judge only
 a head already reviewed by an ordinary round. Identical request retries return their
@@ -469,6 +471,11 @@ round exposes its actual family immediately.
 Finding lines start with a whole severity word, optionally after Markdown list,
 number, heading or emphasis marks. Explicit none lines do not count. The referee's
 quoted findings payload (including labels, notes and quoting) is at most 16,000
-characters; an oversized payload is refused without dropping any finding. Busy
+characters; an oversized payload ends the loop with an owner approval and its
+reason, without dropping findings or starting a referee. Five ordinary rounds
+since the last CLEAR also end in owner approval if the fifth is not CLEAR, even
+when the head changes before every request. Cards name the reviewed head and say
+when it moved; a failed card write sends truthful failure mail and leaves the
+result pending for delivery retry. Busy
 capable families remain awaited. Schema step 59 contains these unshipped additions;
 step 58 remains unchanged.
