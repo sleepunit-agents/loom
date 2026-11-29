@@ -43,7 +43,10 @@ export async function initializeSharedHome(home:string,clock:Clock,fromArchive?:
   // Where things are, and nothing about who is in the household: the first owner and agent are rows above,
   // and sign-in and Memory read them from there (shared-startup.ts).
   const commons=join(home,'commons');
-  const program={secretHolder:true,database:join(home,'loom.db'),commsKey:join(home,'comms.key'),memory:{checkingAgent:fromArchive?.defaultAgent??'assistant',sources:{
+  const modelCatalogue=['gpt-6.2-astra','gpt-6.1-sol','gpt-6-astra','gpt-6-luna'].map((model,index)=>({
+   model, provider:'openai', harness:'codex', series:'gpt-6', ranks:{coding:index+1},
+  }));
+  const program={modelCatalogue,secretHolder:true,database:join(home,'loom.db'),commsKey:join(home,'comms.key'),memory:{checkingAgent:fromArchive?.defaultAgent??'assistant',sources:{
    commons:{directory:commons,knowledge:join(commons,'knowledge.db'),people:join(commons,'people.db')},
   }}};
   publish('program.json',Buffer.from(JSON.stringify(program)+'\n'));

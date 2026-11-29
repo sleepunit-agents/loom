@@ -8,17 +8,19 @@ import type { ModelRole } from './placement.js';
 export const workRoleId = slug(64);
 export const workRoleCatalog = z.array(z.object({
   agent: householdId, id: workRoleId, description: z.string().trim().min(1).max(2000),
+  tags: z.array(lineName).min(1).max(32).optional(),
   models: z.array(lineName).max(32).default([]), providers: z.array(lineName).max(8).default([]),
-}).strict().refine(role => role.models.length + role.providers.length > 0, 'Name an eligible model or provider'))
+}).strict().refine(role => role.models.length + role.providers.length + (role.tags?.length ?? 0) > 0, 'Name an eligible model, provider or tag'))
   .max(256).refine(rows => new Set(rows.map(row => row.agent + '/' + row.id)).size === rows.length, 'Duplicate work role');
 export type WorkRoleConfig = z.input<typeof workRoleCatalog>;
 export type WorkRole = z.infer<typeof workRoleCatalog>[number];
 export function roleRevision(role: WorkRole) {
   const selectors = (values: string[]) => [...new Set(values)].sort();
   const {agent, id, description, models, providers} = role;
-  return createHash('sha256').update(JSON.stringify([agent, id, description, selectors(models), selectors(providers)])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([agent, id, description, selectors(models), selectors(providers), ...(role.tags ? [selectors(role.tags)] : [])])).digest('hex');
 }
 export function eligibleModels(role: WorkRole, catalog: readonly ModelRole[], native: ReadonlySet<string>) {
   return catalog.filter(model => native.has(model.harness) &&
-    (role.models.includes(model.model) || role.providers.includes(model.provider)));
+    (role.models.includes(model.model) || role.providers.includes(model.provider) ||
+      role.tags?.every(tag => tag === model.provider || tag === model.harness || tag === model.series || tag === model.tag || Object.hasOwn(model.ranks ?? {}, tag))));
 }

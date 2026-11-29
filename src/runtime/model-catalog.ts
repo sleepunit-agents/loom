@@ -3,12 +3,22 @@
 import { z } from 'zod';
 import type { ModelRole } from './placement.js';
 import { lineName as name } from '../core/line-name.js';
-const catalog = z.array(z.object({ model:name, provider:name, harness:name, series:name, tag:name.optional() }).strict())
-  .refine(rows => new Set(rows.map(row => row.model)).size === rows.length);
+export const modelCatalogueSchema = z.array(z.object({ model:name, provider:name, harness:name, series:name, tag:name.optional(),
+  ranks:z.record(name,z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).optional() }).strict())
+  .refine(rows => new Set(rows.map(row => row.model)).size === rows.length)
+  .superRefine((rows, ctx) => {
+    const slots = new Map<string, Set<number>>();
+    for (const row of rows) for (const [tag, rank] of Object.entries(row.ranks ?? {})) {
+      const taken = slots.get(tag) ?? new Set<number>();
+      if (taken.has(rank)) ctx.addIssue({code:"custom", message:"Duplicate model rank for tag " + tag});
+      taken.add(rank);
+      slots.set(tag, taken);
+    }
+  });
 export function modelCatalog(input: unknown): readonly Readonly<ModelRole>[] {
-  const parsed = catalog.safeParse(input);
+  const parsed = modelCatalogueSchema.safeParse(input);
   if (!parsed.success) throw new Error('Invalid model role catalog');
-  return Object.freeze(parsed.data.map(row => Object.freeze(row)));
+  return Object.freeze(parsed.data.map(row => Object.freeze(row.ranks ? {...row, ranks:Object.freeze(row.ranks)} : row)));
 }
 export function modelCatalogJson(input: string): readonly Readonly<ModelRole>[] {
   try {
