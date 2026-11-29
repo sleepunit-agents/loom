@@ -1652,8 +1652,11 @@ read already under way for the same file counts nothing. Kept in memory by repos
 (`FILE_KEEP_PER_MEMBER`): a member's 65th drops their own oldest, never another member's. Every keep first sweeps the
 entries past their time. A file that is not there is kept as a file is and counts as an entry (and its key's bytes),
 so a member asking for any number of missing paths holds at most 64 entries and asks GitHub again for none of them
-within 5 minutes. Asks for the same file at once share one request. The bytes bound is shared and not divided by
-member: a member who can see pull requests with files of several MiB can still push others' files out by size. Files from bridge conversations are
+within 5 minutes. Asks for the same file at once share one request. Bytes are bounded per member too (round 4 of
+the review): one member's asks hold at most 8 MiB, a quarter of the keep (`FILE_KEEP_BYTES_PER_MEMBER`); past it they
+drop their own oldest, and a file larger than that is not kept. When the keep as a whole is past 32 MiB or 512 entries,
+the member holding the most bytes gives up their oldest first, so a member within their share loses nothing to one
+asking for large files. Files from bridge conversations are
 not a source.
 
 **Who gets an answer.** Only a member. An agent reads its notes' files with its own tools, whose room rules (no guest,

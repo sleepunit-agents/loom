@@ -18,7 +18,7 @@ import { sharedWeb } from './shared-web.js';
 import { changeFilePatches, GITHUB_PLACE_MS, limitedRead, limiter, UNAVAILABLE_KEEP_MS } from './pieces/changes/file-patch.js';
 import { githubListingReader } from './pieces/changes/github.js';
 import { githubFileReader, REPOSITORY_FILE_MAX } from './pieces/changes/github-file.js';
-import { BOARD_FILES_PER_DOCUMENT, boardFileFields, boardFileRoute, boardFiles, BUSY_WORDS, FILE_KEEP_PER_MEMBER, GITHUB_READS_PER_MEMBER, TOO_MANY_WORDS, dispositionName, FILE_ANSWERS_MAX, FILE_ANSWERS_PER_MEMBER, FILE_GUARD_HEADERS, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
+import { BOARD_FILES_PER_DOCUMENT, boardFileFields, boardFileRoute, boardFiles, BUSY_WORDS, FILE_KEEP_PER_MEMBER, FILE_KEEP_BYTES_PER_MEMBER, GITHUB_READS_PER_MEMBER, TOO_MANY_WORDS, dispositionName, FILE_ANSWERS_MAX, FILE_ANSWERS_PER_MEMBER, FILE_GUARD_HEADERS, FILE_KEEP_ENTRIES, FILE_KEEP_MS } from './pieces/files/board-file.js';
 import { fileSource } from './pieces/files/source.js';
 import { markHidden } from './core/hidden-characters.js';
 import { isCleanLine } from './core/line-name.js';
@@ -715,6 +715,49 @@ it('keeps at most 64 files for one member, dropping their own oldest, never anot
   expect(reads).toBe(before);
   await files.describe(alice_, { change, path: 'alice/0.ts' });
   expect(reads).toBe(before + 1);
+});
+
+it('keeps at most 8 MiB for one member: their own oldest go first, and a member within their share keeps theirs', async () => {
+  const f = fixture();
+  let reads = 0;
+  const MiB = 1024 * 1024;
+  // Every path is a 3 MiB file, so a member's share (8 MiB) holds two of them.
+  const files = boardFiles({ db: f.db, now: () => f.clock.now(), repository: async () => { reads++; return { state: "file", bytes: Buffer.alloc(3 * MiB) }; } });
+  const alice_ = { kind: 'member' as const, id: 'alice' }, olive_ = { kind: 'member' as const, id: 'olive' };
+  expect(FILE_KEEP_BYTES_PER_MEMBER).toBe(8 * MiB);
+  await files.describe(olive_, { change, path: 'olive/0.bin' });
+  // Alice asks for twelve large files, past the whole keep's 32 MiB if they all stayed.
+  for (let i = 0; i < 12; i++) await files.describe(alice_, { change, path: `alice/${i}.bin` });
+  expect(files.of('alice').files).toBe(2);
+  expect(files.bytesOf('alice')).toBeLessThanOrEqual(FILE_KEEP_BYTES_PER_MEMBER);
+  expect(files.of('olive').files).toBe(1);
+  // Olive's is still kept: asked again, GitHub is not asked.
+  const before = reads;
+  await files.describe(olive_, { change, path: 'olive/0.bin' });
+  expect(reads).toBe(before);
+});
+
+it('past the keep\'s 32 MiB, the member holding the most bytes gives up their oldest first', async () => {
+  const f = fixture();
+  const MiB = 1024 * 1024;
+  const size = new Map<string, number>();
+  const files = boardFiles({ db: f.db, now: () => f.clock.now(), repository: async (_r: string, _c: string, path: string) => ({ state: "file" as const, bytes: Buffer.alloc(size.get(path) ?? MiB) }) });
+  // Six members hold 5 MiB each (30 MiB); a seventh asks for 4 MiB, past 32 MiB in all.
+  const members = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5'];
+  // Members who see the change as alice does, through the project.
+  for (const id of [...members, 'late']) {
+    f.db.insert(s.members).values({ id, role: 'member', joinedAt: new Date(f.clock.now()).toISOString() }).run();
+    f.db.insert(s.projectMembers).values({ project: 'pond', member: id }).run();
+  }
+  for (const m of members) { size.set(`${m}.bin`, 5 * MiB); await files.describe({ kind: 'member', id: m }, { change, path: `${m}.bin` }); }
+  size.set('small.bin', MiB); await files.describe({ kind: 'member', id: 'm0' }, { change, path: 'small.bin' });
+  expect(files.bytesOf('m0')).toBeGreaterThan(6 * MiB - 1024);
+  size.set('late.bin', 4 * MiB); await files.describe({ kind: 'member', id: 'late' }, { change, path: 'late.bin' });
+  // m0, the largest holder, gave up its oldest; every other member still holds theirs.
+  expect(files.of('m0').files).toBe(1);
+  for (const m of members.slice(1)) expect(files.of(m).files, m).toBe(1);
+  expect(files.of('late').files).toBe(1);
+  expect(files.kept().bytes).toBeLessThanOrEqual(32 * MiB);
 });
 
 it('answers at most eight boardFile fields in one document: the ninth is null with an error and reads nothing', async () => {

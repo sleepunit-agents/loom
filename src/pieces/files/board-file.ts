@@ -77,6 +77,11 @@ export const GITHUB_READS_PER_MEMBER = 2;
 /** Files one member's asks hold in the shared keep at most: 64 of `FILE_KEEP_ENTRIES`, a miss counted as one. A
  * member's 65th drops their own oldest, never another member's. */
 export const FILE_KEEP_PER_MEMBER = 64;
+/** Bytes one member's asks hold in the shared keep at most: a quarter of `LISTING_KEEP_BYTES` (8 MiB). A member past it
+ * drops their own oldest; a file larger than it is not kept. When the keep as a whole is past its bytes or entries, the
+ * member holding the most bytes gives up their oldest first, so a member within their share loses nothing to one who
+ * asks for large files (round 4 of the review). */
+export const FILE_KEEP_BYTES_PER_MEMBER = LISTING_KEEP_BYTES / 4;
 
 export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; repository?: RepositoryFileReader; now?: () => number;
   /** The GitHub limit shared with the pull brick's patches (file-patch.ts, `changeFilePatches`), so both together
@@ -87,25 +92,38 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
   const limit = options.limit ?? limiter(GITHUB_AT_ONCE, GITHUB_WAITING_MAX);
   let keptBytes = 0;
   /** How many kept files each member's asks hold, and how many GitHub reads each has running or waiting. */
-  const keptBy = new Map<string, number>(), readsBy = new Map<string, number>();
+  const keptBy = new Map<string, number>(), bytesBy = new Map<string, number>(), readsBy = new Map<string, number>();
   const count = (counts: Map<string, number>, member: string, by: number) => {
     const left = (counts.get(member) ?? 0) + by;
     if (left > 0) counts.set(member, left); else counts.delete(member);
   };
-  const drop = (key: string) => { const was = kept.get(key); if (was) { keptBytes -= was.bytes; kept.delete(key); count(keptBy, was.member, -1); } };
+  const drop = (key: string) => { const was = kept.get(key); if (was) { keptBytes -= was.bytes; kept.delete(key); count(keptBy, was.member, -1); count(bytesBy, was.member, -was.bytes); } };
+  /** Drops `member`'s oldest kept file. */
+  const dropOldestOf = (member: string) => { for (const [old, entry] of kept) if (entry.member === member) { drop(old); return; } };
+  /** The member whose asks hold the most bytes (on equal bytes, the most entries). */
+  const largest = () => {
+    let who: string | undefined, most = -1, files = -1;
+    for (const [member, bytes] of bytesBy) { const n = keptBy.get(member) ?? 0; if (bytes > most || (bytes === most && n > files)) { who = member; most = bytes; files = n; } }
+    return who;
+  };
   const keep = (key: string, value: Kept) => {
     drop(key);
     // Expired entries go first, whatever was asked: nothing past its time is held for a key never asked again.
     const at = now();
     for (const [old, entry] of kept) if (at >= entry.until) drop(old);
-    // A file larger than all that may be kept is not kept.
-    if (value.bytes > LISTING_KEEP_BYTES) return;
-    // A member at their share gives up their own oldest: one member's asks never push out another's.
-    if ((keptBy.get(value.member) ?? 0) >= FILE_KEEP_PER_MEMBER) {
-      for (const [old, entry] of kept) if (entry.member === value.member) { drop(old); break; }
+    // A file larger than one member's share of the keep is not kept.
+    if (value.bytes > FILE_KEEP_BYTES_PER_MEMBER) return;
+    // A member at their share, in entries or bytes, gives up their own oldest: one member's asks never push out another's.
+    while ((keptBy.get(value.member) ?? 0) >= FILE_KEEP_PER_MEMBER || (bytesBy.get(value.member) ?? 0) + value.bytes > FILE_KEEP_BYTES_PER_MEMBER) {
+      const before = kept.size; dropOldestOf(value.member); if (kept.size === before) break;
     }
-    kept.set(key, value); keptBytes += value.bytes; count(keptBy, value.member, 1);
-    while ((keptBytes > LISTING_KEEP_BYTES || kept.size > FILE_KEEP_ENTRIES) && kept.size > 1) drop(kept.keys().next().value!);
+    kept.set(key, value); keptBytes += value.bytes; count(keptBy, value.member, 1); count(bytesBy, value.member, value.bytes);
+    // The keep as a whole past its bounds: the largest holder gives up their oldest first.
+    while ((keptBytes > LISTING_KEEP_BYTES || kept.size > FILE_KEEP_ENTRIES) && kept.size > 1) {
+      const who = largest(), before = kept.size;
+      if (who !== undefined) dropOldestOf(who);
+      if (kept.size === before) drop(kept.keys().next().value!);
+    }
   };
   const unavailable = (name: string): Got => ({ file: { state: 'unavailable', name, drawing: null, type: null, why: null, text: null, bytes: null, download: false }, body: null });
   /** `head` is the file's first bytes (all of them up to `TEXT_DRAWN_MAX`), enough for every decision (drawing.ts). */
@@ -190,6 +208,7 @@ export function boardFiles(options: { db: DataDatabase; note?: NoteFileRead; rep
     /** How much is kept, in files and bytes, and one member's share of it and of GitHub reads: for the tests. */
     kept: () => ({ files: kept.size, bytes: keptBytes }),
     of: (member: string) => ({ files: keptBy.get(member) ?? 0, reads: readsBy.get(member) ?? 0 }),
+    bytesOf: (member: string) => bytesBy.get(member) ?? 0,
   };
 }
 export type BoardFiles = ReturnType<typeof boardFiles>;
