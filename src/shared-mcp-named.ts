@@ -1,3 +1,4 @@
+import { loopAnswered } from './apps/loop-allowance.js';
 /** The names a terminal session already calls (remember, recall, note_read, ...),
  * each a thin mapping onto one registered command or one query on the same door.
  * No tool here reads a store directly: what works here works in the data layer. */
@@ -390,7 +391,7 @@ export function registerNamedTools(server:NamedToolRegistry,ports:NamedToolPorts
    return data.approvals.map(row=>{
     const decision=row.approvalRecordByApproval[0];
     const attributed=decision?.note.startsWith(decision.event==='allow'?'Allowed by ':'Denied by ');
-    const answer=attributed?decision.note:row.decidedBy?'answered by '+row.decidedBy:'';
+    const answer=attributed?decision.note:row.decidedBy?'answered by '+row.decidedBy:loopAnswered(decision)?'answered by the review loop':'';
     const head='_'+[row.id,row.kind,row.state,'asked by '+row.agent+' '+row.askedAt,answer].filter(Boolean).map(value=>approvalText(value)).join(' · ')+'_';
     if(row.operation==='household.change')return '## '+approvalText(publicProposalTitle(row))+'\n'+head+'\n\nWhy: '+approvalText(row.why,500);
     return '## '+row.ask+'\n'+head+'\n\n'+(row.changeSummary??row.target)+'\n\nWhy: '+row.why;

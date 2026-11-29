@@ -20,6 +20,23 @@ export function roleRevision(role: WorkRole) {
   const {agent, id, description, models, providers} = role;
   return createHash('sha256').update(JSON.stringify([agent, id, description, selectors(models), selectors(providers), ...(role.tags ? [selectors(role.tags)] : [])])).digest('hex');
 }
+export function frozenRoleRevision(role: WorkRole) {
+  return JSON.stringify([roleRevision(role), [...new Set(role.models)].sort()]);
+}
+
+/** A frozen review keeps its role while that role gains models. Earlier releases kept just the
+ * hash; recognize an added model anywhere, or a group appended to the previous list. */
+export function matchesFrozenRole(role: WorkRole, revision: string) {
+  const withModels = (models: string[]) => roleRevision({ ...role, models });
+  if (/^[a-f0-9]{64}$/.test(revision)) {
+    return roleRevision(role) === revision || role.models.some((_,index) =>
+      withModels(role.models.filter((_,i) => i !== index)) === revision || withModels(role.models.slice(0,index)) === revision);
+  }
+  try {
+    const [prior, models] = JSON.parse(revision);
+    return Array.isArray(models) && models.every(model => role.models.includes(model)) && withModels(models) === prior;
+  } catch { return false; }
+}
 export function eligibleModels(role: WorkRole, catalog: readonly ModelRole[], native: ReadonlySet<string>) {
   return catalog.filter(model => native.has(model.harness) &&
     (role.models.includes(model.model) || role.providers.includes(model.provider) ||

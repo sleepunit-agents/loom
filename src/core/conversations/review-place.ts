@@ -3,6 +3,7 @@ import type { DataDatabase } from '../data/database.js';
 import { COMMIT } from '../../apps/merge-target.js';
 import { conversations, jobs, threads } from '../data/schema.js';
 
+export const NO_SECOND_FAMILY = 'No eligible family for the second review seat';
 export const REVIEW_ROLE_CHANGED = 'The requested work role changed or was removed.';
 export const reviewBriefExpired = (cv: {handoffNotBefore: string | null}) =>
   cv.handoffNotBefore ? 'The scheduled handoff brief expired.' : 'The handoff brief expired.';

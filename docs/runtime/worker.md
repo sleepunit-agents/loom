@@ -2368,14 +2368,14 @@ session may merge. Each rule, and why it is so:
   have. A failed usage reading is a wait for the same reason (t-2450, round-4
   referee of #2398): the family's account is there and signed in, only loom cannot
   count its room until the next reading, and skipping it fell to the author's own
-  family.
+  family. A seat still blocked by a failed usage reading after 15 minutes in the queue ends with the reason in its result.
 - **A high tier is two reviewers.** `tier: "high"` opens two reviews of the same
   commit and brief (the second under `<clientId>#2`, returned as `second`). The
   second waits until the first seat's job is formed and placed, then tries a family
   that is neither the author's nor the first's; when only two families are signed
   in, a fresh body of the author's family (`secondSeatFamilies`). It never takes the
   first seat's family, not even as the fallback when no family in its order is
-  workable: then it waits. *Why:* Jonathan's rulings (2026-11-28): with two
+  workable. If the role has no model outside the first seat's family, Loom records the families and role on the second job and completes the round using the first seat's verdict. A queued frozen review can use models subsequently added to its role. *Why:* Jonathan's rulings (2026-11-28): with two
   families, the second reviewer is a fresh body of the author's family, which shares
   no context with the author, rather than a second look by the same family as the
   first; and (round 1) a second seat placed before the first is formed does not know

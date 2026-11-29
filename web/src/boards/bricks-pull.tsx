@@ -1,3 +1,4 @@
+import { LoopEvidence } from './loop-evidence';
 /** The `pull` brick: one pull request, read from the same `changes` rows the desktop's Changes reads
  * (web/src/data/work-query.ts) and said in the same words (pieces/change-view/model.ts), with
  * a link to its page on GitHub and, big, the files it touches (`change_files`, kept from the same read of GitHub),
@@ -192,6 +193,7 @@ export function Pull({ params, form, act, raise }: { params: Params; form: Form;
             {people.length > 0 && <Fact label="People on it"><span className="board-pull-list">{people.map((p) => <span key={p.login + ':' + p.role}>{roleWord[p.role] ?? p.role}: {p.login}</span>)}</span></Fact>}
             {c.state === 'open' && c.waitingOn === 'you' && <Fact label="Merge"><span className="board-note">The merge is answered by its approval, which the agent can place on a board.</span></Fact>}
           </Facts>
+          <LoopEvidence change={c.id} />
           <Section title="Files changed" count={files.length || undefined}>
             {files.length > 0
               ? <Rows label="Files changed" beside>{files.map((f) => (

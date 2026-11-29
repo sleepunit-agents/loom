@@ -1,11 +1,15 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
+import { reviewEvidence } from './review-evidence.js';
+import { prepareJobTrace } from './job-trace.js';
+import { unendedJobStates } from '../data/job-states.js';
+import type { Viewer } from '../../policy.js';
 import {fileLoopApproval} from './review-result.js';
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
 import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
-import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
+import {authorOf,buildSession,heldFindings,needsTwoFamilies,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
 import {COMMIT,mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
@@ -17,7 +21,7 @@ import {chainColumns,handoffWatchId,onward,setHandoffWatch,stopHandoffWatch,type
 /** A current native body hands a brief to another assigned agent. Labels and
  * parent place come from its live conversation, never from caller claims. */
 import {and,desc,eq,getTableColumns,inArray,like,sql} from 'drizzle-orm';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {OnWord} from '../../policy.js';
 import {inbox} from '../data/schema.js';
@@ -148,6 +152,64 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   const origin=reviewThread(db,child);
   if(origin?.conversation===work.cv.id)return {child,origin};
  };
+ const noteSession=(viewer:Viewer,id:string)=>{
+  const child=cvs.conversation(id);
+  if(!child||!buildSession(child)||!reviewThread(db,child))return;
+  if(viewer.kind==='member'){
+   const scope=sqlVisibility(viewer,['conversations']);
+   if(!db.select({id:conversations.id}).from(conversations).where(and(eq(conversations.id,id),scope.conversations(getTableColumns(conversations)))).get())return;
+  }else{
+   const work=current(viewer);
+   if(!work||!reviewInThread(work,id))return;
+  }
+  return child;
+ };
+ operations.register(operation({name:'conversation.sessionNote',write:true,recheckPolicy:true,doors:['http'],
+  input:z.object({conversation:z.string().min(1).max(200),words:z.string().trim().min(1).max(MESSAGE_WORDS_MAX)}).strict()
+   .describe('Send a quoted note to a running build session that this thread handed off.'),
+  output:z.object({item:z.string()}).strict(),
+  inputHash:(input,identity)=>service.key.hash('session-note:'+identity.actor.id+':'+input),
+  may:(viewer,input)=>!!noteSession(viewer,input.conversation),
+  async prepare(input,ctx){
+   const child=noteSession(ctx.viewer,input.conversation);
+   if(!child)throw new OperationError('denied','Session unavailable');
+   const job=db.select({id:jobs.id}).from(jobs).where(and(eq(jobs.conversation,child.id),inArray(jobs.state,unendedJobStates))).get();
+   if(!job)throw new OperationError('conflict','That session has ended');
+   const member=ctx.viewer.kind==='member',from=member?ctx.viewer.id:child.agent;
+   const words='Quoted note from '+(member?'member ':'coordinator ')+from+':\n'+JSON.stringify(input.words);
+   const sourceId='session-note:'+randomUUID();
+   const sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db));
+   const trace=await prepareJobTrace(service,child,job.id,{clientId:sourceId,tool:'Session note',cardState:'done',words});
+   return {job:job.id,sourceId,sealed,trace};
+  },
+  run(ctx,input,prepared){
+   const child=noteSession(ctx.viewer,input.conversation);
+   if(!child)throw new OperationError('denied','Session unavailable');
+   const p=prepared as {job:string;sourceId:string;sealed:string;trace:()=>unknown};
+   if(!db.select({id:jobs.id}).from(jobs).where(and(eq(jobs.id,p.job),eq(jobs.conversation,child.id),inArray(jobs.state,unendedJobStates))).get())throw new OperationError('conflict','That session has ended');
+   const member=ctx.viewer.kind==='member';
+   const item=cvs.send({conversation:child.id,toKind:'agent',to:child.agent,source:'handoff',sourceId:p.sourceId,fromKind:member?'person':'agent',
+    fromId:member?ctx.viewer.id:child.agent,onWordKind:'member',onWord:child.member!,member:child.member,project:child.project,agent:child.agent,words:p.sealed});
+   p.trace();ctx.changed('inbox',item.id);ctx.changed('jobTrace',child.id);
+   return {item:item.id};
+  },
+ }));
+ operations.register(operation({name:'conversation.reviewHistory',write:false,doors:['http'],
+  input:z.object({change:z.string().min(1).max(300)}).strict().describe('Read the completed rounds and retained finding and referee lines for the pull request this build session continues.'),
+  output:z.object({rounds:z.array(z.object({step:z.number(),seat:z.number().nullable(),kind:z.string(),family:z.string().nullable(),verdict:z.string().nullable(),lines:z.array(z.string())}))}),
+  may(viewer,input){const w=current(viewer);return !!w&&!!self?.ownerWork?.(w)&&ownChange(db,w.cv,input.change);},
+  async prepare(input,ctx){
+   const work=requireCurrent(ctx.viewer);
+   let expiry=Infinity;
+   const rounds=await reviewEvidence(db,service.key,service.now,input.change,Number.MAX_SAFE_INTEGER,false,at=>{expiry=Math.min(expiry,at);},work.cv);
+   return {rounds,expiry,conversation:work.cv.id};
+  },
+  run(ctx,_input,prepared){
+   const value=prepared as {rounds:Awaited<ReturnType<typeof reviewEvidence>>;expiry:number;conversation:string};
+   if(requireCurrent(ctx.viewer).cv.id!==value.conversation||value.expiry<=Date.parse(service.now()))throw new OperationError('denied','Review history unavailable');
+   return {rounds:value.rounds};
+  },
+ }));
  const briefFor=(child:typeof conversations.$inferSelect)=>{
   const request=reviewRequest(child)!;
   return db.select({id:inbox.id,state:inbox.state,resolution:inbox.resolution,job:inbox.job}).from(inbox)
@@ -368,10 +430,12 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  // Exact retries are answered before asking the loop or forge again. The key-independent digest includes every input,
  // so changing head, contract, notes, role or tickets under a used id cannot evade validation.
  const reviewHash=(input:ReviewInput)=>createHash('sha256').update('loom-review-request-v1\0'+JSON.stringify(input)).digest('hex');
- /** Whether a stored request digest is this request's: the current digest, or the household-keyed one a loom before
-  * schema 60 stored (`service.key.hash`), which still matches while that key is unchanged. A retry of a request filed
-  * before the upgrade gets its original receipt, both seats' included, not a changed-inputs conflict. */
- const sameRequest=(stored:string|null,input:ReviewInput)=>stored!==null&&(stored===reviewHash(input)||stored===service.key.hash(JSON.stringify(input)));
+ // A clientId belongs to the originating job. Use the recorded parent on retries, including a retry from its successor.
+ const scopedHash=(parent:string,input:ReviewInput)=>createHash('sha256').update(JSON.stringify(['loom-review-request-v2',parent,input])).digest('hex');
+ // Earlier releases stored the unscoped digest, and before schema 60 the household-keyed digest.
+ const sameRequest=(stored:string|null,parent:string,input:ReviewInput)=>stored!==null&&(stored===scopedHash(parent,input)||stored===reviewHash(input)||stored===service.key.hash(JSON.stringify(input)));
+ const raisedTier=(input:ReviewInput,target:ReviewTarget)=>target.tier==='high'&&input.tier!=='high'
+  ? {tier:'high' as const,reason:'Raised to high for two model families because the change touches sensitive code or its file list is incomplete.'}:{};
  const reviewReceipt=(work:Work,input:ReviewInput)=>{
   const parents=retryLineage(work.job),cv=work.cv;
   const rows=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
@@ -381,16 +445,16 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   const existing=rows[0],child=existing.conversation?cvs.conversation(existing.conversation):undefined,request=child&&reviewRequest(child);
   if(!child||!request?.target||!parents.includes(request.parent)||request.loop?.seat===2||request.clientId!==input.clientId||child.agent!==cv.agent||child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct)
    throw new OperationError('conflict','Handoff scope changed');
-  if(!sameRequest(existing.reviewRequestHash,input))throw new OperationError('conflict','This clientId was used for another target or with different review inputs');
+  if(!sameRequest(existing.reviewRequestHash,request.parent,input))throw new OperationError('conflict','This clientId was used for another target or with different review inputs');
   const others=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
    eq(inbox.sourceId,JSON.stringify([request.parent,input.clientId,2])))).limit(2).all();
   const other=others[0],sibling=other?.conversation?cvs.conversation(other.conversation):undefined,siblingRequest=sibling&&reviewRequest(sibling);
   if(others.length>1||other&&(!sibling||sibling.agent!==cv.agent||sibling.project!==cv.project||sibling.member!==cv.member||sibling.direct!==cv.direct||
    !request.loop||request.loop.kind!=='review'||request.target.tier!=='high'||siblingRequest?.parent!==request.parent||siblingRequest.clientId!==input.clientId||
    JSON.stringify(siblingRequest.target)!==JSON.stringify(request.target)||JSON.stringify(siblingRequest.role)!==JSON.stringify(request.role)||
-   JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||!sameRequest(other.reviewRequestHash,input)))
+   JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||!sameRequest(other.reviewRequestHash,request.parent,input)))
    throw new OperationError('conflict','The second review receipt does not belong to this request');
-  return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,
+  return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,...raisedTier(input,request.target),
    ...(request.loop?{kind:request.loop.kind,step:request.loop.step}:{}),...(other?.conversation?{second:{conversation:other.conversation,item:other.id}}:{})};
  };
  /** The words on an oversized referee's owner card that tie it to the request that filed it: a digest of the request (reviewHash), independent of encryption-key rotation, so the card names no input. An exact retry finds the card by them and gets its receipt. */
@@ -406,7 +470,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  operations.register(operation({...common,name:'conversation.review',
   input:reviewInput.describe('Hand a pull request or a commit to a reviewer: loom pins the exact commit and its diff, gives the reviewer a read-only copy and no credential that can push, and relays its answer here once its job has ended. Its verdict is filed then, on the pull request\'s round, which only the member of this conversation sees. A build session may ask it of its own pull request at its head; its answer comes back to the session as mail.'),
   output:z.union([z.object({conversation:z.string(),item:z.string(),commit:z.string(),base:z.string(),
-   kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
+   tier:z.literal('high').optional(),reason:z.string().optional(),kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
    z.object({kind:z.literal('approval'),approval:z.string(),commit:z.string(),reason:z.string()}).strict()]),
   may(viewer){return !!asker(current(viewer));},
   async prepare(input,context){
@@ -419,7 +483,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    // that did not.
    if(who==='build'&&input.role!==undefined&&input.role!==REVIEW_ROLE)throw new OperationError('denied',`A build session's review runs in the ${REVIEW_ROLE} role; it names no other.`);
    if(!self?.reviewBase)throw new OperationError('unavailable','This loom cannot read the forge, so it runs no frozen review.');
-   const role=self.workRoles?.(work.cv.agent,input.role??REVIEW_ROLE)[0];
+   const role=self.workRoles?.(work.cv.agent,input.role??REVIEW_ROLE,true)[0];
    if(!role)throw new OperationError('invalid','Unknown work role for this agent');
    const found=reviewTargetFor(context.viewer,work.cv.agent,input);
    if('change' in input.target&&input.target.head&&input.target.head!==found.head)
@@ -448,7 +512,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    try{base=await self.reviewBase(found.repository,found.head,found.pull?.baseBranch);}
    catch{throw unreadable();}
    if(!COMMIT_SHA.test(base))throw unreadable();
-   const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:input.tier??'medium'});
+   const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:looped?.loop.kind==='review'&&found.change&&needsTwoFamilies(db,found.change)?'high':input.tier??'medium'});
    if(!target)throw unreadable();
    let contract=input.contract,storedContract:string;
    if(looped?.loop.kind==='referee'){
@@ -482,6 +546,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!role.available)throw new OperationError('unavailable',role.reason??'No worker that gives a frozen review its read-only copy is available for this work role');
    const again=reviewTargetFor(ctx.viewer,cv.agent,input);
    if(again.head!==target.head || again.change!==target.change)throw new OperationError('conflict','The pull request moved while the review was prepared; ask again');
+   if(loop?.kind==='review'&&again.change&&needsTwoFamilies(db,again.change)&&target.tier!=='high')throw new OperationError('conflict','The changed files now require two review families; ask again.');
    if(who==='build')confined(work,input,again);
    // Write-time forge access and tickets are judged before any receipt is kept: a request that would be refused gets no
    // durable success, the shared stop card's included.
@@ -534,14 +599,14 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const place=reviewPlace(parent,clientId,role,target,seat);
     const previous=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
     const prior=previous?.conversation?cvs.conversation(previous.conversation):undefined;
-    if(previous&&(!prior||prior.place!==place||prior.agent!==cv.agent||prior.project!==cv.project||prior.member!==cv.member||prior.direct!==cv.direct||!sameRequest(previous.reviewRequestHash,input)))
+    if(previous&&(!prior||prior.place!==place||prior.agent!==cv.agent||prior.project!==cv.project||prior.member!==cv.member||prior.direct!==cv.direct||!sameRequest(previous.reviewRequestHash,parent,input)))
      throw new OperationError('conflict','The review receipt does not belong to this request');
     const child=cvs.open({agent:cv.agent,venue:'handoff',place,label:input.label,project:cv.project,member:cv.member,direct:cv.direct});
     if(child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct||child.handoffNotBefore!==null)throw new OperationError('conflict','Handoff scope changed');
     linkHandoffTickets(db,child.id,tickets);
     const item=cvs.send({conversation:child.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words,
      ...(chain?chainColumns(onward(chain,cv.id),cv.member!):word?{onWordKind:word.kind,onWord:word.id}:{})});
-    db.update(inbox).set({reviewContract:storedContract,reviewRequestHash:reviewHash(input)}).where(eq(inbox.id,item.id)).run();
+    db.update(inbox).set({reviewContract:storedContract,reviewRequestHash:scopedHash(parent,input)}).where(eq(inbox.id,item.id)).run();
     if(who==='owner'&&chain){setHandoffWatch(db,service.now(),cv,child,onward(chain,cv.id));ctx.changed('triggers',handoffWatchId(child.id));}
     cvs.turn({conversation:child.id,kind:'message',fromKind:'agent',fromId:cv.agent,outcome:'progressed'});
     ctx.changed('conversations',child.id);ctx.changed('inbox',item.id);ctx.changed('turns',child.id);
@@ -550,7 +615,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const first=open(sealed,loop);
    const other=second&&loop?open(second,{...loop,seat:2,families:[],sibling:first.conversation}):undefined;
    self?.handed({job});
-   return {...first,commit:target.head,base:target.base,...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
+   return {...first,commit:target.head,base:target.base,...raisedTier(input,target),...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
   },
  }));
 }

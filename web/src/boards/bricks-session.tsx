@@ -34,6 +34,7 @@ export function Session({ params, form, act, raise }: BodyProps) {
     { agent, id: job?.id ?? '' }, { keep: true, pause: !agent || !job || form !== 'primary' });
   const own = useOwnFlag(job?.state, raise, (was, now) => (!running(was) ? null : now === 'done' ? 'Finished' : now === 'stopped' ? 'Stopped' : running(now) ? null : 'Failed'));
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [note,setNote]=useState(''), [sent,setSent]=useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
   if (read.status === 'loading') return <Loading />;
@@ -82,6 +83,16 @@ export function Session({ params, form, act, raise }: BodyProps) {
         </Section>
       )}
       {!big && handoff && <SessionLatestStep conversation={conversation} job={job.id} />}
+      {big && handoff && running(job.state) && <form onSubmit={async e=>{
+        e.preventDefault(); if(!note.trim() || busy)return;
+        setBusy(true);setError('');setSent(false);
+        try { await memberOperation('conversation.sessionNote',{conversation,words:note});setNote('');setSent(true); }
+        catch { setError('The note could not be delivered.'); }
+        finally { setBusy(false); }
+      }}>
+        <label>Note to this session<textarea value={note} disabled={busy} onChange={e=>{setNote(e.target.value);setSent(false);}} /></label>
+        <button disabled={busy||!note.trim()}>Send note</button>{sent && <span role="status">Note delivered.</span>}
+      </form>}
       {running(job.state) && <div className="board-actions"><Confirm ask="Stop…" yes="Stop this session" no="Keep it running" busy={busy} act={stop} /></div>}
       <Problem>{error}</Problem>
     </>

@@ -11,7 +11,7 @@ import {parseMergeTarget} from '../../apps/merge-target.js';
 import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { approvals, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, inbox, jobs } from '../data/schema.js';
-import { BUILD_ROLE, reviewRequest } from './review-place.js';
+import { BUILD_ROLE, NO_SECOND_FAMILY, reviewRequest } from './review-place.js';
 import { handoffEnvelope } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 
@@ -84,7 +84,7 @@ export function replyRuling(reply: string): 'SHIP' | 'FIX' | undefined {
   return last === 'VERDICT: SHIP' ? 'SHIP' : last === 'VERDICT: FIX' ? 'FIX' : undefined;
 }
 
-type Round = Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
+type Round = { skipped: boolean } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
 /** One step of the loop: a request, with its one round (two for a high tier). */
 export interface Step {
   step: number; kind: 'review' | 'referee'; head: string; requestedAt: string; pending: boolean;
@@ -116,7 +116,8 @@ export type Filing = Pick<Round, 'job' | 'verdict' | 'ruling' | 'critical' | 'ma
 export function loopSteps(db: DataDatabase, change: string, filing?: Filing): Step[] {
   const read: Round[] = db.select({ job: rounds.job, kind: rounds.kind, step: rounds.step, seat: rounds.seat, verdict: rounds.verdict, ruling: rounds.ruling,
     critical: rounds.critical, major: rounds.major, minor: rounds.minor, nit: rounds.nit, family: rounds.family, headCommit: rounds.headCommit,
-    requestedAt: rounds.requestedAt, completedAt: rounds.completedAt }).from(rounds)
+    requestedAt: rounds.requestedAt, completedAt: rounds.completedAt,
+    skipped: sql<boolean>`coalesce(${rounds.seat}=2 and ${jobs.exitBy}='loom' and instr(${jobs.endedNote}, ${NO_SECOND_FAMILY})=1, 0)`.mapWith(Boolean) }).from(rounds).leftJoin(jobs, eq(jobs.id, rounds.job))
     .where(eq(rounds.change, change)).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
   const rows = filing ? read.map(row => row.job === filing.job && row.completedAt === null ? { ...row, ...filing, completedAt: row.requestedAt } : row) : read;
   const steps = new Map<number, Round[]>();
@@ -125,9 +126,10 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
     const pending = seats.some(seat => seat.completedAt === null);
     const kind = seats[0].kind;
     const gave = (seat: Round) => seat.completedAt !== null && seat.verdict !== 'NONE' && (kind !== 'referee' || !!seat.ruling);
+    const counted = seats.filter(seat => !seat.skipped);
     const outcome: Step['outcome'] = pending ? null : kind === 'referee'
       ? (gave(seats[0]) ? seats[0].ruling : 'NONE')
-      : seats.some(seat => seat.verdict === 'NONE') ? 'NONE' : seats.every(seat => seat.verdict === 'CLEAR') ? 'CLEAR' : 'BLOCKING';
+      : !counted.length || counted.some(seat => seat.verdict === 'NONE') ? 'NONE' : counted.every(seat => seat.verdict === 'CLEAR') ? 'CLEAR' : 'BLOCKING';
     const most = (key: keyof Severity) => Math.max(0, ...seats.map(seat => seat[key] ?? 0));
     return { step, kind, head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
       severity: { critical: most('critical'), major: most('major'), minor: most('minor'), nit: most('nit') },
@@ -238,6 +240,14 @@ const FILES_LISTED = 100;
 export function carriesMigration(db: DataDatabase, change: string): boolean {
   const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
   return !files.length || files.length >= FILES_LISTED || files.some(file => migrationPath(file.path));
+}
+
+/** Paths where a single family cannot clear an ordinary loop round. */
+export function needsTwoFamilies(db: DataDatabase, change: string): boolean {
+  const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
+  return !files.length || files.length >= FILES_LISTED || files.some(({ path }) =>
+    migrationPath(path) || /(?:approval|permission|credential|sign[-_]?in|authenticat|secret|policy|review[-_]loop)/i.test(path)
+      || /^src\/core\/conversations\/(?:review-|handoff\.)/.test(path));
 }
 
 /** What the loop allows for merging `change` at `head`, in this order, the first that holds deciding:

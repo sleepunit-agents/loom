@@ -1,8 +1,9 @@
 import { BUILD_ROLE } from './review-place.js';
+import { refereeLines } from './review-evidence.js';
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
-import { approvals, changes, changeReviewRounds, conversations, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
+import { approvalRecord, approvals, changes, changeReviewRounds, conversations, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
 import type { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
 import { jobMatchesConversation,reviewRequest,reviewThread,reviewBriefExpired,REVIEW_ROLE_CHANGED } from './review-place.js';
@@ -299,7 +300,8 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const lines=!referee&&ending.verdict!=='NONE'&&answer!==undefined?findingLines(answer):undefined;
     const counted=lines&&answer!==undefined?severityCounts(answer):undefined;
     // Its finding lines, sealed, so a referee is given them by loom and not by the session (review-loop.ts, heldFindings).
-    const openFindings=lines?.length?await sealHandoff(service.key,JSON.stringify(lines.map(one=>one.line)),service.now(),commsKeepDays(db)):undefined;
+    const evidence=referee&&answer&&ending.verdict!=='NONE'?refereeLines(answer):lines?.map(one=>one.line);
+    const openFindings=evidence?.length?await sealHandoff(service.key,JSON.stringify(evidence),service.now(),commsKeepDays(db)):undefined;
     const kept={family:familyOf(job.harness),...(counted??{}),...(openFindings?{openFindings}:{}),...(ending.verdict==='SHIP'||ending.verdict==='FIX'?{ruling:ending.verdict}:{})};
     // Where the asker is told: its thread, or the build session that asked (review-place.ts, reviewSession), as mail that
     // starts that session's next job. That mail is the loop's wake-up on the review's end.
@@ -382,13 +384,18 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   if(!asker||!change)throw new Error('The review approval destination is unavailable');
   const target=mergeTargetFor(a.change,a.head);
   const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id),loopStopCard(db,approvals.id)):undefined)).get();
+  const mark=(id:string)=>{
+    db.update(approvalRecord).set({note:'Review loop evidence through step '+loop.step}).where(and(eq(approvalRecord.approval,id),eq(approvalRecord.event,'request'),eq(approvalRecord.note,''))).run();
+  };
   if(existing){
+    mark(existing.id);
     // Both preparations can pass admission before either writes. Keep each request's retry identity on the shared card.
     if(a.receiptKey)return approvalService(db,undefined,service.now).retainRequestReceipt(existing.id,a.receiptKey);
     return existing;
   }
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
-  return db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
+  return db.transaction(()=>{const card=approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
       project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
-      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`},undefined,false,a.why.startsWith(LOOP_STOPPED)));
+      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`},undefined,false,a.why.startsWith(LOOP_STOPPED));
+    if(card)mark(card.id);return card;});
 }

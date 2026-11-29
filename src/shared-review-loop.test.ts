@@ -1,4 +1,5 @@
 import {loopMergeAllowance} from './core/conversations/review-loop.js';
+import {roleRevision} from './runtime/work-roles.js';
 import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
@@ -29,10 +30,10 @@ const files=[{path:'src/pump.ts',additions:2,deletions:1}];
 
 /** A household whose agent has three model families, a pull request of its own for ticket t-1781, and a build session for
  * that ticket, running, that drives the pull request's loop. `families` names the harnesses signed in on the worker. */
-async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy']){
+async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy'], models = role.models){
  // What loom's poll of GitHub reads: the pull request as the test last set it, so a poll never moves it back.
  const pulls=new Map<string,ReturnType<typeof fixtureChange>>([[change,fixtureChange({files})]]);
- const f=await bodyFixture(clean,{workRoles:[role],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
+ const f=await bodyFixture(clean,{workRoles:[{...role,models}],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
   {model:'rev-claude',provider:'openai',harness:'claude',series:'rev'},{model:'rev-codex',provider:'openai',harness:'codex',series:'rev'},{model:'rev-gemini',provider:'openai',harness:'agy',series:'rev'}],
   changes:{read:async()=>[...pulls.values()],reviewBindings:{acme:'github-acme'},reviewBase:async()=>base}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
@@ -104,6 +105,14 @@ async function runBody(f:F,assignment:{id:string;conversation:string},reply:stri
 /** What the build session was sent of a review's end: mail in its own conversation, sealed like a brief. */
 const mailed=(f:F,child:string)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.build),eq(s.inbox.sourceId,'review:'+child))).all();
 const opened=async(f:F,child:string)=>{const rows=mailed(f,child);expect(rows).toHaveLength(1);return f.key.open(Buffer.from(handoffEnvelope(rows[0].words)!.cipher,'base64'));};
+async function completeOtherSeat(f:F,seat:{conversation:string},reply:string,id:string){
+ const job=await f.next('poll-second-'+id);
+ expect(job.conversation).toBe(seat.conversation);
+ await runBody(f,job,reply);
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:job.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'finish-second-'+id)).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,seat.conversation)).toHaveLength(1));
+}
 /** One round: the build session asks, a worker takes it, the reviewer answers, the job ends, the session is mailed. */
 async function round(f:F,input:Record<string,unknown>,reply:string,id:string){
  const asked=await f.ask(input,id);
@@ -113,6 +122,7 @@ async function round(f:F,input:Record<string,unknown>,reply:string,id:string){
  f.alive();f.clock.advance(60_000);f.alive();
  const assignment=await f.next('poll-'+id);
  expect(assignment?.conversation).toBe(receipt.conversation);
+ if(receipt.second)await completeOtherSeat(f,receipt.second,reply,id);
  const told=await runBody(f,assignment,reply);
  const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
  expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'finish-'+id)).status).toBe(200);
@@ -278,6 +288,47 @@ it('holds a high tier\'s second seat until its first seat\'s job is formed (ruli
  const offered=await f.next('poll-held');
  expect(offered?.conversation).not.toBe(receipt.second.conversation);
  expect(f.db.select({state:s.jobs.state,harness:s.jobs.harness}).from(s.jobs).where(eq(s.jobs.conversation,receipt.second.conversation)).all().filter(job=>job.state!=='queued')).toEqual([]);
+});
+
+it('finishes a single-family high-tier review on its first verdict and records why seat two could not run',async()=>{
+ const f=await fixture(['codex'],['rev-codex']);
+ const receipt=(await (await f.ask({tier:'high'},'only-family')).json()).value;
+ f.clock.advance(60_000);
+ const first=await f.next('first');
+ expect(first.conversation).toBe(receipt.conversation);
+ await f.next('second');
+ const second=f.db.select().from(s.jobs).where(eq(s.jobs.conversation,receipt.second.conversation)).get()!;
+ expect(second.endedNote).toMatch(/second review seat in role review.*codex/);
+ expect(second.placementDecision?.[0].reason).toBe(second.endedNote);
+ await runBody(f,first,'VERDICT: CLEAR');
+ await f.runtime('finish',{job:first.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'first-finish');
+ await vi.waitFor(()=>expect(loopMergeAllowance(f.db,change,f.head())).toMatchObject({may:true,outcome:'CLEAR'}));
+});
+
+it('re-places a frozen job queued before a model was added to the review role',async()=>{
+ const f=await fixture(['codex'],['rev-claude','rev-codex']);
+ const receipt=(await (await f.ask({},'new-model')).json()).value;
+ const cv=f.db.select().from(s.conversations).where(eq(s.conversations.id,receipt.conversation)).get()!;
+ const request=reviewRequest(cv)!;
+ const previous=roleRevision({...role,models:['rev-claude'],providers:[]});
+ f.db.update(s.conversations).set({place:reviewPlace(request.parent,request.clientId,{id:'review',revision:previous},request.target,request.loop)}).where(eq(s.conversations.id,cv.id)).run();
+ f.clock.advance(60_000);
+ expect(await f.next('upgraded')).toMatchObject({conversation:cv.id,model:'rev-codex'});
+});
+
+it('records a failed usage reading while queued and reports it when the review wait expires',async()=>{
+ const f=await fixture();
+ const receipt=(await (await f.ask({},'reading')).json()).value;
+ f.db.update(s.modelAccounts).set({hasRoom:false,usageReadSucceeded:false}).run();
+ f.clock.advance(60_000);
+ await f.next('wait');
+ const job=()=>f.db.select().from(s.jobs).where(eq(s.jobs.conversation,receipt.conversation)).get()!;
+ expect(job().state).toBe('queued');
+ expect(job().placementDecision?.length).toBeGreaterThan(0);
+ f.db.update(s.jobs).set({queuedAt:new Date(f.clock.now()-15*60_000).toISOString()}).where(eq(s.jobs.id,job().id)).run();
+ await f.next('timeout');
+ expect(job().endedNote).toContain('account usage could not be read');
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
 });
 
 it.each([[['claude','codex','agy'],'agy'],[['claude','codex'],'claude']] as const)('gives a high tier two reviewers: a third family, else a fresh body of the author\'s family (%j signed in)',async(families,second)=>{
@@ -665,10 +716,11 @@ it.each(mergeCallers)('rechecks cached standing allowances after the first loop 
 async function finalReview(f:F,reply:string,id:string){
  const head=f.head(),asked=await f.ask({},id);
  expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
- const receipt=(await asked.json()).value as {conversation:string};
+ const receipt=(await asked.json()).value as {conversation:string;second?:{conversation:string}};
  f.alive();f.clock.advance(60_000);f.alive();
  const assignment=await f.next('poll-'+id);
  expect(assignment?.conversation).toBe(receipt.conversation);
+ if(receipt.second)await completeOtherSeat(f,receipt.second,reply,id);
  await runBody(f,assignment,reply);
  const finish=()=>f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-'+id);
  return {head,receipt,assignment,finish};
