@@ -71,7 +71,8 @@ RUN mkdir -p /home/agent/.codex /home/agent/repo /home/agent/.claude /run/loom/l
 
 # One body file for each harness, where the worker looks for it.
 COPY body/claude.json body/codex.json /etc/loom/body/
-COPY --chmod=0755 pre-push check-signoff.sh /usr/share/git-core/templates/hooks/
+COPY --chmod=0755 pre-push check-signoff.sh /usr/local/share/loom/git-hooks/
+RUN git config --system core.hooksPath /usr/local/share/loom/git-hooks
 
 # Each tool answers, offline, from a plain shell and from a login shell: one that is missing fails the
 # build here and not a body later.

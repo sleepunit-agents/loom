@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# A build house installs the checker beside this hook in every fresh clone.
+# A build house installs the checker beside this hook in its Git hook directory.
 set -euo pipefail
 checker="$(dirname "$0")/check-signoff.sh"
 # A checkout using the project's .githooks has the same checker under scripts.
 if [[ ! -f "$checker" ]]; then checker="$(git rev-parse --show-toplevel)/scripts/check-signoff.sh"; fi
 while read -r local_ref head remote_ref base; do
   [[ "$head" =~ ^0+$ ]] && continue # deletion sends no commits
-  if [[ "$base" =~ ^0+$ ]]; then
-    # A new branch can start at any published head. Read the destination
-    # even for a push by URL, where no remote-tracking refs need exist.
-    if [[ ! -v published ]]; then
-      published=$(git ls-remote --heads -- "$2" </dev/null)
-    fi
-    exclusions=()
-    while read -r sha ref; do
-      if [[ -n "$sha" ]] && git cat-file -e "$sha^{commit}" 2>/dev/null; then
-        exclusions+=("^$sha")
-      fi
-    done <<< "$published"
-    printf '%s\n' "${exclusions[@]}" | bash "$checker" --range --stdin "$head"
-  else
-    bash "$checker" --range "$base" "$head"
+  # Any destination branch may already contain part of this push, including
+  # when an existing PR branch merges or rebases onto a published commit.
+  if [[ ! -v published ]]; then
+    published=$(git ls-remote --heads -- "$2" </dev/null)
   fi
+  exclusions=()
+  while read -r sha ref; do
+    if [[ -n "$sha" ]] && git cat-file -e "$sha^{commit}" 2>/dev/null; then
+      exclusions+=("^$sha")
+    fi
+  done <<< "$published"
+  # The push advertisement may precede a concurrent change at the destination.
+  if [[ ! "$base" =~ ^0+$ ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+    exclusions+=("^$base")
+  fi
+  printf '%s\n' "${exclusions[@]}" | bash "$checker" --range --stdin "$head"
 done
