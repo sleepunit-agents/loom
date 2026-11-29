@@ -2580,6 +2580,126 @@ that conversation's member and project labels. A different member's private
 source cannot be relabelled into it. The strict receiving mail-scope guard remains
 in place; ordinary work-source records keep their own scope.
 
+### Wakes and the member's chain
+
+A body in a member's private loom conversation can hand work off and ask for frozen
+reviews (above). It does not have to poll for the result. Loom watches what the
+conversation started and wakes it when that thing ends. The member starts the work, and
+everything after it runs on the member's word. This section gives the rules
+(`src/core/conversations/wakes.ts`) and the reason for each.
+
+**A wake is mail.** A wake is an item in the agent's Inbox, in the conversation that
+asked, and admission starts the turn as it does for any mail. Loom never drops text into
+the chat as if someone had said it. *Why:* there is one path from mail to a job, with one
+placement, one session resume and one reply route (the owner's ruling of 2026-11-29). A
+wake has no shortcut to reach the body that other mail lacks.
+
+**What a conversation watches.**
+
+- *A session it handed off, or a review it asked for.* When `conversation.handoff` with a
+  work `role` or `harness: "codex"`, or `conversation.review`, is called from a member's
+  private loom conversation, loom records a once-only watch on the child conversation in
+  the same write. The watch is a trigger that names the asking conversation, with
+  `source_kind = 'job'` and `watches = 'handoff:<child>'`, asked for by the member. Each
+  child has one watch. The watch fires where the child's result is delivered to the thread
+  (`review-result.ts`), not when tempo hears the job end. *Why:* tempo is told of a job's end
+  before the verdict delivery starts, so checking at the job's end would race the verdict.
+  Firing in the delivery's write means one wake per session:
+  - A frozen review's relayed verdict (or its "no verdict") is the wake. Each seat of a
+    high-tier round is its own review, so each seat wakes the conversation once.
+  - A session that replied and whose job ended `done` with exit 0 is woken by its reply,
+    which was relayed when it was given. Loom sends no second mail and only draws the
+    marker.
+  - A session that gave no reply, or whose job ended any other way, gets loom's end mail.
+    That mail gives the session's label, the job's state and exit code, and the pull
+    requests of its tickets with their state and checks.
+  A retried job wakes nobody until its last attempt has ended. Withdrawing a scheduled
+  brief with `conversation.handoffCancel` stops its watch.
+- *A pull request.* A body in a member's private loom conversation can set a trigger with
+  `sourceKind: "pull-request"`, `watches: "change-end:<change id>"`, `lifespan: "once"` and
+  `conversation` set to its own conversation. That trigger fires once, when the pull
+  request merges or closes or its checks finish. Loom refuses every other trigger that names
+  a loom conversation: a schedule, a watch on every change, a standing watch, or one set from
+  anywhere but that conversation's own body. *Why:* a wake follows from something the work
+  is waiting on. A trigger that repeats would be a schedule without a person behind it.
+
+**The words come from the durable record.** A wake's words are loom's, read from the
+database: the session's label, its job's state and exit code, the pull request's
+state, checks and head, or the review's verdict. Loom never takes them from a forge
+notification or any other outside payload. `TempoSources.changeEnd` raises the pull-request
+event only once the record shows an end. Its event id is built from that end (merged or
+closed, or the head and its checks result), so seeing the same end again is the same event.
+*Why:* an outside payload is a stranger's words. Built from the record, the wake can be
+believed and deduplicated.
+
+**Bounds.**
+
+- *Once-only, deduped by event id.* A watch fires once. Delivering the same end again (after
+  a restart, from the sweep, or because the forge reported it twice) finds the watch already
+  fired, and loom draws nothing more.
+- *A wake waits for a running turn.* Wake mail is on someone's word or from the schedule,
+  so it never joins a job that is already running (`waitsForNextJob`). It starts the next
+  job once the running one ends. *Why:* a body in the middle of a turn should finish it, not
+  have a new event handed to it partway through.
+- *At most twelve an hour per conversation.* Twelve is `WAKES_PER_HOUR`, counted as watch
+  firings into the conversation in the last hour. *Why twelve:* a review round is one or two
+  wakes and a session is one. The busiest chain seen so far, the review loop on #2398 with
+  four rounds, two seats and a referee beside its build session, made well under one wake
+  every ten minutes. Twelve averages one every five minutes for a whole hour. That is room
+  for real work, and it stops two bodies that keep waking each other within the hour. A wake
+  past the cap is still delivered and drawn, but on nobody's chain: its turn can report, but
+  it hands nothing on and asks no review until the member writes again. The member gets a
+  notice when this happens.
+- *Each firing is visible on the trigger brick.* A watch is an ordinary trigger, and its
+  log shows `set`, `chain`, `observed` and `fired`.
+
+**The marker.** Each wake is drawn in the conversation as a marker, not as a message from
+anyone: "Woken · #2401 merged · 11:42", with chips to the pull request, the session and the
+watch's trigger brick. The marker also says on whose word the woken turn works: "On alice's
+word, in the chain they started at 10:58 · link 4", or "on nobody's word". The marker is a
+`notice` from `loom` in the thread. It holds no words, only loom's fixed facts (ids and
+enums), which the page reads as `wake` on a message. The marker comes with a `wake` turn.
+
+**The member's chain.** This is the owner's ruling of 2026-11-29: *"I should have to initiate
+the chain, but after I initiate it, everything beyond that should count as coming from me or
+work being done on my behalf. it doesn't need to be from me specifically, just on my orders
+if you will."*
+
+- *The member starts the chain* with a message of their own in their private loom
+  conversation. A job whose mail includes that message works on the member's word, and the
+  chain starts there.
+- *Everything the chain causes carries the member's word and the chain.* That covers briefs
+  to the sessions it hands off, the sessions' results and ends, the watches it sets and the
+  wakes they cause, follow-on handoffs and reviews, and a build session's own review of its
+  pull request. Each carries the existing inbox columns `on_word_kind = 'member'`,
+  `on_word`, `chain` and `chain_started_at`, and a trigger keeps them in a `chain` row of its
+  log. `chain` lists the conversations the mail has come through, starting with the one the
+  member started in. `chain_started_at` is when the member's message arrived. *Why:* each
+  link records the chain, so the markers show what was done and on whose word.
+- *ownerThread* (`handoff.ts`) is the test that `conversation.handoff` with a role or Codex,
+  `conversation.handoffOptions`, `handoffStatus` and `conversation.review` hold an owner's
+  thread to. It accepts a job only when its word is the conversation member's and it is on
+  a chain that member started: either their own message, or mail all of which is on their
+  word and on a chain whose start loom finds as a message of theirs in their private loom
+  conversation. Being the conversation's member is no longer enough. *Why:* before this, a
+  job in a member's private conversation took the member's word whatever woke it. A
+  schedule firing there was enough for it to hand work off.
+
+**What does not change.**
+
+- *Outside words never gain the member's word.* Loom never reads a chain as the member's
+  when any of these holds: it was started by a guest or an outside account, it was started
+  in a bridge conversation (even one of the same member's), its start is not a message of
+  theirs, or any piece of the job's mail is off the chain. A schedule nobody in a chain asked
+  for that fires into a member's conversation is on no chain, so its job is refused handoff
+  and review.
+- *The chain can do no more than the member could.* Its word is the member's, so it reaches
+  exactly as far as the member does, and every door judges it as if they had just spoken.
+- *Owner approvals still stop at the owner.* A migration, a second referee FIX, a denied
+  pull request and every other owner-approval card are answered only by an owner on loom's
+  page (`approvals.answer` takes a person). A body on a chain answers none, and a standing
+  rule does not turn one into a yes for it.
+
 ### Job usage
 
 The body sends usage on its own job credential as soon as its harness returns. On success the request runs alongside settlement and the reply proceeds immediately. Before closing its credential, the body gives a locally validated report with measured counters up to one second from submission to reach the receiver. A missing, malformed, or oversized measurement adds no wait. The harness failure keeps its original exit code. A killed, interrupted, or unsuccessful harness may leave no readable usage report. A complete, bounded end report from a failed process still counts. The body ignores any individual end-usage object over 64 KiB. Without a readable report or transcript the attempt ends with source `none` and unknown counters.
