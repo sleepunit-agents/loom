@@ -212,12 +212,12 @@ export function Subscriptions({ form, act, raise }: BodyProps) {
         </Section>
       ))}
       {primary && (
-        <Section title="Models in preference order">
+        <Section title="Fallback model order">
           {!groups.size ? <Note>No model preferences yet.</Note> : (
             <Rows>
               {[...groups].map(([agent, models]) => (
                 <Row key={agent} title={isRef(agent) ? <Chip place={{ brick: 'agent', params: { agent } }}>{agent}</Chip> : agent}
-                  meta={models.map((row: { model: string }, index: number) => row.model + (index === 0 ? ' · Primary' : '')).join(', ')} />
+                  meta={models.map((row: { model: string }) => row.model).join(' → ')} />
               ))}
             </Rows>
           )}

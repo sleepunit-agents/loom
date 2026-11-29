@@ -1,3 +1,4 @@
+import type { ModelRole } from './runtime/placement.js';
 import { liveScope } from './core/data/live-scope.js';
 import { installTableTracker } from './core/data/table-tracker.js';
 import {startSharedHolder} from './shared-holder-process.js';
@@ -149,7 +150,7 @@ export async function startSharedHome(options:{home:string;program?:string;host?
    originAllowed:request=>sameIncomingOrigin(request,publicOrigin),publicOrigin,
    changes,
    tempo:{...adapters.tempo,...(program.repository?{repository:program.repository}:{})},
-   secretWrites:adapters.secretWrites??(holder?{holder:holder.holder,fingerprintKey:holder.fingerprintKey}:undefined),secretInputs:adapters.secretInputs??(holder?{source:holder.source}:undefined),bridges,modelRoles:program.modelCatalogue ? ()=>program.modelCatalogue! : adapters.modelRoles,workRoles:program.workRoles,wakeToolProfiles:program.wakeToolProfiles,runtimeJobEnded:adapters.runtimeJobEnded,approvedOperations:adapters.approvedOperations,memoryEmbedding:adapters.memoryEmbedding,
+   secretWrites:adapters.secretWrites??(holder?{holder:holder.holder,fingerprintKey:holder.fingerprintKey}:undefined),secretInputs:adapters.secretInputs??(holder?{source:holder.source}:undefined),bridges,modelRoles:program.modelCatalogue ? withCatalogue(program.modelCatalogue,adapters.modelRoles) : adapters.modelRoles,workRoles:program.workRoles,wakeToolProfiles:program.wakeToolProfiles,runtimeJobEnded:adapters.runtimeJobEnded,approvedOperations:adapters.approvedOperations,memoryEmbedding:adapters.memoryEmbedding,
    reportError:options.reportError??(()=>{}),startupNote:line=>(options.stdout??(text=>{process.stdout.write(text);}))(line+'\n'),host:options.host,port:options.port,webRoot,
   });
   const signin=sharedSigninLinks(db,clock),issuer=sharedTokens(db,clock);
@@ -182,4 +183,11 @@ export async function startSharedHome(options:{home:string;program?:string;host?
   }
   throw error;
  }
+}
+/** program.json's catalogue comes first and wins for a model it names; models only the installation adapter names
+ * still follow it, so a catalogue written by initialization never hides an adapter's other models. */
+export function withCatalogue(catalogue:readonly ModelRole[],adapter?:()=>readonly ModelRole[]):()=>readonly ModelRole[]{
+ if(!adapter)return ()=>catalogue;
+ const named=new Set(catalogue.map(role=>role.model));
+ return ()=>[...catalogue,...adapter().filter(role=>!named.has(role.model))];
 }

@@ -24,7 +24,8 @@ export function meetsNeed(facts: readonly string[], need: string): boolean {
   });
 }
 
-export type ModelPurpose = 'coding' | 'review' | 'chat';
+/** The ranked tag a job's models are ordered by: coding, review, chat, or any other tag the catalogue ranks. */
+export type ModelPurpose = string;
 
 interface PlacementInput {
   agent: string; now: string; roles: readonly ModelRole[]; needs?: readonly string[]; prefers?: readonly string[];

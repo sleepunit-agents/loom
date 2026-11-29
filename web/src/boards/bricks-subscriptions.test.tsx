@@ -60,7 +60,7 @@ it('lists accounts by service in the desktop\'s words: a full account with its s
   await draw('primary');
   for (const words of ['2 subscriptions · 1 almost full · 1 sign-in needed', // A service is a small heading with its count and level; an account is a row: its label, a quiet line, its level.
     'acme', '1 · plenty · Sign-in needed', 'Main subscription', 'sam · 1 signed in · 1 needs attention', 'plenty',
-    'Shared summaries', '1 · almost full', 'Shared account', 'almost full', 'big-one · Primary, small-one']) expect(shown(), words).toContain(words);
+    'Shared summaries', '1 · almost full', 'Shared account', 'almost full', 'Fallback model order', 'big-one → small-one']) expect(shown(), words).toContain(words);
   expect(shown()).not.toContain('hidden-one');
   expect(placed()).toEqual([{ brick: 'agent', params: { agent: 'art' } }]);
   expect(sent).not.toHaveBeenCalled();

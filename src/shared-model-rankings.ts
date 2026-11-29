@@ -8,7 +8,7 @@ import type { Viewer } from './policy.js';
 import type { ModelRole } from './runtime/placement.js';
 import { currentMember } from './shared-sharing.js';
 
-export const modelRankingInput = z.object({ tag: lineName, models: z.array(lineName).min(1) }).strict();
+export const modelRankingInput = z.object({ tag: lineName, models: z.array(lineName).min(1).max(256) }).strict();
 type Order = z.infer<typeof modelRankingInput>;
 
 export function modelRankings(catalog: readonly ModelRole[]): Array<Order & { ranks: number[] }> {

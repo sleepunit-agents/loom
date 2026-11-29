@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { householdId, slug } from '../slug.js';
 import { lineName } from '../core/line-name.js';
-import type { ModelRole } from './placement.js';
+import type { ModelPurpose, ModelRole } from './placement.js';
+import { familyOf } from '../core/conversations/review-loop.js';
 
 /** The household names the jobs each agent may request and the model pool for each. */
 export const workRoleId = slug(64);
@@ -22,5 +23,17 @@ export function roleRevision(role: WorkRole) {
 export function eligibleModels(role: WorkRole, catalog: readonly ModelRole[], native: ReadonlySet<string>) {
   return catalog.filter(model => native.has(model.harness) &&
     (role.models.includes(model.model) || role.providers.includes(model.provider) ||
-      role.tags?.every(tag => tag === model.provider || tag === model.harness || tag === model.series || tag === model.tag || Object.hasOwn(model.ranks ?? {}, tag))));
+      role.tags?.every(tag => names(model, tag) || Object.hasOwn(model.ranks ?? {}, tag))));
+}
+/** Whether a tag names the model itself (its provider, harness, family, series or legacy tag) rather than a purpose. */
+function names(model: ModelRole, tag: string) {
+  return tag === model.provider || tag === model.harness || tag === familyOf(model.harness) || tag === model.series || tag === model.tag;
+}
+const PURPOSES: readonly string[] = ['coding', 'review', 'chat'];
+/** The purpose a named role's work is ranked by: a role tag that some catalogue model is ranked for (or a standard purpose)
+ * and that names no model. With none, or more than one, the role's work is ranked as review. */
+export function rolePurpose(role: Pick<WorkRole, 'tags'>, catalog: readonly ModelRole[]): ModelPurpose {
+  const purposes = [...new Set(role.tags ?? [])].filter(tag => !catalog.some(model => names(model, tag)) &&
+    (PURPOSES.includes(tag) || catalog.some(model => Object.hasOwn(model.ranks ?? {}, tag))));
+  return purposes.length === 1 ? purposes[0]! : 'review';
 }
