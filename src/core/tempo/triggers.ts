@@ -5,7 +5,7 @@ import { machineFacts } from '../../runtime/machine-facts.js';
 import type { Asker } from '../../policy.js';
 import { randomUUID } from 'node:crypto';
 import { FILE_READER_UNAVAILABLE, laneFile } from './lane-file.js';
-import { and, eq, max, sql } from 'drizzle-orm';
+import { and, eq, inArray, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DataDatabase } from '../data/database.js';
 import { agentPauses, programFirings, triggerEdits, triggerLog, triggers } from '../data/schema.js';
@@ -331,7 +331,12 @@ export class TriggerEngine {
     if (!eventId) throw new Error('Source event needs an identifier');
     this.db.transaction(() => {
       for (const t of this.active().filter(t => t.sourceKind === kind && t.watches === watches)) {
-        if (this.db.select().from(triggerLog).where(and(eq(triggerLog.trigger, t.id), eq(triggerLog.event, 'observed'), eq(triggerLog.note, eventId))).get()) continue;
+        // Seen already: observed before, or the state its source was in when the trigger was set (a `baseline` row) while
+        // no later `baseline-spent` row says the source has since left that state (core/conversations/wakes.ts).
+        const rows = this.db.select({ seq: triggerLog.seq, event: triggerLog.event, note: triggerLog.note }).from(triggerLog)
+          .where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline', 'baseline-spent']))).all();
+        const spent = Math.max(0, ...rows.filter(row => row.event === 'baseline-spent').map(row => row.seq));
+        if (rows.some(row => row.note === eventId && (row.event === 'observed' || (row.event === 'baseline' && row.seq > spent)))) continue;
         this.log(t.id, 'observed', eventId);
       }
     }); this.tick();
@@ -565,4 +570,21 @@ export function finishProgramFiring(db: DataDatabase, firing: typeof programFiri
   const changed = db.update(programFirings).set({ status, line }).where(and(eq(programFirings.id, firing.id), eq(programFirings.status, 'pending'))).run();
   if (changed.changes && status === 'done' && state !== undefined)
     db.update(triggers).set({ programState: state === null ? sql`'null'` : state }).where(eq(triggers.id, firing.trigger)).run();
+}
+
+/** The writes for a watch whose firing is a delivery's, not the engine's (core/conversations/wakes.ts): a session's end
+ * reaches the asking conversation where its result is delivered, so it is fired there, in that write. Set like any
+ * trigger and logged `set`; fired once, logged `observed` and `fired` with the event id; or stopped, with why. */
+export function recordWatch(db: DataDatabase, at: string, row: Pick<Trigger, 'id' | 'ownerKind' | 'owner' | 'sourceKind' | 'watches' | 'lifespan' | 'targetKind' | 'toKind' | 'to' | 'project' | 'note' | 'conversation'> & { askedByKind: 'member'; askedBy: string }): void {
+  db.insert(triggers).values({ ...row, enabled: true, state: 'standing', createdAt: at, changedAt: at, askedAt: at }).run();
+  logTrigger(db, at, row.id, 'set', '');
+}
+export function firedOutside(db: DataDatabase, at: string, id: string, event: string): void {
+  logTrigger(db, at, id, 'observed', event);
+  db.update(triggers).set({ enabled: false, state: 'fired', nextDueAt: null, lastFiredAt: at, changedAt: at }).where(eq(triggers.id, id)).run();
+  logTrigger(db, at, id, 'fired', event);
+}
+export function stoppedOutside(db: DataDatabase, at: string, id: string, why: string): void {
+  db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: at }).where(eq(triggers.id, id)).run();
+  logTrigger(db, at, id, 'stopped', why);
 }

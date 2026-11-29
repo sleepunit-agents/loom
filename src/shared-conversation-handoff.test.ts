@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname} from 'node:path';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {createHash} from 'node:crypto';
-import {and,eq} from 'drizzle-orm';
+import {and,eq,like} from 'drizzle-orm';
 import {z} from 'zod';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
@@ -46,6 +46,20 @@ function receive(f:Awaited<ReturnType<typeof fixture>>,cv:string){
  });
  const sdk=bodyConversationClient({url:'https://loom.invalid',token,job:row.id,conversation:cv,signal:new AbortController().signal,clock:f.clock,fetch:async(url,init)=>f.root.http.request(new Request(String(url),init))});clean.push(()=>sdk.close());return{sdk,job:row.id,token};
 }
+it('refuses a work-role handoff when the private conversation body woke on schedule mail', async () => {
+ const f = await bodyFixture(clean, {workRoles: [{agent: 'art', id: 'build', description: 'Build', models: ['fixture']}]});
+ const wake = f.root.services.conversations.send({
+  conversation: f.thread.conversation, toKind: 'agent', to: 'art', source: 'trigger',
+  sourceId: 'completion-event', fromKind: 'schedule', fromId: 'completion-watch', words: 'Job finished.',
+ });
+ f.db.update(s.inbox).set({job: 'job'}).where(eq(s.inbox.id, wake.id)).run();
+ const response = await f.call('handoff', {
+  role: 'build', clientId: 'wake-handoff', label: 'Follow-up', words: 'Start another job.',
+ }, 'wake-handoff');
+ expect(response.status, await response.clone().text()).toBe(403);
+ expect(f.db.select().from(s.conversations).where(eq(s.conversations.venue, 'handoff')).all()).toHaveLength(0);
+});
+
 it('limits handoff discovery to the private owner body and its currently assigned peers',async()=>{
  const f=await fixture();
  await f.send('Please delegate this work','owner-request');
@@ -297,6 +311,10 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
   {model:'first',provider:roleMode?'openai':'claude',harness:'claude',series:'first'},
   {model:'reviewer',provider:'openai',harness:roleMode&&!mixed?'claude':'codex',series:'reviewer'}]});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
+ // The session's end is one piece of mail to the parent, after its last attempt has ended (core/conversations/wakes.ts):
+ // loom's words and the session's reply or why it gave none, sealed, naming no thread message.
+ const endMail=()=>db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'),like(s.inbox.sourceId,'review:%'))).get();
+ const opened=(item:typeof s.inbox.$inferSelect)=>f.key.open(Buffer.from(handoffEnvelope(item.words)!.cipher,'base64'));
  await f.send('Please get a cold review','start-review');
  db.insert(s.agentModels).values([{agent:'art',model:'first',position:0},{agent:'art',model:'reviewer',position:1}]).run();
  db.insert(s.agentRunSettings).values({agent:'art',houseRepository:'repo',houseFile:'Housefile',houseBranch:'next',nestedContainers:false,gpu:false}).run();
@@ -381,9 +399,9 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
   expect((await polled.json()).value).toBeNull();
   const stopped=db.select().from(s.jobs).where(eq(s.jobs.conversation,child)).get();
   expect(stopped).toMatchObject({state:'failed',claimedAt:null,box:null});
-  const result=await delivered(f,()=>db.select().from(s.messages).where(eq(s.messages.clientId,'review:'+child)).get(),'the expired brief\'s result to its parent thread');
-  expect(result.thread).toBe(f.thread.id);
-  expect(await f.key.open(result.words!)).toContain('The handoff brief expired.');
+  const result=await delivered(f,endMail,'the expired brief\'s result to its parent thread');
+  expect(result.thread).toBeNull();
+  expect(await opened(result)).toContain('The handoff brief expired.');
   return;
  }
  if(mode==='parent-retry'){
@@ -429,9 +447,9 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
  if(mode==='role-changed'){
   db.update(s.conversations).set({place:reviewPlace('job','review-one',{id:'research',revision:'0'.repeat(64)})}).where(eq(s.conversations.id,child)).run();
   await next('changed-role',true);
-  const failure=await delivered(f,()=>db.select().from(s.messages).where(eq(s.messages.clientId,'review:'+child)).get(),'the changed role\'s result to its parent thread');
-  expect(failure.thread).toBe(f.thread.id);
-  expect(await f.key.open(failure.words!)).toContain('The requested work role changed or was removed.');
+  const failure=await delivered(f,endMail,'the changed role\'s result to its parent thread');
+  expect(failure).toMatchObject({thread:null,onWord:'alice'});
+  expect(await opened(failure)).toContain('The requested work role changed or was removed.');
   expect(db.select().from(s.jobs).where(eq(s.jobs.conversation,child)).get()).toMatchObject({state:'failed'});
   return;
  }
@@ -488,10 +506,10 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
    await new Promise(resolve=>setImmediate(resolve));
    f.clock.advance(30_001);
   }
-  const replies=await delivered(f,()=>{const rows=db.select().from(s.messages).where(eq(s.messages.kind,'reply')).all();return rows.length?rows:undefined;},'the stopped job\'s result to its parent thread');
-  expect(replies).toHaveLength(1);
-  const failure=replies[0]!;
-  expect(await f.key.open(failure.words!)).toContain('the job was stopped');return;
+  const failure=await delivered(f,endMail,'the stopped job\'s result to its parent thread');
+  expect(await opened(failure)).toContain('the job was stopped');
+  // Loom's words about it are mail, not a reply written in the thread as if the session had said them.
+  expect(db.select().from(s.messages).where(eq(s.messages.kind,'reply')).all()).toHaveLength(0);return;
  }
  // The original requester is finished. A different body can already be holding its thread when the child replies.
  let holding:string|undefined;
@@ -536,8 +554,14 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
  await sdk.reply(reply);
  const replies=db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.kind,'reply'))).all();
  expect(replies).toHaveLength(1);expect(replies[0].run).toBe(assignment.id);expect(await f.key.open(replies[0].words!)).toBe(reply.words);
- const mail=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).all();
- expect(mail).toHaveLength(1);expect(mail[0]).toMatchObject({onWord:'alice',thread:f.thread.id,messageSeq:replies[0].seq,words:null});
+ // In the thread as it was given, and no mail yet: an attempt that is retried must not have woken the parent.
+ expect(endMail()).toBeUndefined();
+ const ended=await root.http.request('/api/runtime/finish',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+(mode==='worker-loss'?'s'.repeat(64):bodyCredentials.runner)},
+  body:JSON.stringify({id:'finish-child',input:{job:assignment.id,exitCode:0,logTail:''}})});
+ expect(ended.status).toBe(200);
+ const mail=[await delivered(f,endMail,'the session\'s end to its parent')];
+ expect(mail[0]).toMatchObject({onWord:'alice',thread:null,messageSeq:null});
+ expect(await opened(mail[0])).toContain('Its reply:\n\n'+reply.words);
  const readAsCoordinator=async(id:string,token:string)=>{
   db.update(s.jobs).set({box:'box',state:'running',heardAt:now()}).where(eq(s.jobs.id,id)).run();
   db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Fictional coordinator '+id,kind:'agent',agent:'art',job:id,createdAt:now()}).run();
@@ -548,7 +572,7 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
   if(mode==='success'||mode==='occupied'){
    const response=await status(child,token);
    expect(response.status).toBe(200);
-   expect((await response.json()).value).toEqual({jobState:'running',resultDelivered:true});
+   expect((await response.json()).value).toEqual({jobState:'done',resultDelivered:true});
   }
   return received;
  };
@@ -563,7 +587,7 @@ it.each(['success','failure','archive','transient','occupied','work-role','mixed
  const coordinator=db.select().from(s.jobs).where(and(eq(s.jobs.conversation,f.thread.conversation),eq(s.jobs.state,'queued'))).get()!;
  expect(coordinator).toBeDefined();
  const received=await readAsCoordinator(coordinator.id,'body_'+'e'.repeat(64));
- expect(received).toContain(reply.words);
+ expect(received).toHaveLength(1);expect(received[0]).toContain('Its reply:\n\n'+reply.words);
  root.services.comms!.delete(f.thread.id);
  expect(root.services.conversations.item(mail[0].id)).toMatchObject({state:'resolved',words:null,thread:null});
  expect(db.$client.serialize().includes(Buffer.from(reply.words))).toBe(false);

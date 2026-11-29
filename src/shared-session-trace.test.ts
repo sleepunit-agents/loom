@@ -98,7 +98,8 @@ it('still relays the job\'s final reply to the originating thread, and only that
   const messages = f.db.select().from(s.messages).all();
   expect(messages).toMatchObject([{ thread: f.thread.id, kind: 'reply', run: 'child-job', clientId: 'review:' + f.child }]);
   expect(await f.key.open(messages[0].words!)).toBe('PRIVATE FINDINGS');
-  expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation, f.thread.conversation), eq(s.inbox.source, 'handoff'))).all()).toHaveLength(1);
+  // In the thread as it was given, and no mail to the parent yet: that comes once the session's job has ended (wakes.ts).
+  expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation, f.thread.conversation), eq(s.inbox.source, 'handoff'))).all()).toHaveLength(0);
   expect(f.db.select().from(s.jobTrace).all()).toHaveLength(1);
   const transcript = await f.query(`{commsMessages(thread:${JSON.stringify(f.thread.id)}){kind words}}`, bodyCredentials.member);
   expect(transcript.data).toEqual({ commsMessages: [{ kind: 'reply', words: 'PRIVATE FINDINGS' }] });

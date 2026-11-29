@@ -11,10 +11,11 @@ import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js
 import {commsKeepDays} from './core/data/comms-days.js';
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 import {changeReviewStore,NO_VERDICT,TREE_CHANGED} from './apps/change-reviews.js';
-import {reportReviewEnd,FROZEN_FINDINGS_SEALED,FROZEN_NO_ANSWER,FROZEN_NO_TREE,FROZEN_FILED_LATE,FROZEN_FILE_GRACE_MS,FROZEN_JOB_MISMATCH,FROZEN_ANSWER_UNREADABLE} from './core/conversations/review-result.js';
+import {reportReviewEnd,FROZEN_FINDINGS_SEALED,FROZEN_NO_ANSWER,FROZEN_NO_TREE,FROZEN_FILED_LATE,FROZEN_FILE_GRACE_MS,FROZEN_JOB_MISMATCH,FROZEN_ANSWER_UNREADABLE,FROZEN_ANSWER_WITHHELD} from './core/conversations/review-result.js';
 import {currentKitJob} from './shared-kit-access.js';
 import {sharedCredentials} from './shared-credentials.js';
 import {FROZEN_REVIEW_CALLS,FROZEN_REVIEW_REPLY} from './core/conversations/review-confinement.js';
+import {handoffWatchId,wakeFacts} from './core/conversations/wakes.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
@@ -173,11 +174,21 @@ it.each([
   else expect(filed.findings).toMatch(/^The review job did not finish \(.+\)\.$/);
   expect(words).toContain(filed.findings!);
  }
- if(mode!=='no-answer')expect(words).toContain(reply);
+ // A verdict relays the reviewer's answer; an answer loom did not take as one is not relayed at all, only said to exist.
+ if(verdict!=='NONE')expect(words).toContain(reply);
+ else if(mode!=='no-answer'){expect(words).not.toContain(reply);expect(words).toContain(FROZEN_ANSWER_WITHHELD);}
+ // The verdict is the asking thread's one wake (wakes.ts): its watch fired once, with it, and one marker is drawn.
+ const wakeMail=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).all();
+ const markers=()=>f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.sender,'loom'))).all().map(wakeFacts).filter(Boolean);
+ const fired=()=>f.db.select().from(s.triggerLog).where(and(eq(s.triggerLog.trigger,handoffWatchId(created.conversation)),eq(s.triggerLog.event,'fired'))).all();
+ expect(wakeMail()).toHaveLength(1);expect(fired()).toHaveLength(1);
+ expect(markers()).toMatchObject([{event:'verdict',outcome:verdict==='NONE'?'NONE':verdict,session:created.conversation,change,word:'alice'}]);
+ expect(JSON.parse(wakeMail()[0].chain!)).toEqual([f.thread.conversation,created.conversation]);
  // Asked again, as after a restart: nothing more is filed or relayed.
  const again=store.history(change)[0];
  await reportAgain(f,assignment.id);
  expect(relays(f,created.conversation)).toHaveLength(1);expect(store.history(change)[0]).toEqual(again);
+ expect(wakeMail()).toHaveLength(1);expect(fired()).toHaveLength(1);expect(markers()).toHaveLength(1);
  // One job: a review is never tried again, and later mail to its conversation starts none.
  f.root.services.conversations.send({conversation:created.conversation,toKind:'agent',to:'art',source:'handoff',sourceId:'later',fromKind:'agent',fromId:'art',words:await sealHandoff(f.key,'Review it again.',f.now(),commsKeepDays(f.db))});
  expect(await f.next('later',true)).toBeNull();

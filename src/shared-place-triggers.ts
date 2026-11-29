@@ -10,7 +10,9 @@ import { editsWords, logTrigger, wordsChanged, triggerEdit, triggerInput, type N
 import { nextTime } from './core/tempo/calendar.js';
 import { householdTimezone } from './core/data/household-settings.js';
 import { WORD_SCHEDULE_REFUSAL, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
-import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
+import { cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld, wakeWatch } from './core/conversations/wakes.js';
+import { changes, threads } from './core/data/schema.js';
+import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
 
 type Work = { cv: typeof conversations.$inferSelect; job: { id: string; agent: string; conversation: string | null } };
 /** Why a body working for anybody but owners may not make this change to a trigger it may otherwise touch (one naming its own conversation). */
@@ -225,6 +227,7 @@ export function asking(db: DataDatabase, viewer: Viewer, agent: string, work: Wo
  * a bridge conversation of the agent the trigger puts to work. */
 export function placeTriggerAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, work: Work | undefined): Asker {
   const cv = db.select().from(conversations).where(eq(conversations.id, trigger.conversation!)).get();
+  if (cv?.venue === 'loom') return loomWatchAsker(db, viewer, trigger, work, cv);
   if (!cv || !isBridgeVenue(cv.venue) || trigger.targetKind !== 'inbox' || trigger.toKind !== 'agent' || trigger.to !== cv.agent)
     throw new OperationError('invalid', 'A trigger names a Discord or Slack conversation of the agent it puts to work');
   const asker = asking(db, viewer, cv.agent, work);
@@ -237,9 +240,10 @@ export function placeTriggerAsker(db: DataDatabase, viewer: Viewer, trigger: New
  * gone or closed, when its asker is no longer known, and when the conversation is one member's private one
  * and the asker is anybody else. No firing is put off or held back for how soon it follows another; a long chain of
  * come-backs is answered with `loud`, a notice for the agent's people. */
-export function placeFiring(db: DataDatabase, trigger: Trigger): { stop: string; tell: string[] } | { told: string; onWord?: { kind: 'member' | 'outside'; id: string }; loud?: { tell: string[]; key: string; words: string } } {
+export function placeFiring(db: DataDatabase, trigger: Trigger, at = new Date().toISOString(), occurrence = ''): ReturnType<typeof loomFiring> | { stop: string; tell: string[] } | { told: string; onWord?: { kind: 'member' | 'outside'; id: string }; loud?: { tell: string[]; key: string; words: string } } {
   const agent = trigger.to!, asker = { kind: trigger.askedByKind!, id: trigger.askedBy! };
   const cv = db.select().from(conversations).where(eq(conversations.id, trigger.conversation!)).get();
+  if (cv?.venue === 'loom' && cv.agent === agent) return loomFiring(db, trigger, cv, at, occurrence);
   const others = wordReach(db, agent, asker) === 'others';
   const why = !cv || cv.agent !== agent || !isBridgeVenue(cv.venue) ? 'its conversation is gone' : placeClosed(db, cv)?.replace(/^its/, "its conversation's")
     ?? (stillKnown(db, agent, asker) ? undefined : `${named(asker)}, who asked for it, is no longer known to ${agent}`)
@@ -254,4 +258,67 @@ export function placeFiring(db: DataDatabase, trigger: Trigger): { stop: string;
     words: `Bodies of ${agent} have come back to their work in conversation ${cv!.id} ${back.count} times in a row, each on a schedule set by the job the one before woke, on the word of ${named(asker)}. Nothing was stopped: say stop in that conversation if it should end.` } : undefined;
   return { ...(loud ? { loud } : {}), told: `[From the schedule, not from a person speaking now: ${JSON.stringify(trigger.note.replace(/[\[\]]/g, ''))}. ${asker.kind === 'agent' ? 'You set it yourself' : `Asked for by ${named(asker)}`} at ${trigger.askedAt}. What you answer is posted in this conversation as a new message.]`,
     ...(asker.kind === 'agent' ? {} : { onWord: { kind: asker.kind, id: asker.id } }) };
+}
+
+/** Why a watch may name this loom conversation, or a refusal: the body of a job in that very conversation, one member's
+ * private one, watching a pull request's end once (core/conversations/wakes.ts). Nothing else names a loom conversation:
+ * not a schedule (a wake is mail an event causes), not another conversation's body, not a person at the door. */
+export const LOOM_WATCH_REFUSAL = 'A trigger names a loom conversation only to wake it once when a pull request ends: set by the body working there, watching change-end:<pull request>, once.';
+function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, work: Work | undefined, cv: typeof conversations.$inferSelect): Asker {
+  if (!work || work.cv.id !== cv.id || !cv.member || trigger.sourceKind !== 'pull-request' || !trigger.watches?.startsWith('change-end:') || trigger.lifespan !== 'once'
+    || trigger.targetKind !== 'inbox' || trigger.toKind !== 'agent' || trigger.to !== cv.agent || trigger.file) throw new OperationError('invalid', LOOM_WATCH_REFUSAL);
+  const asker = asking(db, viewer, cv.agent, work);
+  // On the member's word only: the conversation is theirs.
+  if (asker.kind !== 'member' || asker.id !== cv.member) throw new OperationError('denied', PRIVATE_PLACE_REFUSAL);
+  // And on their chain, as a role handoff or a review is: a turn on no chain (a wake past the hourly cap, a schedule
+  // nobody in a chain asked for) sets no watch, so nothing it does wakes the conversation again (wakes.ts, WAKES_PER_HOUR).
+  if (!jobMemberChain(db, work)) throw new OperationError('denied', LOOM_WATCH_CHAIN_REFUSAL);
+  // A pull request that has merged or closed already has no end left to wait for.
+  const state = db.select({ state: changes.state }).from(changes).where(eq(changes.id, trigger.watches.slice('change-end:'.length))).get()?.state;
+  if (state === 'merged' || state === 'closed') throw new OperationError('invalid', LOOM_WATCH_ENDED_REFUSAL);
+  return asker;
+}
+export const LOOM_WATCH_ENDED_REFUSAL = 'That pull request has merged or closed already: there is no end left to wake on.';
+export const LOOM_WATCH_CHAIN_REFUSAL = 'A watch that wakes a loom conversation is set only on its member\'s chain: by a turn their own message started, or one that chain woke. Ask the member to write here first.';
+/** Why a watch into a loom conversation may not be run now or started again: it fires only on the end it waits for, once.
+ * Run by hand it would be consumed with no end to tell (a pull request's checks still running), and a handoff's watch is
+ * fired by its session's delivery alone. Set a new one instead. */
+export const LOOM_WATCH_RUN_REFUSAL = 'A watch that wakes a loom conversation fires only on the end it waits for, once: it cannot be run now or started again. Set a new watch instead.';
+export function loomWatchRefusal(db: DataDatabase, action: 'set' | 'edit' | 'stop' | 'start' | 'runNow', trigger: { conversation?: string | null }): string | undefined {
+  if ((action !== 'runNow' && action !== 'start') || !trigger.conversation) return undefined;
+  return db.select({ venue: conversations.venue }).from(conversations).where(eq(conversations.id, trigger.conversation)).get()?.venue === 'loom' ? LOOM_WATCH_RUN_REFUSAL : undefined;
+}
+/** The chain a watch set by this body is set inside, kept in its log so its firing carries it (wakes.ts): asked as the
+ * trigger is recorded. Nothing for a body on no member's chain. */
+export function recordWatchChain(db: DataDatabase, now: string, work: Work | undefined, trigger: { id: string; conversation?: string | null; watches?: string | null }): void {
+  if (!work || work.cv.venue !== 'loom' || trigger.conversation !== work.cv.id) return;
+  const chain = jobMemberChain(db, work);
+  if (chain) recordTriggerChain(db, now, trigger.id, onward(chain, work.cv.id));
+  // The end the pull request already has is no wake: only an end after this write is (wakes.ts, recordChangeBaseline).
+  if (trigger.watches?.startsWith('change-end:')) recordChangeBaseline(db, now, trigger.id, trigger.watches.slice('change-end:'.length));
+}
+/** A watch firing into a member's private loom conversation: a wake, with loom's words for the end Tempo observed (read
+ * from the firing's own event id, never from the record as it is by now: a newer head may be running), and its marker.
+ * Sent on the member's word and the chain it was set inside; held, with no mail, when it was set on no chain or the
+ * conversation has had its hourly cap of wakes (wakes.ts, wakeHeld), the member told of the cap. Stopped when the
+ * conversation is archived or gone, or the watch is not the one shape a loom conversation takes. */
+function loomFiring(db: DataDatabase, trigger: Trigger, cv: typeof conversations.$inferSelect, at: string, occurrence: string) {
+  const member = cv.member, change = trigger.watches?.startsWith('change-end:') ? trigger.watches.slice('change-end:'.length) : undefined;
+  const thread = db.select({ archivedAt: threads.archivedAt }).from(threads).where(eq(threads.conversation, cv.id)).get();
+  const end = change && occurrence.startsWith(trigger.id + ':') ? changeEndOf(change, occurrence.slice(trigger.id.length + 1)) : undefined;
+  const row = change ? db.select({ repository: changes.repository, number: changes.number }).from(changes).where(eq(changes.id, change)).get() : undefined;
+  const why = !member || trigger.askedByKind !== 'member' || trigger.askedBy !== member ? privateRefusal(member, { kind: trigger.askedByKind!, id: trigger.askedBy! } as Asker) ?? 'it was not asked for by the conversation\'s member'
+    : trigger.sourceKind !== 'pull-request' || !change || trigger.watches !== wakeWatch.changeEnd(change) ? 'a loom conversation is woken only by a pull request it watches'
+    : !thread || thread.archivedAt ? 'its conversation is archived or gone'
+    : !end || !row ? 'it fired on no end of its pull request loom can tell' : undefined;
+  if (why) return { stop: why, tell: member ? [member] : tellOwners(db, cv.agent) };
+  const chain = triggerChain(db, trigger.id), held = wakeHeld(db, cv.id, at, chain);
+  const loud = held === 'capped' ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: cappedWords(cv.id, `a watched pull request (#${row!.number})`) } : undefined;
+  const facts = { event: end!.event, outcome: end!.outcome, number: row!.number, change: change!, trigger: trigger.id };
+  const drew = (item: string | null, when: string) => {
+    if (item) logWoke(db, when, trigger.id, item);
+    drawWake(db, when, cv.id, { ...facts, ...(item ? { word: member!, chainAt: chain!.startedAt, links: chain!.chain.length } : { held }) }, item, false);
+  };
+  return { told: changeEndWords(`${row!.repository.replace(/^github:/, '')}#${row!.number}`, end!), onWord: { kind: 'member' as const, id: member! },
+    ...(held ? { held: true as const } : { chain: chain! }), ...(loud ? { loud } : {}), drew };
 }

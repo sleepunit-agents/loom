@@ -17,6 +17,12 @@ export interface CommsMessage {
   stepInfo?: { exit?:number|null; limit?:number|null; parent?:string|null; t0?:string|null; t1?:string|null }|null;
   stepDetails?: { detail?:string|null; body?:string|null; result?:string|null; items?:{text:string;state:string}[]|null }|null;
   delivery?: 'sending' | 'held' | 'failed' | 'delivered' | null;
+  /** A wake's marker: loom's fixed facts about what woke the conversation, and on whose word it works (src/core/conversations/wakes.ts). */
+  wake?: CommsWake | null;
+}
+export interface CommsWake {
+  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict'; trigger: string; outcome?: string | null; change?: string | null; number?: number | null;
+  session?: string | null; word?: string | null; chainAt?: string | null; links?: number | null; held?: 'capped' | 'unchained' | null;
 }
 export type Status = 'live' | 'loading' | 'offline' | 'denied';
 /** `settling`: the rows and counts are the previous folder's, search's or page's, shown while the next loads.

@@ -1,3 +1,4 @@
+import { memberChain, type Chain } from './core/conversations/wakes.js';
 import {parseOutsidePersonKey} from './pieces/bridges/keys.js';
 /** Mail that starts work in a named bridge conversation without a message from the bridge: a trigger's
  * firing there (core/tempo) and a note one body of an agent hands to its body in another conversation
@@ -127,6 +128,11 @@ export function privateRefusal(member: string | null, word: Asker | undefined): 
 export function jobWord(db: DataDatabase, job: { id: string; agent: string; conversation: string | null }): { woke: Woke; person?: OnWord } {
   const offer = offered(db, job);
   return offer.word(offer.room());
+}
+/** The member's chain a job is on (core/conversations/wakes.ts, memberChain), read from the very mail its word is
+ * read from. Nothing for a job on no chain: one a schedule nobody in a chain asked for woke, a guest's, a bridge's. */
+export function jobMemberChain(db: DataDatabase, work: { job: { id: string; agent: string; conversation: string | null }; cv: Pick<typeof conversations.$inferSelect, 'id' | 'venue' | 'member'> }): Chain | undefined {
+  return memberChain(db, work.cv, offered(db, work.job).room().mail ?? []);
 }
 /** Whether a job was woken on an owner's word: the one test an owner's private thread is held to before it hands work or
  * asks a frozen review (shared-root.ts, ownerWork), a build session before it asks a review of its own pull request,
@@ -412,6 +418,8 @@ export function channelPlace(db: DataDatabase, agent: string, to: ChannelTarget,
 export function selfHandoff(db: DataDatabase, mail: { send(input: { toKind: 'person'; to: string; member: string; source: 'notice'; sourceId: string; fromKind: 'unknown'; words: string; refs: string[] }): unknown }, now: () => string): HandoffToSelf {
   return {
     word: work => jobWord(db, work.job).person,
+    // The member's chain the job is on, read from the very mail its word is (docs/runtime/worker.md, "Wakes and the member's chain").
+    chain: work => jobMemberChain(db, work),
     target(work, to) {
       const agent = work.cv.agent;
       let conversation: string | undefined, open: { venue: 'discord' | 'slack'; place: string; label: string } | undefined, key: string, where: string, there: Place;

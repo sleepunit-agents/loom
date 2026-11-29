@@ -1,18 +1,18 @@
 import { expireReviewContracts } from './review-contract.js';
 import { expireArchivedQuestions } from './archived-question-store.js';
 import {isBridgeVenue} from './channel-target.js';
-import { ageCutoff, keepUntilFor, validKeepDays, wordsKept } from './retention.js';
+import { ageCutoff, validKeepDays, wordsKept } from './retention.js';
 import {handoffExpiries} from './handoff-words.js';
 import {privateInboxExpiries,hasPrivateInboxWords,sealPrivateInbox} from './private-inbox-words.js';
 import { inboxContentChanged } from '../tempo/volume.js';
 import { randomUUID } from 'node:crypto';
 /** Trusted private-message service. External doors authenticate and authorize;
  * encrypted words never enter operation receipts or the plaintext Inbox. */
-import { and, eq, inArray, isNotNull, max, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { messageFiles, conversations, deletedThreads, inbox, inboxRefs, messages, threads, turns, digests } from '../data/schema.js';
 import type { WordsKey } from './words.js';
-import { recordThreadRef } from './thread-ref-store.js';
+import { appendThreadMessage } from './message-store.js';
 import { refsIn } from './refs.js';
 import { recordThreadDeletion, Threads } from './threads.js';
 import { expirePrivateBridgeWords } from './private-bridge-words.js';
@@ -54,20 +54,13 @@ export class CommsMessages {
 
   private append(input: Omit<typeof messages.$inferInsert, 'seq' | 'at' | 'keepUntil'>, refs: string[], detail: TurnDetails = {}, progress = false): Message {
     const { thread, cv } = this.context(input.thread), at = this.now();
-    const days = commsKeepDays(this.db);
-    if (!validKeepDays(days)) throw new Error('Invalid Comms keep time');
-    const seq = (this.db.select({ seq: max(messages.seq) }).from(messages).where(eq(messages.thread, thread.id)).get()?.seq ?? 0) + 1;
-    const row = this.db.insert(messages).values({ ...input, seq, at, keepUntil: keepUntilFor(at, days) }).returning().get();
-    // threads.last_at and conversations.last_at are two columns for one fact. They are
-    // only ever written here, together, from the one time read above.
-    this.db.update(threads).set({ lastAt: at }).where(eq(threads.id, thread.id)).run();
+    const row = appendThreadMessage(this.db, at, input, refs);
     const person = input.kind === 'message' || input.kind === 'answer';
     this.threads.conversations.turn({ conversation: cv.id,
       kind: person ? 'message' : input.kind === 'reply' ? (progress ? 'note' : 'reply') : input.kind === 'card' ? 'action' : 'note',
       fromKind: person ? 'person' : 'agent', fromId: input.sender,
       run: person ? null : input.run, ...detail,
     }, at);
-    for (const ref of new Set(refs)) recordThreadRef(this.db,thread.id,ref,seq);
     return row;
   }
 
@@ -315,6 +308,11 @@ export class CommsMessages {
       this.db.update(inbox).set({ thread: null, messageSeq: null,
         state: sql`case when ${inbox.state} in ('waiting', 'taken') then 'resolved' else ${inbox.state} end`,
         resolution: 'Thread deleted', changedAt: at }).where(eq(inbox.thread, threadId)).run();
+      // A session's end and a pull request's wake are mail in the thread's conversation that names no message
+      // (core/conversations/wakes.ts): their words go with the thread too, and they start no turn after it.
+      this.db.update(inbox).set({ words: null, state: sql`case when ${inbox.state} in ('waiting', 'taken') then 'resolved' else ${inbox.state} end`,
+        resolution: 'Thread deleted', changedAt: at }).where(and(eq(inbox.conversation, thread.conversation), isNull(inbox.thread),
+        eq(inbox.toKind, 'agent'), inArray(inbox.source, ['handoff', 'trigger']))).run();
       eraseConversationSessions(this.db, thread.conversation);
       eraseThreadJobTrace(this.db, thread.conversation);
       this.db.delete(threads).where(eq(threads.id, threadId)).run();

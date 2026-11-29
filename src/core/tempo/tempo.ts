@@ -13,7 +13,7 @@ export interface TempoConversations {
   open(input: { agent: string; venue: 'wake'; place: string; label: string; project?: string | null; member?: string }): { id: string; member?: string | null; project?: string | null };
   send(input: { toKind: 'person' | 'agent'; to: string; conversation?: string; source: 'trigger' | 'notice'; sourceId: string;
     fromKind: 'schedule'; fromId?: string; words: string; project?: string | null; agent?: string; member?: string; refs?: string[];
-    onWordKind?: OnWord['kind']; onWord?: string }): unknown;
+    onWordKind?: OnWord['kind']; onWord?: string; chain?: string; chainStartedAt?: string }): unknown;
 }
 export interface TempoOptions {
   conversations: TempoConversations;
@@ -33,7 +33,11 @@ export interface TempoOptions {
    * its mail is sent: the words it is told under and the person on whose word, with a notice (`loud`) for the people it
    * names when the firing is one the agent's people should hear of. A notice stops nothing.
    * Without it such a trigger fails. */
-  placeFiring?(trigger: Trigger): { stop: string; tell: string[] } | { told: string; onWord?: OnWord; loud?: { tell: string[]; key: string; words: string } };
+  placeFiring?(trigger: Trigger, at: string, occurrence: string): { stop: string; tell: string[] } | { told: string; onWord?: OnWord; loud?: { tell: string[]; key: string; words: string };
+    /** A wake into a member's loom conversation (core/conversations/wakes.ts): the chain its mail carries, and its marker,
+     * drawn once the mail is written (with the mail's id) or, for a wake that is `held`, with none: a held wake sends no
+     * mail, so no turn runs. */
+    chain?: { chain: string[]; startedAt: string }; held?: true; drew?(item: string | null, at: string): void };
   /** Read Changes' persisted occurrence revision during source recovery. */
   changeRevision?(id: string): string | undefined;
   /** Publish committed table changes to the generated query subscriptions. */
@@ -63,7 +67,7 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
       // can no longer fire is stopped here, in the firing's transaction, and its agent's owners are told once.
       if (t.conversation) {
         if (!options.placeFiring) throw new Error('This program cannot fire a trigger into a conversation');
-        const how = options.placeFiring(t);
+        const at = new Date(clock.now()).toISOString(), how = options.placeFiring(t, at, occurrence);
         if ('stop' in how) {
           for (const member of how.tell) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: `place-trigger-stopped:${occurrence}`, fromKind: 'schedule',
             // loom's words first, and the trigger's note last and named as somebody's: a body working for anybody may have written it.
@@ -71,8 +75,11 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
           return 'stop';
         }
         for (const member of how.loud?.tell ?? []) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: how.loud!.key, fromKind: 'schedule', words: how.loud!.words, refs: [t.id] });
-        options.conversations.send({ toKind: 'agent', to: t.to!, conversation: t.conversation, source: 'trigger', sourceId: occurrence, fromKind: 'schedule', fromId: t.owner ?? undefined,
-          words: `${how.told}\n\n${words}`, agent: t.to!, refs: [t.id], ...(how.onWord ? { onWordKind: how.onWord.kind, onWord: how.onWord.id } : {}) });
+        if (how.held) { how.drew?.(null, at); return; }
+        const item = options.conversations.send({ toKind: 'agent', to: t.to!, conversation: t.conversation, source: 'trigger', sourceId: occurrence, fromKind: 'schedule', fromId: t.owner ?? undefined,
+          words: how.drew ? how.told : `${how.told}\n\n${words}`, agent: t.to!, refs: [t.id], ...(how.onWord ? { onWordKind: how.onWord.kind, onWord: how.onWord.id } : {}),
+          ...(how.chain ? { chain: JSON.stringify(how.chain.chain), chainStartedAt: how.chain.startedAt } : {}) });
+        if (how.drew) how.drew((item as { id: string }).id, at);
         return;
       }
       // Work for a member is that member's private conversation with the agent, so the job it starts is
