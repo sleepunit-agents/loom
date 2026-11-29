@@ -698,3 +698,8 @@
   .pair-secondary .pair-drill-detail, .pair-secondary .pair-drill:has(.pair-pager) > .pair-drill-list,
   .pair-secondary .pair-board-panel > * { position: relative; inset: auto; }
 }
+
+/* A wake's marker (wake-marker.tsx): a quiet centred line between messages, not a bubble from anybody. */
+.pair-wake { display: flex; flex-direction: column; align-items: center; gap: 0.125rem; margin: 0.5rem auto; text-align: center; color: var(--muted-foreground); font-size: 0.8125rem; }
+.pair-wake-line { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.375rem; margin: 0; }
+.pair-wake-word { font-size: 0.75rem; }

@@ -6,6 +6,7 @@ import { PaperclipIcon } from 'lucide-react';
 import { useDataQuery } from '../data/graphql';
 import { useDeadline } from '../pieces/comms/use-deadline';
 import type { CommsMessage, CommsThread } from '../pieces/comms-view/model';
+import { WakeMarker } from './wake-marker';
 import { TicketReference } from './entity-preview';
 import { Button } from './ui/button';
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentTitle, AttachmentMedia } from './ui/attachment';
@@ -19,7 +20,7 @@ import { Reply } from './reply';
 import { conversationText } from './conversation-text';
 
 const fields =
-  'hasFiles clientId run seq kind sender at words wordsKeepUntil inboxItem tool cardState delivery verdict notice{error} stepInfo{parent exit limit t0 t1} stepDetails{detail body result items{text state}}';
+  'hasFiles clientId run seq kind sender at words wordsKeepUntil inboxItem tool cardState delivery verdict notice{error} stepInfo{parent exit limit t0 t1} stepDetails{detail body result items{text state}} wake{event trigger outcome change number session word chainAt links capped}';
 export const historyQuery =
   'query PairLog($id:String!,$before:Int){thread:commsThread(id:$id){id member agent project conversation working readSeq} rows:commsMessages(thread:$id,beforeSeq:$before,limit:50){' +
   fields +
@@ -201,7 +202,9 @@ export function TranscriptPage({
         ),
       ).map((node) => (
         <MessageScrollerItem key={node.events[0].seq} messageId={String(node.events[0].seq)} data-arrived={initialTail.current !== null && node.events[0].seq > initialTail.current || undefined}>
-          {node.events[0].kind === 'card' ? (
+          {node.events[0].wake ? (
+            <WakeMarker wake={node.events[0].wake} at={node.events[0].at} />
+          ) : node.events[0].kind === 'card' ? (
             <WorkTrace
               key={node.events[0].seq}
               node={node}

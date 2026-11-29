@@ -13,6 +13,7 @@ import {linkHandoffTickets} from './handoff-tickets.js';
 import {taskVisibility} from '../data/visibility.js';
 import {handoffPeersAssigned,handoffTarget} from './handoff-access.js';
 import {MESSAGE_WORDS_MAX} from './words.js';
+import {chainColumns,handoffWatchId,onward,setHandoffWatch,stopHandoffWatch,type Chain} from './wakes.js';
 /** A current native body hands a brief to another assigned agent. Labels and
  * parent place come from its live conversation, never from caller claims. */
 import {and,desc,eq,getTableColumns,inArray,like,sql} from 'drizzle-orm';
@@ -46,6 +47,9 @@ export interface HandoffToSelf{
  codexAvailability?(agent:string):{available:boolean;reason?:string};
  workRoles?(agent:string,id?:string,frozen?:boolean):readonly {id:string;description:string;revision:string;available:boolean;reason?:string}[];
  word(work:{job:{id:string;agent:string;conversation:string|null}}):OnWord|undefined;
+ /** The member's chain the job is on (wakes.ts, memberChain), read from the mail it is offered: a member's own message
+  * in their private loom conversation starts one, and mail on that chain carries it. Nothing for any other job. */
+ chain?(work:{job:{id:string;agent:string;conversation:string|null};cv:typeof conversations.$inferSelect}):Chain|undefined;
  /** Why this job hands nothing on at all, to its own body elsewhere or to a peer agent, or nothing. */
  hop(work:{job:{id:string;agent:string;conversation:string|null}}):string|undefined;
  /** Told after a new note or brief is written, never of one sent again: for the notice a job that hands many raises. */
@@ -97,9 +101,13 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   }
   return [...seen];
  };
+ /** An owner's private thread at work on its member's word: a loom conversation of one member, whose job works on that
+  * member's word and is on a chain that member started (wakes.ts): their own message, or a wake or result of the work
+  * that message began (docs/runtime/worker.md, "Wakes and the member's chain"). The member being the conversation's is
+  * not enough: a schedule nobody in a chain asked for wakes a job here on nobody's word. */
  const ownerThread=(work:Work)=>{
   const person=self?.word(work);
-  if(!work.cv.member || work.cv.venue!=='loom' || person?.kind!=='member' || person.id!==work.cv.member || !self?.ownerWork?.(work))return false;
+  if(!work.cv.member || work.cv.venue!=='loom' || person?.kind!=='member' || person.id!==work.cv.member || !self?.ownerWork?.(work) || !self.chain?.(work))return false;
   const thread=db.select({archivedAt:threads.archivedAt}).from(threads).where(eq(threads.conversation,work.cv.id)).get();
   return !!thread && !thread.archivedAt;
  };
@@ -175,6 +183,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const admitted=db.select({id:jobs.id}).from(jobs).where(eq(jobs.conversation,input.conversation)).limit(1).get();
    if(admitted || !brief || brief.job!==null || !cvs.resolveItem(brief.id,cancelledSchedule))
     throw new OperationError('conflict','This brief is no longer waiting for a job.');
+   stopHandoffWatch(db,service.now(),input.conversation);ctx.changed('triggers',handoffWatchId(input.conversation));
    ctx.changed('inbox',brief.id);
    return {cancelled:true};
   },
@@ -271,7 +280,11 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(target.handoffNotBefore!==(input.notBefore??null)||target.project!==cv.project||target.member!==cv.member||target.direct!==cv.direct)throw new OperationError('conflict','Handoff scope changed');
    linkHandoffTickets(db,target.id,tickets);
    const word=self?.word({job});
-   const item=cvs.send({conversation:target.id,toKind:'agent',to:recipient,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words:prepared as string,...(word?{onWordKind:word.kind,onWord:word.id}:{})});
+   // On a member's chain the brief carries it on, and a role or Codex session is watched: its end wakes this conversation.
+   const chain=cv.member&&ownerThread({job,cv})?self?.chain?.({job,cv}):undefined;
+   const item=cvs.send({conversation:target.id,toKind:'agent',to:recipient,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words:prepared as string,
+    ...(chain?chainColumns(onward(chain,cv.id),cv.member!):word?{onWordKind:word.kind,onWord:word.id}:{})});
+   if(delegated&&cv.member&&cv.venue==='loom'&&chain){setHandoffWatch(db,service.now(),cv,target,onward(chain,cv.id));ctx.changed('triggers',handoffWatchId(target.id));}
    cvs.turn({conversation:target.id,kind:'message',fromKind:'agent',fromId:cv.agent,outcome:'progressed'});self?.handed({job});
    ctx.changed('conversations',target.id);ctx.changed('inbox',item.id);ctx.changed('turns',target.id);
    return {conversation:target.id,item:item.id};
@@ -506,6 +519,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     if(first?.step!==1||first.contract!==storedContract)throw new OperationError('conflict','The first review contract changed; ask again.');
    }
    const word=self?.word({job});
+   // A review asked on a member's chain carries it on: from their thread, and from the build session it handed off. One
+   // asked from the thread is watched; its verdict is the wake (review-result.ts).
+   const chain=cv.member?self?.chain?.({job,cv}):undefined;
    const open=(words:string,seat?:ReviewLoop)=>{
     // Seat two uses a three-part source; no caller clientId can produce it. The place keeps
     // the caller id and its seat record, so conversation identity is disjoint as well.
@@ -518,8 +534,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const child=cvs.open({agent:cv.agent,venue:'handoff',place,label:input.label,project:cv.project,member:cv.member,direct:cv.direct});
     if(child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct||child.handoffNotBefore!==null)throw new OperationError('conflict','Handoff scope changed');
     linkHandoffTickets(db,child.id,tickets);
-    const item=cvs.send({conversation:child.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words,...(word?{onWordKind:word.kind,onWord:word.id}:{})});
+    const item=cvs.send({conversation:child.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words,
+     ...(chain?chainColumns(onward(chain,cv.id),cv.member!):word?{onWordKind:word.kind,onWord:word.id}:{})});
     db.update(inbox).set({reviewContract:storedContract,reviewRequestHash:reviewHash(input)}).where(eq(inbox.id,item.id)).run();
+    if(who==='owner'&&chain){setHandoffWatch(db,service.now(),cv,child,onward(chain,cv.id));ctx.changed('triggers',handoffWatchId(child.id));}
     cvs.turn({conversation:child.id,kind:'message',fromKind:'agent',fromId:cv.agent,outcome:'progressed'});
     ctx.changed('conversations',child.id);ctx.changed('inbox',item.id);ctx.changed('turns',child.id);
     return {conversation:child.id,item:item.id};

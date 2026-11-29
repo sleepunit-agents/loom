@@ -4,6 +4,7 @@ import type { DataDatabase } from '../data/database.js';
 import { approvals, changes, changeChecks, changePeople, changeTasks, inbox, jobs, secretRequests, triggers, triggerLog } from '../data/schema.js';
 import { jobUnended } from '../data/job-states.js';
 import type { TriggerEngine } from './triggers.js';
+import { changeEnd } from '../conversations/wakes.js';
 
 /** Stable watch names shared by the source writers and trigger creators. */
 export const tempoWatch = {
@@ -12,6 +13,8 @@ export const tempoWatch = {
   question: (id: string) => `question:${id}`,
   secret: (id: string) => `secret-request:${id}`,
   job: (id: string) => `job:${id}`,
+  /** A pull request that has merged, closed, or finished its checks (core/conversations/wakes.ts, changeEnd). */
+  changeEnd: (id: string) => `change-end:${id}`,
 };
 
 /** Call after the source transaction commits, never from inside it. Read the
@@ -38,12 +41,13 @@ export class TempoSources {
       const key = JSON.stringify([row.kind, row.watches]);
       if (watches.has(key)) continue;
       watches.add(key);
-      const prefixes = row.kind === 'pull-request' ? ['change'] : row.kind === 'job' ? ['job'] : ['approval', 'question', 'secret-request'];
+      const prefixes = row.kind === 'pull-request' ? ['change', 'change-end'] : row.kind === 'job' ? ['job'] : ['approval', 'question', 'secret-request'];
       for (const prefix of prefixes) {
         if (!row.watches.startsWith(`${prefix}:`)) continue;
         const id = row.watches.slice(prefix.length + 1);
         if (!id) continue;
-        if (prefix === 'change') {
+        if (prefix === 'change-end') this.changeEnd(id);
+        else if (prefix === 'change') {
           const revision = changeRevision?.(id);
           if (revision) this.change(id, revision);
           else if (!changeRevision) this.snapshotChange(id);
@@ -92,6 +96,17 @@ export class TempoSources {
     // check/review transitions. A snapshot hash alone would lose A -> B -> A.
     const event = createHash('sha256').update(JSON.stringify(['change', id, revision])).digest('hex');
     this.engine.event('pull-request', tempoWatch.change(id), `change:${event}`);
+    this.changeEnd(id);
+  }
+
+  /** A pull request's end, for a watch that wakes a conversation on it: raised only once it has merged or closed, or its
+   * checks have finished, and keyed by that state as the record says it (the head's checks, or merged or closed), so the
+   * same end seen again is the same event and a watch fires on it once. Never from a notification's payload. */
+  changeEnd(id: string): void {
+    if (this.closed) return;
+    const end = changeEnd(this.db, id);
+    if (!end) return;
+    this.engine.event('pull-request', tempoWatch.changeEnd(id), `change-end:${createHash('sha256').update(JSON.stringify(['change-end', id, end.key])).digest('hex')}`);
   }
 
   approval(id: string): void {

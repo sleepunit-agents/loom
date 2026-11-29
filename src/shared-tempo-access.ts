@@ -31,7 +31,7 @@ export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: Te
       const row = db.select().from(inbox).where(eq(inbox.id, id)).get();
       return !!row && recipient(row.toKind, row.to) && visibleItem(id);
     }
-    const row = kind === 'pull-request' && prefix === 'change' ? db.select().from(changes).where(eq(changes.id, id)).get()
+    const row = kind === 'pull-request' && (prefix === 'change' || prefix === 'change-end') ? db.select().from(changes).where(eq(changes.id, id)).get()
       : kind === 'job' && prefix === 'job' ? db.select().from(jobs).where(eq(jobs.id, id)).get()
       : kind === 'answer' && prefix === 'approval' ? db.select().from(approvals).where(eq(approvals.id, id)).get()
       : kind === 'answer' && prefix === 'secret-request' ? db.select().from(secretRequests).where(eq(secretRequests.id, id)).get() : undefined;

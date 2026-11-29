@@ -1,6 +1,7 @@
 /** Tempo's installation in the fresh shared program. Callers may supply runtime,
  * notification and provenance adapters; none is derived from operation input. */
 import { randomUUID } from 'node:crypto';
+import { recordWatchChain } from './shared-place-triggers.js';
 import { NO_OWNER_TO_ASK, SCHEDULE_ASKED, applyPlaceSchedule, asking, continueComeBack, heldRefusal, ownersFirst, placeFiring, partRewordRefusal, placeCrowded, privateRewordRefusal, wordRefusal, placeTriggerAsker, type PlaceScheduleAsk } from './shared-place-triggers.js';
 import { named } from './shared-place-mail.js';
 import { OperationError } from './core/operations/index.js';
@@ -89,7 +90,7 @@ export function installSharedTempo(db: DataDatabase, clock: Clock, writes: DataW
         if (conversation.member) throw new Error('The conversation at this trigger’s place belongs to other work');
         return jobStore.admitProgram(trigger, conversation.id, words);
       },
-      placeFiring: trigger => placeFiring(db, trigger),
+      placeFiring: (trigger, at) => placeFiring(db, trigger, at),
       worksFor(trigger) {
         if (trigger.member === null || trigger.toKind !== 'agent') return undefined;
         const sharing = sharedSharing(db), member = isHouseholdOwner({ kind: 'member', id: trigger.member }, sharing) ? undefined : trigger.member;
@@ -128,7 +129,9 @@ export function installSharedTempo(db: DataDatabase, clock: Clock, writes: DataW
       heldRefusal: (viewer, action) => heldRefusal(db, options.bodyJob?.(viewer) ?? options.bodyWork?.(viewer), action === 'pause' || action === 'resume' || action === 'volume' ? action : 'schedule'),
       // A come-back set or moved by a job a firing woke, on anybody else's word, is recorded as following that firing.
       stood: (viewer, action, trigger) => { if (action !== 'edit') stood(trigger);
-        if (action !== 'start' && trigger.conversation) continueComeBack(db, new Date(clock.now()).toISOString(), options.bodyWork?.(viewer), trigger.id); },
+        if (action !== 'start' && trigger.conversation) continueComeBack(db, new Date(clock.now()).toISOString(), options.bodyWork?.(viewer), trigger.id);
+        // A watch a body sets inside a member's chain carries the chain to its wake (core/conversations/wakes.ts).
+        if (action === 'set') recordWatchChain(db, new Date(clock.now()).toISOString(), options.bodyWork?.(viewer), trigger); },
       // A repeating schedule on anybody else's word is an owner's to allow: the card is filed here, with the trigger as
       // it would have been recorded and who asked, and the body is told it waits.
       ownersFirst: (viewer, ask) => { const work = options.bodyWork?.(viewer);

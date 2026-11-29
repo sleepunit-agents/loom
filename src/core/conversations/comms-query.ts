@@ -9,6 +9,7 @@ import { reviewParent } from './review-place.js';
 import { selectedQueryFields } from '../data/queries.js';
 import { readCommsHome } from '../data/comms-home.js';
 import { wordsDeadline, wordsKept } from './retention.js';
+import { wakeFacts } from './wakes.js';
 /** Shared Comms read projection. Composition owns current SQL sharing and the
  * authenticated query door; metadata never loads private ciphertext. */
 import { and, eq, inArray, getTableColumns, is, SQL, type AnyColumn } from 'drizzle-orm';
@@ -177,7 +178,14 @@ export function commsQueryFields(service: CommsQueries): GraphQLFieldConfigMap<u
   const stepDetails=new GraphQLObjectType({name:'ArchivedStepDetails',fields:{
     detail:{type:GraphQLString},body:{type:GraphQLString},result:{type:GraphQLString},items:{type:new GraphQLList(planItem)},
   }});
+  // A wake's marker (wakes.ts): loom's fixed facts about what woke the conversation, and on whose word it works.
+  const wake = new GraphQLObjectType({ name: 'CommsWakeView', fields: {
+    event: { type: new GraphQLNonNull(GraphQLString) }, trigger: { type: new GraphQLNonNull(GraphQLString) },
+    ...Object.fromEntries(['outcome', 'change', 'session', 'word', 'chainAt'].map(name => [name, { type: GraphQLString }])),
+    number: { type: GraphQLInt }, links: { type: GraphQLInt }, capped: { type: GraphQLBoolean },
+  } });
   const message = new GraphQLObjectType<MessageView, { viewer: Viewer }>({ name: 'CommsMessageView', fields: {
+    wake: { type: wake, resolve: row => wakeFacts(row) },
     ...Object.fromEntries(['thread', 'kind', 'sender', 'at'].map(name => [name, { type: new GraphQLNonNull(GraphQLString) }])),
     ...Object.fromEntries(['keepUntil', 'delivery', 'inboxItem', 'verdict', 'run', 'tool', 'cardState', 'clientId'].map(name => [name, { type: GraphQLString }])),
     hasFiles:{type:GraphQLBoolean,resolve:row=>row[projected]?.hasFiles===true},

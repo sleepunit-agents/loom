@@ -19,6 +19,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
+import { briefChain, chainColumns, drawWake, fireHandoffWatch, onward, sessionEndWords, wakeChain, WAKES_PER_HOUR, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -119,10 +120,27 @@ export async function prepareFrozenAnswer(service: CommsMessages, job: string, c
   };
 }
 
+/** What a result relayed to the asking thread is, beside its words: `wake`, the end of the session that the thread's
+ * watch was waiting for (wakes.ts), with what its marker shows; `unchained`, mail that carries no member's chain (loom's
+ * own word about a failure to file). Otherwise it is the session's own reply, relayed as it is given. */
+type Relayed = { wake?: Pick<WakeFacts, 'event' | 'outcome' | 'change' | 'number'>; unchained?: true; job?: Pick<typeof jobs.$inferSelect, 'id' | 'endedAt' | 'state'> };
+/** In the write that delivers a session's end to the thread that asked: its watch fired once, the chain the mail carries
+ * (none past the hourly cap, and the member told so), and the marker drawn. Answers the inbox columns for the mail. */
+function wakeOnEnd(service: CommsMessages, cv: typeof conversations.$inferSelect, parent: string, how: Relayed) {
+  const { db } = service, at = service.now(), brief = how.unchained ? undefined : briefChain(db, cv.id);
+  if (!how.wake || !how.job) return { columns: brief ? chainColumns(onward(brief, cv.id), cv.member!) : { onWordKind: 'member' as const, onWord: cv.member! }, draw: () => {} };
+  const decided = wakeChain(db, parent, at, brief && onward(brief, cv.id));
+  const watch = fireHandoffWatch(db, at, cv.id, JSON.stringify(['job', how.job.id, how.job.endedAt, how.job.state]));
+  if (decided.capped) service.threads.conversations.send({ toKind: 'person', to: cv.member!, member: cv.member!, source: 'notice', sourceId: `wake-capped:${cv.id}`, fromKind: 'unknown',
+    words: `Conversation ${parent} has had ${WAKES_PER_HOUR} wakes in the last hour, so the end of “${cv.label}” woke it on nobody's word: it may report, and hands nothing on and asks no review, until you write there again.`, refs: [parent] });
+  const columns = decided.chain ? chainColumns(decided.chain, cv.member!) : { onWordKind: 'member' as const, onWord: cv.member! };
+  return { columns, draw: (item: string | null) => { if (watch) drawWake(db, at, parent, { ...how.wake!, session: cv.id, trigger: watch.id,
+    ...(decided.chain ? { word: cv.member!, chainAt: decided.chain.startedAt, links: decided.chain.chain.length } : {}), ...(decided.capped ? { capped: true as const } : {}) }, item); } };
+}
 /** Seal the thread reply before entering the operation transaction. Retries and concurrent
  * attempts use one result per child. Only the originating private thread can receive it. */
 export async function prepareReviewResult(service: CommsMessages, cv: typeof conversations.$inferSelect,
-  run: string, words: string, model?: string, suffix = '') {
+  run: string, words: string, model?: string, suffix = '', how: Relayed = {}) {
   const { db } = service, thread = reviewThread(db, cv);
   if (!thread || !cv.member) throw Error('Review destination unavailable');
   const clientId = 'review:' + cv.id + suffix;
@@ -132,9 +150,10 @@ export async function prepareReviewResult(service: CommsMessages, cv: typeof con
     if (reviewThread(db, cv)?.id !== thread.id) throw Error('Review destination changed');
     const prior = db.select().from(messages).where(and(eq(messages.thread, thread.id), eq(messages.sender, cv.agent), eq(messages.clientId, clientId))).get();
     if (prior) return prior;
-    const row = message();
+    const row = message(), wake = wakeOnEnd(service, cv, thread.conversation, how);
     const item=service.threads.conversations.send({conversation:thread.conversation,toKind:'agent',to:cv.agent,
-      source:'handoff',sourceId:clientId,fromKind:'agent',fromId:cv.agent,onWordKind:'member',onWord:cv.member!,thread:thread.id,messageSeq:row.seq});
+      source:'handoff',sourceId:clientId,fromKind:'agent',fromId:cv.agent,...wake.columns,thread:thread.id,messageSeq:row.seq});
+    wake.draw(item.id);
     return service.attach(row,item);
   };
 }
@@ -195,13 +214,30 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
   if(!job.endedAt || Date.parse(service.now())-Date.parse(job.endedAt)>=commsKeepDays(db)*DAY_MS)return;
   const pending=()=>db.select({id:jobs.id}).from(jobs).where(eq(jobs.retryOf,id)).get();
   const thread=reviewThread(db,cv)!;
-  if(pending() || !allowed(cv.member!,cv.agent,cv.project) || db.select({seq:messages.seq}).from(messages).where(and(eq(messages.thread,thread.id),eq(messages.sender,cv.agent),eq(messages.clientId,'review:'+cv.id))).get())return;
+  if(pending() || !allowed(cv.member!,cv.agent,cv.project))return;
+  // One wake for a watched session's end (wakes.ts): its own reply, when it gave one and its job ended cleanly; else loom's
+  // end mail, in loom's words from the record. Either way its watch fires here, once, and the marker is drawn.
+  const end=sessionEndWords(db,cv,job),wake={event:'ended' as const,outcome:job.state,...(end.pulls[0]?{change:end.pulls[0].id,number:end.pulls[0].number}:{})};
+  const replied=db.select({seq:messages.seq,item:messages.inboxItem}).from(messages).where(and(eq(messages.thread,thread.id),eq(messages.sender,cv.agent),eq(messages.clientId,'review:'+cv.id))).get();
+  if(replied && job.state==='done' && job.exitCode===0){
+    commit(()=>{const at=service.now(),watch=fireHandoffWatch(db,at,cv.id,JSON.stringify(['job',job.id,job.endedAt,job.state]));
+      // The reply was the wake: its marker says the word and chain that reply carries.
+      const mail=replied.item?db.select({chain:inbox.chain,chainStartedAt:inbox.chainStartedAt,onWord:inbox.onWord}).from(inbox).where(eq(inbox.id,replied.item)).get():undefined;
+      const links=mail?.chain?(JSON.parse(mail.chain) as string[]).length:undefined;
+      if(watch)drawWake(db,at,thread.conversation,{...wake,session:cv.id,trigger:watch.id,...(links&&mail?.onWord&&mail.chainStartedAt?{word:mail.onWord,chainAt:mail.chainStartedAt,links}:{})},replied.item);});
+    return;
+  }
+  if(replied){
+    const deliver=await prepareReviewResult(service,cv,id,end.words,undefined,':end',{wake,job});
+    commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id)deliver();});
+    return;
+  }
   const reason=reviewEndReason(job,householdTimezone(db));
   const worker=reviewRequest(cv)?.role?.id??'Codex';
   const placementReason = job.exitBy === 'loom' && job.exitCode === LOOM_EXIT.unplaced &&
     (job.endedNote === REVIEW_ROLE_CHANGED || job.endedNote === reviewBriefExpired(cv)) ? job.endedNote : undefined;
   const words = worker+' returned no result for “'+cv.label+'”'+(placementReason ? '. '+placementReason : ' ('+reason+').');
-  const deliver=await prepareReviewResult(service,cv,id,words);
+  const deliver=await prepareReviewResult(service,cv,id,words+'\n\n'+end.words,undefined,'',{wake,job});
   commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id)deliver();});
 }
 
@@ -254,13 +290,14 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const told=steps&&loop?await loopTold(service,target,steps,{job:job.id,family:kept.family,lines:(lines??[]).map(one=>one.line)}):undefined;
     const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
-    const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model):prepareSessionResult(service,cv,session!,words);
+    // The verdict is the asking thread's wake: its watch fires with it, once (wakes.ts).
+    const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model,'',{wake:{event:'verdict',outcome:ending.verdict,...(target.change?{change:target.change}:{})},job}):prepareSessionResult(service,cv,session!,words);
     const relay=!tell()?undefined:late?await prepare().catch(()=>undefined):await prepare();
     // Prepare truthful failure mail separately. A failed card leaves the round pending and retryable;
     // it must not consume the success receipt or announce an approval that does not exist.
     const failureWords = "Loom could not file the owner's merge approval. No approval card was filed; this review result remains pending and loom will retry filing it. No merge is permitted.";
     const failureRelay = told?.approval && tell() ? (thread
-      ? await prepareReviewResult(service,cv,job.id,failureWords,model,':approval-failed')
+      ? await prepareReviewResult(service,cv,job.id,failureWords,model,':approval-failed',{unchained:true})
       : await prepareSessionResult(service,cv,session!,failureWords,':approval-failed')) : undefined;
     let filed=false,approvalFailed=false;
     commit(()=>{
@@ -298,8 +335,10 @@ async function prepareSessionResult(service:CommsMessages,cv:typeof conversation
   return ()=>{
     const prior=db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,session.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
     if(prior)return prior;
+    // On the chain the review's brief came on, if any: the session that asked is on it, and its next job continues it.
+    const chain=suffix?undefined:briefChain(db,cv.id);
     return service.threads.conversations.send({conversation:session.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,
-      words:sealed,onWordKind:'member',onWord:cv.member!,project:session.project,member:session.member,agent:cv.agent,refs:[cv.id]});
+      words:sealed,...(chain?chainColumns(onward(chain,cv.id),cv.member!):{onWordKind:'member' as const,onWord:cv.member!}),project:session.project,member:session.member,agent:cv.agent,refs:[cv.id]});
   };
 }
 
