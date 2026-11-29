@@ -1476,14 +1476,20 @@ at once (`pick`), never pair by pair, so neither the order placements are
 looked at in nor the machines' order changes the answer:
 
 1. Take the best score among them.
-2. Of those scoring at least best / 1.25 (`MODEL_ORDER_BAND`), the earliest
-   model in the agent's list. A later model wins only when no earlier one comes
-   within the band of the best.
+2. Keep placements scoring at least best / 1.25 (`MODEL_ORDER_BAND`). Among
+   those, prefer the smallest catalogue rank for the job's purpose. Rank 1
+   comes first, followed by larger ranks, then models without that rank. Ties
+   follow the agent's model order. If every eligible model lacks a purpose
+   rank, this preserves the existing order.
 3. Then the higher score.
 4. Then the machine's place in the agent's order.
 5. Then the account id in byte order.
 
-House programs have no account and go by machine order alone.
+Build handoffs use the coding rank. Frozen and cold reviews use the review
+rank. Other named handoffs use the single purpose tag they select, defaulting
+to review. Ordinary jobs use chat. The winning decision row names the model,
+purpose and rank when it takes a ranked model. House programs have no account
+and go by machine order alone.
 
 What the step guarantees and what it does not: it spreads a burst over
 accounts with comparable scores, and it makes a start that no reading shows
