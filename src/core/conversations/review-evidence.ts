@@ -1,6 +1,9 @@
-import { and, asc, eq, isNotNull, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changeReviewRounds as rounds, inbox, jobs } from '../data/schema.js';
+import { changeReviewRounds as rounds, conversations, inbox, jobs, messages, threads } from '../data/schema.js';
+import { reviewRequest } from './review-place.js';
+import { wordsDeadline } from './retention.js';
+import { parseMergeTarget } from '../../apps/merge-target.js';
 import { commsKeepDays } from '../data/comms-days.js';
 import { handoffDeadline, handoffEnvelope } from './handoff-words.js';
 import { contractDeadline, openReviewContract } from './review-contract.js';
@@ -44,4 +47,42 @@ export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string
     result.push({contract,step:row.step!,kind:row.kind,seat:row.seat,family:row.family,verdict:row.ruling??row.verdict,lines});
   }
   return result;
+}
+
+/** Before ordinary loop approvals had an immutable request marker, their filing still produced a
+ * server-authored result in the asking conversation. Prove the job, head, step, destination and
+ * time of filing, then check only loom's paragraph before the quoted reviewer's answer. */
+export async function legacyLoopCard(db:DataDatabase,key:WordsKey,now:()=>string,card:{
+  target:string;conversation:string|null;askedFrom:string;askedAt:string;agent:string;member:string|null;project:string|null;
+},step:number,retain:(at:number)=>void):Promise<boolean>{
+  const target=parseMergeTarget(card.target);
+  if(!target||!card.conversation||card.askedFrom!==card.conversation)return false;
+  const seats=db.select({cv:conversations,job:jobs.id}).from(rounds).innerJoin(jobs,eq(jobs.id,rounds.job))
+    .innerJoin(conversations,eq(conversations.id,jobs.conversation)).where(and(eq(rounds.change,target.change),eq(rounds.step,step),
+      eq(rounds.headCommit,target.head),lte(jobs.endedAt,card.askedAt),gte(rounds.completedAt,card.askedAt))).all();
+  for(const {cv,job} of seats){
+    const request=reviewRequest(cv);
+    if(cv.agent!==card.agent||cv.member!==card.member||cv.project!==card.project||request?.target?.head!==target.head||
+      request.target.change!==target.change||request.loop?.step!==step)continue;
+    const parent=db.select({id:jobs.id}).from(jobs).where(and(eq(jobs.id,request.parent),eq(jobs.conversation,card.conversation))).get();
+    if(!parent)continue;
+    const resultId='review:'+cv.id;
+    const mail=db.select({at:inbox.at,words:inbox.words}).from(inbox).where(and(eq(inbox.conversation,card.conversation),
+      eq(inbox.source,'handoff'),eq(inbox.sourceId,resultId),eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.fromKind,'agent'),eq(inbox.fromId,cv.agent))).get();
+    const reply=mail?.words?undefined:db.select({at:messages.at,words:messages.words,keepUntil:messages.keepUntil}).from(messages)
+      .innerJoin(threads,eq(threads.id,messages.thread)).where(and(eq(threads.conversation,card.conversation),eq(messages.sender,cv.agent),
+        eq(messages.kind,'reply'),eq(messages.run,job),eq(messages.clientId,resultId))).get();
+    const deadline=()=>mail?.words?handoffDeadline(mail,commsKeepDays(db)):reply?.keepUntil?wordsDeadline(reply,commsKeepDays(db)):-Infinity;
+    if(deadline()<=Date.parse(now()))continue;
+    try{
+      const cipher=mail?.words?Buffer.from(handoffEnvelope(mail.words)!.cipher,'base64'):reply?.words;
+      if(!cipher)continue;
+      const [,announcement]=(await key.open(cipher)).split('\n\n',2);
+      if(deadline()>Date.parse(now())&&announcement?.startsWith('Review loop: ')&&
+        (announcement.includes('Loom filed the merge as an approval for an owner')||announcement.includes('Loom filed it as one; its answer comes back here.'))){
+        retain(deadline());return true;
+      }
+    }catch{ /* A result no longer held cannot establish a legacy card. */ }
+  }
+  return false;
 }

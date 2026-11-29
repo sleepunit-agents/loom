@@ -219,8 +219,8 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  const cards=f.db.select().from(s.approvals).all();
  expect(cards).toHaveLength(1);
  expect(cards[0]).toMatchObject({kind:'merge',target:`${change}@${f.head()}`,agent:'art',conversation:f.build,askedFrom:f.build,member:'alice',project:'pond',state:'pending'});
- const evidence=async(token:string)=>{const resp=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},
-  body:JSON.stringify({query:'query($id:String!){loopApprovalEvidence(approval:$id){words}}',variables:{id:cards[0].id}})});return (await resp.json()).data?.loopApprovalEvidence;};
+ const evidence=async(token:string,id=cards[0].id)=>{const resp=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},
+  body:JSON.stringify({query:'query($id:String!){loopApprovalEvidence(approval:$id){words}}',variables:{id}})});return (await resp.json()).data?.loopApprovalEvidence;};
  const owner=await evidence(bodyCredentials.member);
  expect(owner).toHaveLength(1);
  expect(owner[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
@@ -237,6 +237,13 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  expect(JSON.stringify(history.body.value)).toContain(CONTRACT);
  expect(JSON.stringify(history.body.value)).toContain('MUST-FIX src/pump.ts:10 a real defect.');
  f.db.update(s.jobs).set({conversation:f.build}).where(eq(s.jobs.id,'build-job')).run();
+ // A pre-marker card is recognized by the sealed filing, linked to this exact round and its asking session.
+ const {id:_id,...fields}=cards[0];
+ const legacy=f.root.services.approvals.request(fields);
+ f.db.update(s.changeReviewRounds).set({openFindings:null}).where(eq(s.changeReviewRounds.kind,'referee')).run();
+ expect((await evidence(bodyCredentials.member,legacy.id))[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
+ const imitation=f.root.services.approvals.request({...fields,conversation:continued.id,askedFrom:continued.id});
+ expect(await evidence(bodyCredentials.member,imitation.id)).toEqual([]);
  // No fifth round from the session, and the rule is the owner's, not the loop's.
  const fifth=await f.ask({},'r-fifth');
  expect(fifth.status).toBe(409);expect(JSON.stringify(await fifth.json())).toContain('no further round');

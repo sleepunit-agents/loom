@@ -1,8 +1,7 @@
-import { reviewEvidence } from '../../core/conversations/review-evidence.js';
+import { legacyLoopCard,reviewEvidence } from '../../core/conversations/review-evidence.js';
 import { parseMergeTarget } from '../../apps/merge-target.js';
 import { loopStopRecord } from '../../apps/approval-answer.js';
-import { sharedSharing } from '../../shared-sharing.js';
-import { isHouseholdOwner } from '../../policy.js';
+import { workAnswersAllowed } from '../../shared-work-access.js';
 import { keepReadUntil } from '../../core/data/read-lease.js';
 import { commsKeepDays } from '../../core/data/comms-days.js';
 import { contractDeadline, openReviewContract } from '../../core/conversations/review-contract.js';
@@ -53,21 +52,24 @@ export function changeReviewFields(db: DataDatabase, words?: { key: WordsKey; no
     async resolve(_,args,context){
       const {viewer}=context;
       const cards=()=>{
-        if(!isHouseholdOwner(viewer,sharedSharing(db))||(!args.approval===!args.change))return [];
+        if(!workAnswersAllowed(db,viewer)||Boolean(args.approval)===Boolean(args.change))return [];
         const scope=sqlVisibility(viewer,['approvals']);
-        return db.select({id:approvals.id,target:approvals.target,note:approvalRecord.note,details:approvals.details}).from(approvals)
+        return db.select({id:approvals.id,target:approvals.target,note:approvalRecord.note,details:approvals.details,conversation:approvals.conversation,askedFrom:approvals.askedFrom,askedAt:approvals.askedAt,agent:approvals.agent,member:approvals.member,project:approvals.project}).from(approvals)
           .innerJoin(approvalRecord,and(eq(approvalRecord.approval,approvals.id),eq(approvalRecord.event,'request')))
           .where(and(eq(approvals.kind,'merge'),args.approval?eq(approvals.id,args.approval):like(approvals.target,args.change+'@%'),
             scope.approvals(getTableColumns(approvals)))).all().flatMap(card=>{
             const change=parseMergeTarget(card.target)?.change;
-            const step=card.note===loopStopRecord?/Review loop step (\d+);/.exec(card.details)?.[1]:/^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
-            return change&&step&&(!args.change||change===args.change)?[{id:card.id,change,step:Number(step)}]:[];
+            const legacy=card.note==='';
+            const step=legacy||card.note===loopStopRecord?/Review loop step (\d+);/.exec(card.details)?.[1]:/^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
+            return change&&step&&(!args.change||change===args.change)?[{...card,legacy,change,step:Number(step)}]:[];
           });
       };
-      const result=[];
+      const result:{approval:string;words:string}[]=[];
       for(const card of cards()){
         if(!words)break;
         let expiry=Infinity;
+        if(card.legacy&&!await legacyLoopCard(db,words.key,words.now,card,card.step,at=>{expiry=Math.min(expiry,at);}))continue;
+        if(result.some(row=>row.approval===card.id))continue;
         const rows=await reviewEvidence(db,words.key,words.now,card.change,card.step,true,at=>{expiry=Math.min(expiry,at);});
         if(expiry<=Date.parse(words.now())||!cards().some(c=>c.id===card.id&&c.step===card.step))continue;
         if(Number.isFinite(expiry))keepReadUntil(context,expiry);

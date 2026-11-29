@@ -96,8 +96,8 @@ function Card({ stored, record, form, act }: { stored: Row; record: ApprovalSnap
         {r.details && <Fact wide label="Details"><pre className="board-tail">{r.details}</pre></Fact>}
         {r.exact && <Fact wide label="Exact request"><pre className="board-tail">{r.exact}</pre></Fact>}
       </Facts>
-      {owner && a.kind==='merge' && record.some(r=>r.approval===a.id && r.event==='request' &&
-        (r.note==='Review loop stop card' || r.note.startsWith('Review loop evidence through step '))) && <LoopEvidence approval={a.id} />}
+      {owner && a.kind==='merge' && (/Review loop step \d+;/.test(a.details) || record.some(r=>r.approval===a.id && r.event==='request' &&
+        (r.note==='Review loop stop card' || r.note.startsWith('Review loop evidence through step ')))) && <LoopEvidence approval={a.id} />}
       {change && (
         <section className="board-approval-change" aria-label={change.label}>
           <p className="board-approval-ask">{change.heading}</p>
