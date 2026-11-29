@@ -85,7 +85,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const context=source(ctx.viewer),binding=merge(context,input.kind,input.target,true);
    const request={...input,agent:context.agent,conversation:context.conversation,askedFrom:context.askedFrom,actingFor:context.actingFor,member:context.member,project:binding.project};
    const bound=current(ctx.viewer),target=input.kind==='merge'?parseMergeTarget(input.target):undefined;
-   const loop=bound&&target?loopMergeRule(db,bound.cv,target.change,target.head,ownerWoken(db,bound.job)):undefined;
+   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
    // The same final decision as approvals.rule: once the loop answers, never consult a standing rule.
    const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
    if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
@@ -104,13 +104,13 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // change or a closed one is refused here as it is at filing, never answered on its words.
    const project=merge(context,input.kind,input.target,true).project;
    const denied=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny';
-   // The review loop (core/conversations/review-loop.ts, loopMergeRule): for a build session's own pull request with a
-   // step in the loop, the loop's answer is final. `do` only on a CLEAR or a referee SHIP that is the latest step, on
-   // this head, CI green, no schema migration and no approval, for a job woken on an owner's word; `ask` otherwise, and
+   // The review loop (core/conversations/review-loop.ts, loopMergeRule): for every caller of a pull request with a
+   // step in the loop, the loop's answer is final. Only its own build session receives `do`: the latest step is CLEAR
+   // or referee SHIP on this head, CI green, no migration or approval, and the job woke on an owner's word; `ask` otherwise, and
    // no standing rule is read after it. An owner's deny still answers ask.
    if(input.kind==='merge'){
     const bound=current(ctx.viewer),target=parseMergeTarget(input.target);
-    const loop=bound&&target?loopMergeRule(db,bound.cv,target.change,target.head,ownerWoken(db,bound.job)):undefined;
+    const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
     if(loop)return {tier:denied?'ask' as const:loop.tier,scope:LOOP_SCOPE,person:null};
    }
    const rule=denied?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
@@ -132,7 +132,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   run(ctx,input){
    refuseHeld(ctx.viewer);const row=card(ctx.viewer,input.id);
    const bound=current(ctx.viewer),target=row.kind==='merge'?parseMergeTarget(row.target):undefined;
-   const loop=bound&&target?loopMergeRule(db,bound.cv,target.change,target.head,ownerWoken(db,bound.job)):undefined;
+   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
    const answer=loop?service.record(row.id).filter(event=>event.event==='allow').at(-1):undefined;
    // A cached automatic allowance is not an owner's override of a newer loop state.
    if(loop?.tier==='ask'&&answer&&(answer.note===LOOP_ALLOWANCE||answer.note.startsWith('Standing '))){

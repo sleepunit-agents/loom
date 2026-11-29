@@ -9,7 +9,7 @@ import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
-import { familyOf, findingLines, heldFindings, listedFindings, loopMergeAllowance, loopSteps, nextStep, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { familyOf, findingLines, heldFindings, listedFindings, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
@@ -88,7 +88,7 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
     case 'approval': return { next: `${next.why} Loom filed the merge as an approval for an owner and runs no further round: there is nothing more to ask. Its answer comes back here.`,
       approval: { why: `The review loop did not settle: ${next.why.charAt(0).toLowerCase()}${next.why.slice(1)}`, details: `${next.why} Loom runs no further round: merge it as it is, or leave it open.` } };
     case 'done': {
-      const allowed = loopMergeAllowance(db, target.change!, next.head, steps);
+      const allowed = carriesMigration(db,target.change!) ? {may:false as const,approval:true as const,reason:MIGRATION_ASKS} : loopMergeAllowance(db, target.change!, next.head, steps);
       if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. You may merge it at that commit: approvals.rule answers do while CI stays green there.` };
       if (allowed.approval) return { next: `${next.outcome} on ${next.head.slice(0, 12)}, but ${allowed.reason.charAt(0).toLowerCase()}${allowed.reason.slice(1)} Loom filed it as one; its answer comes back here.`,
         approval: { why: allowed.reason, details: `The review loop ended ${next.outcome} on this commit. ${allowed.reason}` } };
@@ -121,10 +121,10 @@ export async function prepareFrozenAnswer(service: CommsMessages, job: string, c
 /** Seal the thread reply before entering the operation transaction. Retries and concurrent
  * attempts use one result per child. Only the originating private thread can receive it. */
 export async function prepareReviewResult(service: CommsMessages, cv: typeof conversations.$inferSelect,
-  run: string, words: string, model?: string) {
+  run: string, words: string, model?: string, suffix = '') {
   const { db } = service, thread = reviewThread(db, cv);
   if (!thread || !cv.member) throw Error('Review destination unavailable');
-  const clientId = 'review:' + cv.id;
+  const clientId = 'review:' + cv.id + suffix;
   const message = await service.prepareSend({thread: thread.id, kind: 'reply', sender: cv.agent,
     run, clientId, words, turn: {model}});
   return () => {
@@ -255,18 +255,27 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
     const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model):prepareSessionResult(service,cv,session!,words);
     const relay=!tell()?undefined:late?await prepare().catch(()=>undefined):await prepare();
+    // Prepare truthful failure mail separately. A failed card leaves the round pending and retryable;
+    // it must not consume the success receipt or announce an approval that does not exist.
+    const failureWords = "Loom could not file the owner's merge approval. No approval card was filed; this review result remains pending and loom will retry filing it. No merge is permitted.";
+    const failureRelay = told?.approval && tell() ? (thread
+      ? await prepareReviewResult(service,cv,job.id,failureWords,model,':approval-failed')
+      : await prepareSessionResult(service,cv,session!,failureWords,':approval-failed')) : undefined;
     let filed=false;
     commit(()=>{
       const now=record();
       if(now?.filedAt){filed=true;return;}
       if((now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
       if(snapshot!==undefined&&target.change&&loopSnapshot(target.change)!==snapshot)return;
+      if(told?.approval&&target.change&&loop){
+        try{fileLoopApproval(service,cv,session,loop,{change:target.change,head:steps!.at(-1)!.head,...told.approval});}
+        catch{if(failureRelay&&tell())failureRelay();filed=true;return;}
+      }
       const at=service.now();
       db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
       const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`;
       changeReviewStore(db,service.now).fileFrozen(job.id,verdict,line,kept);
-      if(told?.approval&&target.change&&loop)fileLoopApproval(service,cv,session,loop,{change:target.change,head:steps!.at(-1)!.head,...told.approval});
       if(relay&&tell()){
         if(!late)relay();
         // Filed by the sweep even when the thread's destination moved under it: the round is what must not wait.
@@ -282,8 +291,8 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
 /** The asking build session's copy of a frozen review's end (review-place.ts, reviewSession): mail in its conversation,
  * sealed like a handoff brief, from the agent, on its member's word. It waits for the session's job to end and starts
  * its next one, so the session that asked comes back to the verdict. Once: keyed by the review's conversation. */
-async function prepareSessionResult(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect,words:string){
-  const {db}=service,sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db)),sourceId='review:'+cv.id;
+async function prepareSessionResult(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect,words:string,suffix=''){
+  const {db}=service,sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db)),sourceId='review:'+cv.id+suffix;
   return ()=>{
     const prior=db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,session.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
     if(prior)return prior;
@@ -296,16 +305,15 @@ async function prepareSessionResult(service:CommsMessages,cv:typeof conversation
  * second referee FIX. Filed as a merge approval for the head, from the conversation that asked for the round, so its
  * answer goes back there; never answered by a standing rule (the household's owners decide it). One per head: a card
  * already waiting or allowed for it is the same question. */
-function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect|undefined,loop:ReviewLoop,a:LoopApproval){
+export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect|undefined,loop:ReviewLoop,a:LoopApproval){
   const {db}=service,asker=session??(()=>{const parent=loopRequest(cv)?.parent;const row=parent?db.select({cv:conversations}).from(jobs).innerJoin(conversations,eq(conversations.id,jobs.conversation)).where(eq(jobs.id,parent)).get():undefined;return row?.cv;})();
   const change=db.select().from(changes).where(eq(changes.id,a.change)).get();
-  if(!asker||!change||change.headCommit!==a.head)return;
+  if(!asker||!change)throw new Error('The review approval destination is unavailable');
   const target=mergeTargetFor(a.change,a.head);
-  if(db.select({id:approvals.id}).from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']))).get())return;
+  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?eq(approvals.why,a.why):undefined)).get();
+  if(existing)return existing;
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
-  try{
-    db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
+  return db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
       project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
-      details:`${a.details} Review loop step ${loop.step}; CI is ${change.checks} on this commit.`}));
-  }catch{/* No owner can answer (none in the household): the session is told the loop's end all the same. */}
+      details:`${a.details} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`}));
 }

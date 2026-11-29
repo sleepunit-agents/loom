@@ -12,6 +12,7 @@ import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 import {changeReviewStore} from './apps/change-reviews.js';
 import {MIGRATION_ASKS} from './core/conversations/review-loop.js';
+import {reportReviewEnd} from './core/conversations/review-result.js';
 import {LOOP_SCOPE} from './shared-work-body.js';
 import {jobWord} from './shared-place-mail.js';
 
@@ -533,4 +534,139 @@ it('cannot spend a cached automatic allowance after a newer review starts, while
  expect(explicit.state).toBe('pending');
  f.root.writes.run(()=>f.root.services.approvals.allow(String(explicit.id),'alice'));
  expect((await f.op('approvals.use',{kind:'merge',target,id:explicit.id},'owner-use')).body.value).toEqual({id:explicit.id,used:true});
+});
+
+const mergeCallers=['terminal','owner-thread','non-build','unrelated-build','own-build','nonowner-build'] as const;
+type MergeCaller=typeof mergeCallers[number];
+/** Distinct authenticated callers for the same agent and project, all eligible for the ordinary merge door. */
+function mergeCaller(f:F,caller:MergeCaller){
+ if(caller==='terminal')return bodyCredentials.agent;
+ if(caller==='owner-thread'){
+  f.db.update(s.jobs).set({state:'running',endedAt:null,heardAt:f.now()}).where(eq(s.jobs.id,'job')).run();
+  return bodyCredentials.body;
+ }
+ if(caller==='own-build'||caller==='nonowner-build')return buildToken;
+ return f.root.writes.run(()=>{
+  const cv=f.root.services.conversations.open({agent:'art',member:'alice',project:'pond',venue:'handoff',place:reviewPlace('job',caller,{id:caller==='non-build'?'research':'build',revision:'r1'}),label:caller,direct:false});
+  const parent=f.db.select().from(s.jobs).where(eq(s.jobs.id,'build-job')).get()!;
+  f.db.insert(s.jobs).values({...parent,id:caller,conversation:cv.id}).run();
+  // Research has the right ticket but wrong role; the unrelated build has no matching ticket.
+  if(caller==='non-build')f.db.insert(s.conversationTasks).values({conversation:cv.id,task:ticket}).run();
+  const token='body_'+(caller==='non-build'?'n':'u').repeat(64);
+  f.db.insert(s.tokens).values({fingerprint:credentialHash(token),label:caller,kind:'agent',agent:'art',job:caller,createdAt:f.now()}).run();
+  return token;
+ }).value;
+}
+async function wakeWithoutOwner(f:F){
+ const words=await sealHandoff(f.key,'Merge it.',f.now(),7);
+ f.root.writes.run(()=>{
+  const item=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',source:'handoff',sourceId:'unvouched-merge',fromKind:'agent',fromId:'art',words});
+  f.db.update(s.inbox).set({job:'build-job'}).where(eq(s.inbox.id,item.id)).run();
+ });
+ expect(jobWord(f.db,{id:'build-job',agent:'art',conversation:f.build}).woke).toBe('others');
+}
+
+it.each(mergeCallers)('never falls through to standing rules for a loop change from %s',async(caller)=>{
+ const f=await fixture();
+ await round(f,{},'VERDICT: CLEAR','caller-clear');
+ const token=mergeCaller(f,caller),target=`${change}@${f.head()}`;
+ if(caller==='nonowner-build')await wakeWithoutOwner(f);
+ f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',tier:'do'},'alice'));
+ const resolve=vi.spyOn(f.root.services.approvalRules,'resolve');
+ expect((await f.op('approvals.rule',{kind:'merge',target},'caller-rule',token)).body.value).toEqual({tier:caller==='own-build'?'do':'ask',scope:LOOP_SCOPE,person:null});
+ const requested=await f.op('approvals.request',mergeRequest(target),'caller-request',token);
+ // Jobs woken on another person's word are refused even the approval-request door.
+ if(caller==='nonowner-build')expect(requested.status).toBe(403);
+ else {
+  expect(requested.status,JSON.stringify(requested.body)).toBe(200);
+  expect(requested.body.value?.state).toBe(caller==='own-build'?'allowed':'pending');
+ }
+ expect(resolve).not.toHaveBeenCalled();resolve.mockRestore();
+});
+
+it.each(mergeCallers)('rechecks cached standing allowances after the first loop step for %s',async(caller)=>{
+ const f=await fixture(),token=mergeCaller(f,caller),target=`${change}@${f.head()}`;
+ f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',tier:'do'},'alice'));
+ const requested=await f.op('approvals.request',mergeRequest(target),'before-loop',token);
+ expect(requested.status,JSON.stringify(requested.body)).toBe(200);
+ const card=requested.body.value!;expect(card.state).toBe('allowed');
+ // A reserved step counts even before a reviewer job exists.
+ expect((await f.ask({},'first-loop-step')).status).toBe(200);
+ if(caller==='nonowner-build')await wakeWithoutOwner(f);
+ const spent=await f.op('approvals.use',{kind:'merge',target,id:card.id},'after-loop',token);
+ if(caller==='nonowner-build')expect(spent.status).toBe(403);
+ else expect(spent.body.value).toEqual({id:card.id,used:false});
+ expect(f.root.services.approvals.get(String(card.id)).state).not.toBe('used');
+});
+
+/** Stop just before the worker reports the frozen review ended, to exercise a push or a storage failure at that boundary. */
+async function finalReview(f:F,reply:string,id:string){
+ const head=f.head(),asked=await f.ask({},id);
+ expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
+ const receipt=(await asked.json()).value as {conversation:string};
+ f.alive();f.clock.advance(60_000);f.alive();
+ const assignment=await f.next('poll-'+id);
+ expect(assignment?.conversation).toBe(receipt.conversation);
+ await runBody(f,assignment,reply);
+ const finish=()=>f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-'+id);
+ return {head,receipt,assignment,finish};
+}
+const reportAgain=(f:F,job:string)=>reportReviewEnd(f.root.services.comms!,job,()=>true,write=>{f.root.writes.run(write);});
+
+it.each(['migration','no-verdict','second-fix'] as const)('files a truthful reviewed-head approval when the head moves before the final %s result',async(kind)=>{
+ const f=await fixture();
+ const changedFiles=kind==='migration'?[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]:files;
+ f.put(fixtureChange({files:changedFiles}));
+ if(kind==='no-verdict')await round(f,{},'No verdict.','moved-none-first');
+ if(kind==='second-fix'){
+  await round(f,{},blocking(1),'moved-block-first');await round(f,{},blocking(1),'moved-block-second');
+  await round(f,{},'VERDICT: FIX','moved-fix-first');await round(f,{},blocking(1),'moved-block-third');
+ }
+ const final=await finalReview(f,kind==='migration'?'VERDICT: CLEAR':kind==='second-fix'?'VERDICT: FIX':'Still no verdict.','moved-final');
+ const current=f.push({files:changedFiles,checks:{state:'running',failing:[],running:['new-head-ci'],total:1}});
+ expect((await final.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,final.receipt.conversation)).toHaveLength(1));
+ const cards=f.db.select().from(s.approvals).all();
+ expect(cards).toHaveLength(1);
+ expect(cards[0]).toMatchObject({state:'pending',kind:'merge',target:`${change}@${final.head}`,conversation:f.build});
+ expect(cards[0].details).toContain(`The head has moved to ${current}`);
+ expect(cards[0].details).toContain(`reviewed head ${final.head}`);
+ expect(cards[0].details).toContain('current CI (running) belongs to the new head');
+ expect(await opened(f,final.receipt.conversation)).toMatch(/Loom filed (it as one|the merge as an approval)/);
+ expect(f.db.select().from(s.frozenReviewResults).where(eq(s.frozenReviewResults.job,final.assignment.id)).get()?.filedAt).not.toBeNull();
+ await reportAgain(f,final.assignment.id);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+ expect(mailed(f,final.receipt.conversation)).toHaveLength(1);
+});
+
+it('reports approval filing failure truthfully and retries the still-pending result exactly once',async()=>{
+ const f=await fixture();
+ f.put(fixtureChange({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]}));
+ const final=await finalReview(f,'VERDICT: CLEAR','failed-card');
+ f.db.$client.exec("CREATE TEMP TRIGGER reject_loop_approval BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT, 'fixture approval storage failure'); END");
+ expect((await final.finish()).status).toBe(200);
+ const failures=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.build),eq(s.inbox.sourceId,'review:'+final.receipt.conversation+':approval-failed'))).all();
+ await vi.waitFor(()=>expect(failures()).toHaveLength(1));
+ const failure=await f.key.open(Buffer.from(handoffEnvelope(failures()[0].words)!.cipher,'base64'));
+ expect(failure).toContain('No approval card was filed');
+ expect(failure).toContain('remains pending');
+ expect(failure).not.toContain('Loom filed it as one');
+ const record=()=>f.db.select().from(s.frozenReviewResults).where(eq(s.frozenReviewResults.job,final.assignment.id)).get()!;
+ const review=()=>f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,final.assignment.id)).get()!;
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(record().filedAt).toBeNull();expect(record().answer).not.toBeNull();
+ expect(review().completedAt).toBeNull();
+ expect(mailed(f,final.receipt.conversation)).toHaveLength(0);
+ // Repeated storage failures neither consume the result nor duplicate the warning.
+ await reportAgain(f,final.assignment.id);
+ expect(failures()).toHaveLength(1);expect(record().filedAt).toBeNull();
+ f.db.$client.exec('DROP TRIGGER reject_loop_approval');
+ await reportAgain(f,final.assignment.id);
+ expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${final.head}`}]);
+ expect(record().filedAt).not.toBeNull();expect(record().answer).toBeNull();
+ expect(review().completedAt).not.toBeNull();
+ expect(await opened(f,final.receipt.conversation)).toContain('Loom filed it as one');
+ await reportAgain(f,final.assignment.id);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+ expect(mailed(f,final.receipt.conversation)).toHaveLength(1);expect(failures()).toHaveLength(1);
 });

@@ -46,7 +46,7 @@ must be exactly a fresh database's shape. Only then are the steps run on the rea
 file. A foreign, interim, hand-altered or newer database is refused untouched;
 moving older data in is the separate real-data move.
 
-Schema 59 adds what the review loop keeps of a frozen review's round (`docs/runtime/worker.md`, "The review loop") to `change_review_rounds`: `kind` (`review` or `referee`, default `review`), `step` and `seat`, `author_family` and `family`, the counts `critical`, `major`, `minor` and `nit`, a referee's `ruling` (`SHIP` or `FIX`), and `open_findings`, a review's finding lines sealed in a handoff envelope for a referee. Every round kept before is a review that is no step of a loop: the new columns are null.
+Schema 59 adds what the review loop keeps of a frozen review's round (`docs/runtime/worker.md`, "The review loop") to `change_review_rounds`: `kind` (`review` or `referee`, default `review`), `step` and `seat`, `author_family` and `family`, the counts `critical`, `major`, `minor` and `nit`, a referee's `ruling` (`SHIP` or `FIX`), and `open_findings`, a review's finding lines sealed in a handoff envelope for a referee. It also adds `change_review_rounds.contract`, the frozen review contract sealed in a handoff envelope, and `inbox.review_contract` and `inbox.review_request_hash`: the sealed contract waiting for placement and its keyed request fingerprint for exact retries. These remain part of migration 59. Every round kept before is a review that is no step of a loop: the new optional columns are null.
 
 Schema 58 adds `model_account_windows.scope`, `jobs.limited_until` and `jobs.held_until`, with the partial indexes `jobs_limited_idx` and `jobs_account_claimed_idx`.
 

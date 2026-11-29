@@ -63,7 +63,7 @@ export const REFEREE_PAYLOAD_MAX = 16000;
 /** Refuse an oversized referee request before it can create a job; never omit a held finding to make it fit. */
 export class RefereePayloadTooLarge extends Error {
   constructor() {
-    super(`The referee findings payload exceeds ${REFEREE_PAYLOAD_MAX} characters including numbering, quoting and session notes. No findings were dropped. Shorten or remove session notes; if the findings alone exceed the limit, an owner must resolve the review.`);
+    super(`The referee findings payload exceeds ${REFEREE_PAYLOAD_MAX} characters including numbering, quoting and session notes. No findings were dropped. An owner must resolve the review.`);
     this.name = 'RefereePayloadTooLarge';
   }
 }

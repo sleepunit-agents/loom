@@ -56,10 +56,18 @@ describe('counting and convergence', () => {
     ['### 1. CRITICAL: x', 'critical'],
     ['- 1. MAJOR x', 'major'],
     ['**1. MAJOR** x', 'major'],
+    ['**1.** MAJOR x', 'major'],
+    ['- **1.** **MAJOR** x', 'major'],
     ['- `src/x.ts:93` (MAJOR): bad', null],
     ['**Finding 1 — MAJOR**', null],
     ['Critical: none', null],
     ['Major issues: none found.', null],
+    ['MAJOR: None identified.', null],
+    ['MAJOR: (none)', null],
+    ['MAJOR: n/a', null],
+    ['MAJOR: 0', null],
+    ['MAJOR: 0 retries are allowed.', 'major'],
+    ['MAJOR: None of the requests are authenticated.', 'major'],
     ['* **Critical** path ok', 'critical'],
   ])('reads the supported severity-first shape: %s', (answer, severity) => {
     expect(findingLines(answer)).toEqual(severity ? [{ severity, line: answer }] : []);
@@ -116,6 +124,20 @@ describe('when loom calls the referee', () => {
     expect(nextStep(spread)).toEqual({ kind: 'approval', why: '3 rounds of this change gave no verdict.' });
     // However many there are, never another review job.
     expect(nextStep(Array.from({ length: 50 }, (_, i) => none(i + 1))).kind).toBe('approval');
+  });
+  it('bounds ordinary rounds across pushes at five, while CLEAR and SHIP may finish', () => {
+    const pushed = Array.from({ length: 5 }, (_, i) => step(i + 1, { head: String(i + 1).repeat(40), severity: sev(0, 6 - i) }));
+    expect(nextStep(pushed.slice(0, 4)).kind).toBe('referee');
+    expect(nextStep(pushed)).toEqual({ kind: 'approval', why: '5 review rounds since the last CLEAR ended without completing the review.' });
+    expect(nextStep([...pushed.slice(0, 4), step(5, { outcome: 'CLEAR' })])).toEqual({ kind: 'done', outcome: 'CLEAR', head });
+    expect(nextStep([...pushed, step(6, { kind: 'referee', outcome: 'SHIP' })])).toEqual({ kind: 'done', outcome: 'SHIP', head });
+  });
+  it('resets the ordinary round budget at the last CLEAR', () => {
+    const first = Array.from({ length: 4 }, (_, i) => step(i + 1));
+    const cleared = [...first, step(5, { outcome: 'CLEAR' })];
+    const next = Array.from({ length: 5 }, (_, i) => step(i + 6, { head: String(i + 1).repeat(40) }));
+    expect(nextStep([...cleared, ...next.slice(0, 4)]).kind).toBe('referee');
+    expect(nextStep([...cleared, ...next]).kind).toBe('approval');
   });
   it('SHIP is done; FIX is one round on the MUST-FIX list, then a second referee, whose FIX is an approval and never a fifth round', () => {
     const stalled = [step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) })];

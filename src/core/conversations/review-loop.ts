@@ -8,7 +8,7 @@
  * reviewer's words but the counts loom took from them when the round was filed and the verdict line. */
 import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, inbox, jobs } from '../data/schema.js';
+import { approvals, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, inbox, jobs } from '../data/schema.js';
 import { BUILD_ROLE, reviewRequest } from './review-place.js';
 import { handoffEnvelope } from './handoff-words.js';
 import type { WordsKey } from './words.js';
@@ -38,7 +38,7 @@ export interface Finding { severity: keyof Severity; line: string }
  * Lines inside a fenced block, quoted lines
  * (`>`, `|`) and the verdict line are not findings. It is loom's measure of the answer, not the reviewer's word: a
  * reviewer that lists its findings in another shape is counted as having none of that shape. File-first lines and
- * `Finding 1 — MAJOR` headings are not supported. A severity followed by `none` or `issues: none found` is no finding. */
+ * `Finding 1 — MAJOR` headings are not supported. A severity followed by an explicit absence (`none`, `none identified`, `n/a`, `0`, or `issues: none found`) is no finding. */
 export function findingLines(answer: string): Finding[] {
   const found: Finding[] = [];
   let fenced = false;
@@ -47,10 +47,10 @@ export function findingLines(answer: string): Finding[] {
     if (/^(```|~~~)/.test(line)) { fenced = !fenced; continue; }
     if (fenced || line.startsWith('>') || line.startsWith('|')) continue;
     // Peel one mark at a time so emphasis can wrap numbering and lists can contain headings.
-    const word = line.replace(/^(?:(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)|[*_`[(])+/u, '');
+    const word = line.replace(/^(?:(?:[-*+]\s+|\d+[.)](?=\s|[*_`])\s*|#{1,6}\s+)|[\s*_`[(])+/u, '');
     const severity = SEVERITY.exec(word)?.[1];
     const rest = severity ? word.slice(severity.length).replace(/^[*_`\])\s:–—-]+/u, '') : '';
-    const none = /^(?:(?:issues?|findings?)\s*:\s*)?none(?:\s+found)?[.!]?\s*$/iu.test(rest.replace(/[*_`]+$/u, '').trimEnd());
+    const none = /^(?:(?:issues?|findings?)\s*:\s*)?\(?(?:none(?:\s+(?:found|identified))?|n\/a|0)\)?[.!]?\s*$/iu.test(rest.replace(/[*_`]+$/u, '').trimEnd());
     if (severity && !none) found.push({ severity: severity.toLowerCase() as keyof Severity,
       line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
   }
@@ -142,7 +142,7 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
  *   and at once when the round after a referee's FIX is not CLEAR.
  * - `done`: the latest step was CLEAR or a referee's SHIP, at `head`. This alone lets a merge go ahead (loopMergeAllowance).
  * - `approval`: a second referee FIX, or rounds that gave no verdict NONE_IN_A_ROW times in a row or NONE_IN_ALL times
- *   in all. Never another round: an owner decides.
+ *   in all, or ORDINARY_ROUNDS_MAX review rounds since the last CLEAR without finishing. Never another round: an owner decides.
  * A step that gave no verdict (a failed job, an answer with no verdict line) is no round for convergence and no review
  * by its family; it is asked again (`retry`), but it counts toward the bound, so a reviewer that always fails cannot
  * start jobs without end. */
@@ -151,6 +151,7 @@ export type Next = { kind: 'pending' } | { kind: 'review'; mustFix: boolean; ret
 export const REFEREE_AFTER_ROUND = 3;
 export const NONE_IN_A_ROW = 2;
 export const NONE_IN_ALL = 3;
+export const ORDINARY_ROUNDS_MAX = 5;
 export function nextStep(steps: readonly Step[]): Next {
   if (steps.some(step => step.pending)) return { kind: 'pending' };
   const none = steps.filter(step => step.outcome === 'NONE').length;
@@ -158,6 +159,12 @@ export function nextStep(steps: readonly Step[]): Next {
   for (let i = steps.length - 1; i >= 0 && steps[i].outcome === 'NONE'; i--) row++;
   if (row >= NONE_IN_A_ROW) return { kind: 'approval', why: `${row} rounds in a row gave no verdict.` };
   if (none >= NONE_IN_ALL) return { kind: 'approval', why: `${none} rounds of this change gave no verdict.` };
+  const last = steps.at(-1);
+  const clear = steps.reduce((last, step, index) => step.outcome === 'CLEAR' ? index : last, -1);
+  const reviews = steps.slice(clear + 1).filter(step => step.kind === 'review').length;
+  // A push does not reset the budget: only a CLEAR starts a new run of ordinary rounds.
+  if (reviews >= ORDINARY_ROUNDS_MAX && last?.outcome !== 'CLEAR' && last?.outcome !== 'SHIP')
+    return { kind: 'approval', why: `${reviews} review rounds since the last CLEAR ended without completing the review.` };
   const base = counted(steps.filter(step => step.outcome !== 'NONE'));
   if (!row) return base;
   // The latest step gave no verdict: it is asked again, whatever the step before it ended as.
@@ -233,10 +240,19 @@ export type MergeAllowance = { may: true; outcome: 'CLEAR' | 'SHIP' } | { may: f
 export const MIGRATION_ASKS = 'The change carries a schema migration, so it is an approval for an owner, not a merge with nobody looking.';
 /** The migration is asked of an owner whatever CI says: the owner's card says CI's state, and the merge itself still
  * waits for green. */
+/** A payload overflow ends review admission durably in the owner's card, across subsequent pushes. */
+export const LOOP_STOPPED = 'Review loop stopped: ';
+export function stoppedLoop(db: DataDatabase, change: string): string | undefined {
+  const row = db.select({why:approvals.why}).from(approvals)
+    .where(and(eq(approvals.kind,'merge'),like(approvals.target,change+'@%'),like(approvals.why,LOOP_STOPPED+'%'))).limit(1).get();
+  return row?.why;
+}
 export function loopMergeAllowance(db: DataDatabase, change: string, head: string, steps: readonly Step[] = loopSteps(db, change)): MergeAllowance {
   const row = db.select().from(changes).where(eq(changes.id, change)).get();
   if (!row || row.state !== 'open') return { may: false, reason: 'The pull request is not open.' };
   if (row.headCommit !== head) return { may: false, reason: 'That commit is not the pull request\'s head.' };
+  const stopped = stoppedLoop(db,change);
+  if(stopped)return {may:false,approval:true,reason:stopped};
   const next = nextStep(steps);
   if (next.kind === 'approval') return { may: false, approval: true, reason: `The review loop is an approval for an owner: ${next.why}` };
   if (next.kind === 'pending') return { may: false, reason: 'A round of this pull request\'s review is still running: the latest round decides.' };
@@ -245,16 +261,17 @@ export function loopMergeAllowance(db: DataDatabase, change: string, head: strin
   if (row.checks !== 'passing') return { may: false, reason: 'CI is not green on this commit yet: merge once it is.' };
   return { may: true, outcome: next.outcome };
 }
-/** What approvals.rule answers a build session for merging its own pull request (shared-work-body.ts). The loop has no
+/** What approvals.rule answers every agent caller for merging a pull request (shared-work-body.ts). The loop has no
  * say on a change with no step: the household's standing rules answer as before. Once it has one, the loop's answer is
- * final for the change's build sessions: `do` only when loopMergeAllowance allows it and the session's job was woken on
+ * final for every caller: `do` only for the change's own build session when loopMergeAllowance allows it and its job was woken on
  * an owner's word (`ownerWoken`, the same test an owner's thread is held to); otherwise `ask`, and no standing rule is
  * read after it, so a standing `do` never overrides an approval the loop requires, a newer round, or a FIX. */
-export function loopMergeRule(db: DataDatabase, cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'>, change: string, head: string, ownerWoken: boolean):
+export function loopMergeRule(db: DataDatabase, cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'> | undefined, change: string, head: string, ownerWoken: boolean):
   { tier: 'do' | 'ask'; reason?: string } | undefined {
-  if (!buildSession(cv) || !ownChange(db, cv, change)) return;
   const steps = loopSteps(db, change);
   if (!steps.length) return;
+  if (!cv || !buildSession(cv) || !ownChange(db, cv, change))
+    return { tier: 'ask', reason: "Only this pull request's own build session may merge on the review loop." };
   const allowed = loopMergeAllowance(db, change, head, steps);
   if (!allowed.may) return { tier: 'ask', reason: allowed.reason };
   return ownerWoken ? { tier: 'do' } : { tier: 'ask', reason: 'This job was not woken on an owner\'s word.' };

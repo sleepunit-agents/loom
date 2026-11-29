@@ -2410,10 +2410,9 @@ session may merge. Each rule, and why it is so:
   already holds the reviewers' answers when it files them, so it keeps their lines.
   The complete quoted findings section is limited to 16,000 characters, including
   numbering, family and step labels, notes, expiry notices, separators and quote
-  markers. An oversized request fails explicitly before opening a conversation;
-  no finding is silently dropped. Removing optional notes can make a request fit.
-  If findings alone exceed the bound, an owner must resolve the oversized review;
-  the session cannot obtain a referee SHIP by omitting findings.
+  markers. An oversized request files an owner approval with the reason and returns
+  its card id instead of starting a referee. That stops further review requests,
+  including after a push; no finding is silently dropped.
 - **The referee.** A frozen review in a family that has not reviewed the change yet,
   else the family that reviewed it least recently, the author's family last
   (`refereeFamilies`). Its brief (`refereeBrief`, `src/core/conversations/
@@ -2438,10 +2437,16 @@ session may merge. Each rule, and why it is so:
   approval: it is filed as a merge approval for the household's owners, from the
   asking conversation, for the head, and the session's next request is refused.
   *Why:* two referees ruling FIX means the loop cannot settle the question, and a
-  person must.
+  person must. Ordinary review rounds since the last CLEAR are also bounded to
+  five, even if the session pushes before every request; the fifth non-CLEAR
+  completion files an owner approval instead of allowing a sixth ordinary round.
+  Approval cards name the reviewed head even when the branch has moved; they say
+  that current-head CI does not describe the reviewed commit. If filing fails, the
+  session receives a truthful failure notice, the result stays pending, and filing
+  can retry without losing the answer or duplicating success mail.
 - **What decides a loop merge, in order.** Both `approvals.rule` and
   `approvals.request` for a `merge` target of
-  a build session's own pull request that has any step in the loop is answered by
+  any pull request that has any step in the loop, from every agent caller, is answered by
   the loop alone (`loopMergeRule`, `loopMergeAllowance`). The rule read names scope
   `review-loop`; a request leaves a pending card for `ask`, or allows it for `do`;
   neither door consults a standing rule after the loop answers;
@@ -2457,15 +2462,17 @@ session may merge. Each rule, and why it is so:
   4. The change carries a schema migration, or loom cannot tell that it does not:
      no, it is an approval (below).
   5. CI is not green on the head: not yet.
-  6. The job was not woken on an owner's word (`ownerWoken`): no.
+  6. The caller is not the pull request's own build session, or its job was not
+     woken on an owner's word (`ownerWoken`): no.
   7. Otherwise: `{"tier":"do","scope":"review-loop"}`.
 
   A target an owner denied answers `ask`. Every no is `ask`, and **no standing rule
   is read after it**. Spending a cached automatic allowance rechecks the loop too;
   a later pending round or FIX cannot be bypassed by a card obtained earlier. An
   explicit owner allowance remains an override. A standing `do` does not override an approval the loop
-  requires, a newer round, or a FIX. A change with no step in the loop, or a body
-  that is not its build session, is answered by the standing rules as before. The
+  requires, a newer round, or a FIX. Only a change with no step in the loop is
+  answered by the standing rules as before. Terminals, owner threads, non-build
+  sessions and unrelated build sessions receive `ask` for a loop change. The
   session merges with nobody looking: the merge power is for the session, and loom
   itself merges nothing. *Why:* Jonathan's ruling (2026-11-28): a referee SHIP merges
   with nobody looking, so the loop runs with no relay. Round 1 found three ways

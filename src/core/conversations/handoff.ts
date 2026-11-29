@@ -1,9 +1,10 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
+import {fileLoopApproval} from './review-result.js';
 import {slug} from '../../slug.js';
 import {reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,approvalRecord,changes,conversations,jobs,memberAgents,tasks,threads} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
-import {authorOf,buildSession,heldFindings,loopSteps,nextStep,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
+import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
 import {COMMIT,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
@@ -138,7 +139,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   const request=reviewRequest(child)!;
   return db.select({id:inbox.id,state:inbox.state,resolution:inbox.resolution,job:inbox.job}).from(inbox)
    .where(and(eq(inbox.conversation,child.id),eq(inbox.toKind,'agent'),eq(inbox.to,child.agent),eq(inbox.source,'handoff'),
-    eq(inbox.sourceId,JSON.stringify([request.parent,request.clientId])))).get();
+    eq(inbox.sourceId,JSON.stringify([request.parent,request.clientId,...(request.loop?.seat===2?[2]:[])])))).get();
  };
  operations.register(operation({name:'conversation.handoffStatus',write:false,doors:['http'],
   input:z.object({conversation:z.string().min(1).max(200)}).strict().describe('Check a work role or Codex handoff using the child conversation returned by the original handoff.'),
@@ -312,6 +313,8 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   * (`ownChange`), and never while a round runs or once the loop is an owner's approval. Judged when the request is
   * prepared and again inside its write, where it must come out the same. */
  const loopFor=(work:Work,change:string,input:ReviewInput,build:boolean)=>{
+  const stopped=stoppedLoop(db,change);
+  if(stopped)throw new OperationError('conflict',stopped+' The merge is an approval for an owner. Loom runs no further round.');
   const steps=loopSteps(db,change),next=nextStep(steps);
   const head=db.select({head:changes.headCommit}).from(changes).where(eq(changes.id,change)).get()?.head;
   const reviewedHead=steps.some(step=>step.kind==='review'&&!step.pending&&step.outcome!=='NONE'&&step.head===head);
@@ -350,18 +353,25 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   if(!rows.length)return undefined;
   if(rows.length!==1)throw new OperationError('conflict','Multiple handoffs already exist for this request');
   const existing=rows[0],child=existing.conversation?cvs.conversation(existing.conversation):undefined,request=child&&reviewRequest(child);
-  if(!child||!request?.target||request.clientId!==input.clientId||child.agent!==cv.agent||child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct)
+  if(!child||!request?.target||!parents.includes(request.parent)||request.loop?.seat===2||request.clientId!==input.clientId||child.agent!==cv.agent||child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct)
    throw new OperationError('conflict','Handoff scope changed');
   if(existing.reviewRequestHash!==reviewHash(input))throw new OperationError('conflict','This clientId was used for another target or with different review inputs');
-  const other=db.select({conversation:inbox.conversation,id:inbox.id}).from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
-   inArray(inbox.sourceId,parents.map(id=>JSON.stringify([id,input.clientId+'#2']))))).get();
+  const others=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
+   eq(inbox.sourceId,JSON.stringify([request.parent,input.clientId,2])))).limit(2).all();
+  const other=others[0],sibling=other?.conversation?cvs.conversation(other.conversation):undefined,siblingRequest=sibling&&reviewRequest(sibling);
+  if(others.length>1||other&&(!sibling||sibling.agent!==cv.agent||sibling.project!==cv.project||sibling.member!==cv.member||sibling.direct!==cv.direct||
+   !request.loop||request.loop.kind!=='review'||request.target.tier!=='high'||siblingRequest?.parent!==request.parent||siblingRequest.clientId!==input.clientId||
+   JSON.stringify(siblingRequest.target)!==JSON.stringify(request.target)||JSON.stringify(siblingRequest.role)!==JSON.stringify(request.role)||
+   JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||other.reviewRequestHash!==reviewHash(input)))
+   throw new OperationError('conflict','The second review receipt does not belong to this request');
   return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,
    ...(request.loop?{kind:request.loop.kind,step:request.loop.step}:{}),...(other?.conversation?{second:{conversation:other.conversation,item:other.id}}:{})};
  };
  operations.register(operation({...common,name:'conversation.review',
   input:reviewInput.describe('Hand a pull request or a commit to a reviewer: loom pins the exact commit and its diff, gives the reviewer a read-only copy and no credential that can push, and relays its answer here once its job has ended. Its verdict is filed then, on the pull request\'s round, which only the member of this conversation sees. A build session may ask it of its own pull request at its head; its answer comes back to the session as mail.'),
-  output:z.object({conversation:z.string(),item:z.string(),commit:z.string(),base:z.string(),
+  output:z.union([z.object({conversation:z.string(),item:z.string(),commit:z.string(),base:z.string(),
    kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
+   z.object({kind:z.literal('approval'),approval:z.string(),commit:z.string(),reason:z.string()}).strict()]),
   may(viewer){return !!asker(current(viewer));},
   async prepare(input,context){
    const work=current(context.viewer),who=asker(work);
@@ -416,7 +426,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     ?refereeBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract,findings:held!.findings,expired:held!.expired,notes,why:looped.why,rounds:reviewsDone(looped.steps)})
     :reviewBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract,
      ...(input.includeDescription && found.body!==undefined?{description:found.body}:{})});
-   }catch(error){if(error instanceof RefereePayloadTooLarge)throw new OperationError('invalid',error.message);throw error;}
+   }catch(error){if(error instanceof RefereePayloadTooLarge)return {escalation:error.message,target,role,loop:looped!.loop};throw error;}
    const seal=()=>sealHandoff(service.key,words,service.now(),commsKeepDays(db));
    // A high tier is two reviewers (review-loop.ts, secondSeatFamilies); a referee is one, whatever the tier.
    const two=!!looped&&looped.loop.kind==='review'&&target.tier==='high';
@@ -428,8 +438,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const receipt=reviewReceipt(work,input);if(receipt)return receipt;
    if('receipt' in (prepared as object))throw new OperationError('conflict','The review receipt changed; ask again');
    const {storedContract,sealed,second,target,role:asked,loop}=prepared as {storedContract:string;sealed:string;second?:string;target:ReviewTarget;role:{id:string;revision:string};loop?:ReviewLoop};
-   const parent=job.id,sourceFor=(id:string,clientId=input.clientId)=>JSON.stringify([id,clientId]);
-   const secondId=input.clientId+'#2';
+   const parent=job.id;
    const hop=self?.hop({job});if(hop)throw new OperationError('denied',hop);
    // Judged again inside the write: the role, its revision and the pull request's head as the brief named them.
    const role=self?.workRoles?.(cv.agent,asked.id,true)[0];
@@ -449,24 +458,40 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const unknown=tickets.filter(id=>!readable.has(id));
     if(unknown.length)throw new OperationError('invalid','Unknown ticket: '+unknown.join(', '));
    }
+   if('escalation' in (prepared as object)){
+    if(!target.change||!loop)throw new OperationError('conflict','The review loop changed; ask again');
+    const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);
+    const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason+' No referee was started and no findings were omitted.'});
+    if(!card)throw new OperationError('unavailable','Loom could not file the owner approval; no referee was started.');
+    ctx.changed('approvals',card.id);
+    return {kind:'approval' as const,approval:card.id,commit:target.head,reason};
+   }
    if(contractDeadline(storedContract,commsKeepDays(db))<=Date.parse(service.now()))throw new OperationError('unavailable','The review contract expired while the request was prepared.');
    if(loop?.kind==='referee'){
     const first=db.select({contract:changeReviewRounds.contract,step:changeReviewRounds.step}).from(changeReviewRounds).where(and(eq(changeReviewRounds.change,target.change!),sql`${changeReviewRounds.step} is not null`)).orderBy(changeReviewRounds.step,changeReviewRounds.seat,changeReviewRounds.requestedAt).limit(1).get();
     if(first?.step!==1||first.contract!==storedContract)throw new OperationError('conflict','The first review contract changed; ask again.');
    }
    const word=self?.word({job});
-   const open=(clientId:string,words:string,seat?:ReviewLoop)=>{
-    const child=cvs.open({agent:cv.agent,venue:'handoff',place:reviewPlace(parent,clientId,role,target,seat),label:input.label,project:cv.project,member:cv.member,direct:cv.direct});
+   const open=(words:string,seat?:ReviewLoop)=>{
+    // Seat two uses a three-part source; no caller clientId can produce it. The place keeps
+    // the caller id and its seat record, so conversation identity is disjoint as well.
+    const clientId=input.clientId,sourceId=JSON.stringify([parent,clientId,...(seat?.seat===2?[2]:[])]);
+    const place=reviewPlace(parent,clientId,role,target,seat);
+    const previous=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
+    const prior=previous?.conversation?cvs.conversation(previous.conversation):undefined;
+    if(previous&&(!prior||prior.place!==place||prior.agent!==cv.agent||prior.project!==cv.project||prior.member!==cv.member||prior.direct!==cv.direct||previous.reviewRequestHash!==reviewHash(input)))
+     throw new OperationError('conflict','The review receipt does not belong to this request');
+    const child=cvs.open({agent:cv.agent,venue:'handoff',place,label:input.label,project:cv.project,member:cv.member,direct:cv.direct});
     if(child.project!==cv.project||child.member!==cv.member||child.direct!==cv.direct||child.handoffNotBefore!==null)throw new OperationError('conflict','Handoff scope changed');
     linkHandoffTickets(db,child.id,tickets);
-    const item=cvs.send({conversation:child.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId:sourceFor(parent,clientId),fromKind:'agent',fromId:cv.agent,words,...(word?{onWordKind:word.kind,onWord:word.id}:{})});
+    const item=cvs.send({conversation:child.id,toKind:'agent',to:cv.agent,source:'handoff',sourceId,fromKind:'agent',fromId:cv.agent,words,...(word?{onWordKind:word.kind,onWord:word.id}:{})});
     db.update(inbox).set({reviewContract:storedContract,reviewRequestHash:reviewHash(input)}).where(eq(inbox.id,item.id)).run();
     cvs.turn({conversation:child.id,kind:'message',fromKind:'agent',fromId:cv.agent,outcome:'progressed'});
     ctx.changed('conversations',child.id);ctx.changed('inbox',item.id);ctx.changed('turns',child.id);
     return {conversation:child.id,item:item.id};
    };
-   const first=open(input.clientId,sealed,loop);
-   const other=second&&loop?open(secondId,second,{...loop,seat:2,families:[],sibling:first.conversation}):undefined;
+   const first=open(sealed,loop);
+   const other=second&&loop?open(second,{...loop,seat:2,families:[],sibling:first.conversation}):undefined;
    self?.handed({job});
    return {...first,commit:target.head,base:target.base,...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
   },

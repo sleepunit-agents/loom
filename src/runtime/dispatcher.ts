@@ -128,7 +128,7 @@ export class Dispatcher {
         if (cv && review) {
           if (cv.handoffNotBefore && Date.parse(cv.handoffNotBefore) > Date.parse(at)) continue;
           const brief = this.db.select({at:inbox.at,words:inbox.words}).from(inbox).where(and(
-            eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,JSON.stringify([review.parent,review.clientId])))).get();
+            eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,JSON.stringify([review.parent,review.clientId,...(review.loop?.seat===2?[2]:[])])))).get();
           if (!brief || handoffDeadline(brief,commsKeepDays(this.db)) <= Date.parse(at)) {
             if (this.jobs.unplaceable(job.id,reviewBriefExpired(cv))) ended?.push(job.id);
             continue;
