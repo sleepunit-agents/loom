@@ -14,6 +14,7 @@ import { householdTimezone } from './core/data/household-settings.js';
 import { WORD_SCHEDULE_REFUSAL, addressee, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
 import { approvalHandoffThread, approvalWake, handoffWatchId, cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
 import { changes, threads } from './core/data/schema.js';
+import { reviewParent } from './core/conversations/review-place.js';
 import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
 
 type Work = { cv: typeof conversations.$inferSelect; job: { id: string; agent: string; conversation: string | null } };
@@ -285,11 +286,14 @@ function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, w
   if (!watchReadable(db, addressee(cv.member), trigger.sourceKind, trigger.watches)) throw new OperationError('denied', LOOM_WATCH_MEMBER_REFUSAL);
   if (job) {
     const row = db.select({ conversation: jobs.conversation, state: jobs.state, endedAt: jobs.endedAt }).from(jobs).where(eq(jobs.id, trigger.watches!.slice('job:'.length))).get();
-    // This conversation's own jobs end into it already: a watch on one would wake it on its own turn's end, a loop nobody is in.
-    if (!row || row.conversation === cv.id) throw new OperationError('invalid', LOOM_WATCH_OWN_JOB_REFUSAL);
-    // Nor a session this conversation handed off: its end is delivered here already (wakes.ts, setHandoffWatch), and a
-    // second watch would be a second wake for one end, against the hourly cap.
-    if (row.conversation && db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.id, handoffWatchId(row.conversation)), eq(triggers.conversation, cv.id))).get())
+    // A job of another conversation only: this conversation's own jobs end into it already (a watch on one would wake it
+    // on its own turn's end, a loop nobody is in), and a job of no conversation is none the member's thread asked for.
+    if (!row || !row.conversation || row.conversation === cv.id) throw new OperationError('invalid', LOOM_WATCH_OWN_JOB_REFUSAL);
+    // Nor a session this conversation handed off, of any kind: a role session's end is delivered here already (wakes.ts,
+    // setHandoffWatch), and a peer agent's session is this conversation's own work handed on. Told by the child's place,
+    // which names the job that sent it (handoff.ts: a peer brief's place is that job, a role's is its review place),
+    // and by the watch a role handoff records, so neither path is missed.
+    if (handedOffBy(db, row.conversation, cv.id) || db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.id, handoffWatchId(row.conversation)), eq(triggers.conversation, cv.id))).get())
       throw new OperationError('invalid', LOOM_WATCH_HANDED_OFF_REFUSAL);
     if (row.endedAt || !jobUnended(row.state)) throw new OperationError('invalid', LOOM_WATCH_JOB_ENDED_REFUSAL);
     return asker;
@@ -299,9 +303,16 @@ function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, w
   if (state === 'merged' || state === 'closed') throw new OperationError('invalid', LOOM_WATCH_ENDED_REFUSAL);
   return asker;
 }
+/** Whether this conversation handed off that one: a handoff child whose place names a job of this conversation (handoff.ts). */
+function handedOffBy(db: DataDatabase, child: string, parent: string): boolean {
+  const cv = db.select({ venue: conversations.venue, place: conversations.place }).from(conversations).where(eq(conversations.id, child)).get();
+  if (cv?.venue !== 'handoff') return false;
+  const sender = reviewParent(cv) ?? cv.place;
+  return db.select({ conversation: jobs.conversation }).from(jobs).where(eq(jobs.id, sender)).get()?.conversation === parent;
+}
 export const LOOM_WATCH_ENDED_REFUSAL = 'That pull request has merged or closed already: there is no end left to wake on.';
 export const LOOM_WATCH_JOB_ENDED_REFUSAL = 'That job has ended already: there is no end left to wake on.';
-export const LOOM_WATCH_OWN_JOB_REFUSAL = 'A job of this conversation ends into it already: watch a job of another conversation, or a pull request.';
+export const LOOM_WATCH_OWN_JOB_REFUSAL = 'A job watch names a job of another conversation: a job of this one ends into it already, and a job of no conversation is not one to wait on here. Watch a job of another conversation, or a pull request.';
 export const LOOM_WATCH_HANDED_OFF_REFUSAL = 'This conversation handed off that session: its end wakes the conversation already.';
 export const LOOM_WATCH_MEMBER_REFUSAL = 'A watch that wakes a loom conversation watches only what its member may read themself.';
 export const LOOM_WATCH_CHAIN_REFUSAL = 'A watch that wakes a loom conversation is set only on its member\'s chain: by a turn their own message started, or one that chain woke. Ask the member to write here first.';

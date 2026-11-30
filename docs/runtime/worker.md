@@ -2721,9 +2721,13 @@ result with no watch behind it cannot start one.
   the job's end state and a marker (`event: "ended"`, the state as `outcome`, the job's
   conversation as `session`). Both are read from the firing's own event and held to the job
   record. A job of the same conversation is refused (its end comes back into it already, and
-  a watch on it would wake the conversation on its own turn's end), as is a job that has
-  ended, as is a session the conversation handed off: it is watched already (above), and a
-  second watch would be a second wake for one end.
+  a watch on it would wake the conversation on its own turn's end), as is a job of no
+  conversation, a job that has ended, and a session the conversation handed off, to a work
+  role or to a peer agent alike (told by the child's place, which names the sending job):
+  it is this conversation's own work, and a role session is watched already (above).
+  What the watch names is judged by what the member reads only for the body working in that
+  very conversation on the member's chain. Any other caller is judged by its own reach, and
+  that body off the chain is refused for the chain before anything it named is read.
   Loom refuses every other trigger that names a loom conversation: a schedule, a watch
   on every change, a standing watch, or one set from anywhere but that conversation's own
   body. A watch into a loom conversation cannot be run now or started again

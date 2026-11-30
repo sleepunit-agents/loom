@@ -5,7 +5,7 @@ import { loomWatchRefusal, recordWatchChain } from './shared-place-triggers.js';
 import { NO_OWNER_TO_ASK, SCHEDULE_ASKED, applyPlaceSchedule, asking, continueComeBack, heldRefusal, ownersFirst, placeFiring, partRewordRefusal, placeCrowded, privateRewordRefusal, wordRefusal, placeTriggerAsker, type PlaceScheduleAsk } from './shared-place-triggers.js';
 import { named } from './shared-place-mail.js';
 import { OperationError } from './core/operations/index.js';
-import { jobWord } from './shared-place-mail.js';
+import { jobMemberChain, jobWord } from './shared-place-mail.js';
 import { conversations as conversationRows, agentRunSettings } from './core/data/schema.js';
 import { eq } from 'drizzle-orm';
 import type { DataDatabase } from './core/data/database.js';
@@ -121,7 +121,11 @@ export function installSharedTempo(db: DataDatabase, clock: Clock, writes: DataW
           }
           if (viewer.kind === 'agent' && viewer.id !== access.trigger.to) return false;
         }
-        return tempoCommandAllowed(db, access.action === 'volume' || access.action === 'pause' || access.action === 'resume' ? viewer : judgedAs(viewer), access, options.chatMember);
+        // The member's loom conversation this caller is the body of, and whether its turn is on that member's chain: read
+        // from the credential, never the input (shared-tempo-access.ts, loomWatchMember).
+        const body = (): { conversation: string; chained: boolean } | undefined => { const work = options.bodyWork?.(viewer);
+          return work?.cv.venue === 'loom' && work.cv.member ? { conversation: work.cv.id, chained: !!jobMemberChain(db, work) } : undefined; };
+        return tempoCommandAllowed(db, access.action === 'volume' || access.action === 'pause' || access.action === 'resume' ? viewer : judgedAs(viewer), access, options.chatMember, body);
       },
       wordRefusal: (viewer, action, trigger, change) => { const work = options.bodyWork?.(viewer); return loomWatchRefusal(db, action, trigger) ?? (action === 'edit' ? privateRewordRefusal(db, viewer, work, trigger, change) : undefined) ?? wordRefusal(db, work, action, trigger, change)
         ?? (action === 'edit' ? partRewordRefusal(db, viewer, work, trigger, change) : undefined); },

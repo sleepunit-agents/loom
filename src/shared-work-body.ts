@@ -78,6 +78,10 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  // one exact commit. It has no project, so a project's rule never answers for it and its card carries none.
  const merge=(context:Source,kind:string,value:string,open=false):{change?:typeof changes.$inferSelect;project:string|null}=>{
   if(kind!=='merge')return {project:context.project};
+  // A member's project-less conversation holds a merge target on that member's chain alone, whatever the change's
+  // project and whether or not loom reads its repository: off the chain it files and acts on no merge card (t-2466).
+  if(!context.own&&context.project===null&&context.member!==null&&!context.chained)
+   throw new OperationError('conflict','Merge target is not the current conversation change');
   const target=parseMergeTarget(value);
   if(target&&!readsRepository(db,target.repository))return {project:null};
   const row=target&&db.select().from(changes).where(eq(changes.id,target.change)).get();

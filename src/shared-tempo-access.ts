@@ -35,7 +35,9 @@ export function watchReadable(db: DataDatabase, viewer: Viewer, kind: string, wa
 
 /** `chatMember` is the door's proof that the caller is the current body of a member's chat, and names that
  * member. Only the volume command uses it: a body sets its member's volume on that member's word. */
-export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: TempoAccess, chatMember?: (viewer: Viewer) => string | undefined): boolean {
+/** `loomBody` is the door's proof of the member's loom conversation the caller is the body of, and whether its turn is on
+ * that member's chain (shared-tempo.ts): the only conversation whose member's reach a watch is judged by. */
+export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: TempoAccess, chatMember?: (viewer: Viewer) => string | undefined, loomBody?: () => { conversation: string; chained: boolean } | undefined): boolean {
   const sharing = sharedSharing(db);
   if (!inHousehold(viewer, sharing)) return false;
   const recipient = (kind: 'person' | 'agent', id: string) => holds(rules.recipient, viewer, { toKind: kind, to: id }, sharing);
@@ -73,7 +75,13 @@ export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: Te
       // judged as theirs. Their body may read less (a job of their own private thread is the member's to read, not the
       // agent's), and the watch reaches no further than they do. Who may set one at all is shared-place-triggers.ts's
       // (loomWatchAsker): only the body working in that conversation, on that member's word and chain.
-      const member = loomWatchMember(db, viewer, t);
+      // Borrowed only once the credential is proved to be the body working in that very conversation (t-2466). Any other
+      // caller is judged by its own reach, so the member's reach tells it nothing. That body off its member's chain reads
+      // nothing here: loomWatchAsker, which every set of a trigger naming a conversation passes, refuses it for the chain
+      // before any record is read, so it is told why and learns nothing of what it named.
+      const body = t.conversation ? loomBody?.() : undefined;
+      const member = body?.conversation === t.conversation ? loomWatchMember(db, viewer, t) : undefined;
+      if (member !== undefined && !body!.chained) return maySetTrigger(viewer, t, sharing);
       return (member !== undefined ? watchReadable(db, addressee(member), t.sourceKind, t.watches) : sourceAllowed(t.sourceKind, t.watches)) && maySetTrigger(viewer, t, sharing);
     }
   }

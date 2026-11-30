@@ -153,8 +153,9 @@ it('refuses a chain turn\'s watch on its own conversation\'s job, on another con
  await f.send('Watch something.','start');
  const own=await post(f,'/api/tempo/set','own',watch(f.thread.conversation,'job','job:job'));
  expect(own.status).toBe(400);expect(await own.text()).toContain('ends into it already');
+ // Another conversation's watch is judged by the body's own reach, not the member's: refused either way.
  const elsewhere=await post(f,'/api/tempo/set','elsewhere',watch(other.conversation,'job','job:other-job'));
- expect(elsewhere.status).toBe(400);
+ expect([400,403]).toContain(elsewhere.status);
  expect((await post(f,'/api/tempo/set','bob',watch(f.thread.conversation,'job','job:bob-job'))).status).toBe(403);
  f.db.update(s.jobs).set({state:'done',endedAt:at(f)}).where(eq(s.jobs.id,'other-job')).run();
  const ended=await post(f,'/api/tempo/set','ended',watch(f.thread.conversation,'job','job:other-job'));
@@ -165,8 +166,48 @@ it('refuses a chain turn\'s watch on its own conversation\'s job, on another con
  setHandoffWatch(f.db,at(f),f.db.select().from(s.conversations).where(eq(s.conversations.id,f.thread.conversation)).get()!,{id:handed.id,label:'Handed'},undefined);
  const twice=await post(f,'/api/tempo/set','handed',watch(f.thread.conversation,'job','job:handed-job'));
  expect(twice.status).toBe(400);expect(await twice.text()).toContain('handed off');
+ // A job that belongs to no conversation is none this thread waits on.
+ f.db.insert(s.jobs).values({id:'loose-job',agent:'art',box:'box',member:'alice',project:'pond',conversation:null,title:'Loose',state:'running',brief:'',model:'fixture',startedByKind:'member',startedBy:'alice',
+  houseRepository:'fixture',houseFile:'HOUSE.md',houseBranch:'next',queuedAt:at(f)}).run();
+ const loose=await post(f,'/api/tempo/set','loose',watch(f.thread.conversation,'job','job:loose-job'));
+ expect(loose.status,await loose.clone().text()).toBe(400);
  // Nothing was set but the handoff's own watch.
  expect(f.db.select().from(s.triggers).all().map(t=>t.id)).toEqual([handoffWatchId(handed.id)]);
+});
+
+it('refuses a watch on a session this conversation handed off to a peer agent, which records no watch of its own',async()=>{
+ const f=await bodyFixture(clean);
+ f.db.insert(s.memberAgents).values({member:'alice',agent:'mark'}).run();
+ f.db.insert(s.projectAgents).values({project:'pond',agent:'mark'}).run();
+ f.db.insert(s.agentModels).values({agent:'mark',model:'fixture',position:0}).run();
+ f.db.insert(s.agentRunSettings).values({agent:'mark',houseRepository:'fixture',houseFile:'Housefile',houseBranch:'next',nestedContainers:false,gpu:false}).run();
+ await f.send('Have Mark look at the pump, and tell me when he is done.','start');
+ const handed=await f.call('handoff',{agent:'mark',clientId:'pump',label:'Inspect pump',words:'Look at the pump.'},'handoff');
+ expect(handed.status,await handed.clone().text()).toBe(200);
+ const child=(await handed.json()).value.conversation as string;
+ f.clock.advance(60_000);
+ const job=f.db.select().from(s.jobs).where(eq(s.jobs.conversation,child)).get()!;
+ f.db.update(s.jobs).set({box:'box',state:'running',heardAt:at(f)}).where(eq(s.jobs.id,job.id)).run();
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,handoffWatchId(child))).get()).toBeUndefined();
+ const twice=await post(f,'/api/tempo/set','peer',watch(f.thread.conversation,'job','job:'+job.id));
+ expect(twice.status,await twice.clone().text()).toBe(400);expect(await twice.text()).toContain('handed off');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.conversation,f.thread.conversation)).all()).toHaveLength(0);
+});
+
+it('judges a watch by its own reach when the caller is not the chained body of the conversation it names',async()=>{
+ const f=await bodyFixture(clean);
+ // A body of art in another of alice's conversations, on her chain there, names this conversation.
+ const other=f.root.services.comms!.threads.open({member:'alice',agent:'art',title:'Other work'});
+ const token=bodyFor(f,'other-job',other.conversation,'o',null);
+ expect((await sendIn(f,other.id,'Look around.','other-start')).status).toBe(200);
+ // A job of alice's private thread, which she reads and art's body working there need not.
+ const third=f.root.services.comms!.threads.open({member:'alice',agent:'art',title:'Third'});
+ bodyFor(f,'third-job',third.conversation,'t',null);
+ const real=await post(f,'/api/tempo/set','real',watch(f.thread.conversation,'job','job:third-job'),token);
+ const missing=await post(f,'/api/tempo/set','missing',watch(f.thread.conversation,'job','job:no-such-job'),token);
+ // Told apart by nothing the member's reach adds: the same answer whether or not alice reads it.
+ expect([real.status,missing.status],await real.clone().text()).toEqual([403,403]);
+ expect(f.db.select().from(s.triggers).all()).toHaveLength(0);
 });
 
 it('lets a chain turn in the member\'s own project-less conversation file a merge card, and read it back with its answer',async()=>{
@@ -220,6 +261,11 @@ it('files no merge card from a project-less conversation for a project the membe
  const wake=f.root.services.conversations.send({conversation:quiet.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'nobody-asked',fromKind:'schedule',fromId:'a-schedule',words:'Look around.'});
  f.db.update(s.inbox).set({job:'quiet-job'}).where(eq(s.inbox.id,wake.id)).run();
  expect((await post(f,'/api/approvals/request','unchained',request,quietToken)).status).toBe(403);
+ // Nor for a change in no project, nor one in a repository loom does not read: off the chain, no merge card at all.
+ f.db.update(s.changes).set({project:null}).where(eq(s.changes.id,PUMP7)).run();
+ expect((await post(f,'/api/approvals/request','unchained-no-project',request,quietToken)).status).toBe(403);
+ expect((await post(f,'/api/approvals/request','unchained-untracked',{...request,target:mergeTargetFor('github:fictional/elsewhere#3',HEAD)},quietToken)).status).toBe(403);
+ f.db.update(s.changes).set({project:'pond'}).where(eq(s.changes.id,PUMP7)).run();
  expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
  // A card in that conversation labelled with the change's project (as a chain turn, or the loop, files one) is not this
  // chain-less turn's to read, withdraw or spend.
