@@ -2224,7 +2224,12 @@ finding lines to owners who may read the card.
   starts with `| `, so no line can pass for loom's framing. Nothing of the
   author's goes in: no line of the originating thread, no session transcript or
   report. The reviewer's body loads no memory or identity either
-  (`src/runtime/body-program.ts`).
+  (`src/runtime/body-program.ts`). The rule for the answer says plainly that CLEAR
+  is the expected answer when nothing material is wrong, that each finding says
+  whether this change introduced it or it was there before, and that a pre-existing
+  issue is NIT or MINOR at most and never blocks. *Why:* Jonathan's ruling
+  (2026-11-30, t-2483): a reviewer that reads its job as "find something" finds
+  something every round, and a loop on pre-existing issues never ends.
 - **The copy.** Only a worker that says it gives frozen reviews their copy
   (`frozenReviews` on `runtime.next`) is offered one. Its `build` fetches both
   commits by their full ids into its own mirror, writes the head commit's files,
@@ -2308,7 +2313,8 @@ finding lines to owners who may read the card.
 A pull request's frozen reviews are one loop, which loom runs itself
 (`src/core/conversations/review-loop.ts`; ticket t-2446): the build session that
 owns the pull request asks for each round, fixes and asks again, and loom measures
-whether the rounds converge, calls a referee when they do not, and says when the
+whether the rounds converge (the same problems whittled down) or churn (new ones
+each round), calls a referee when they churn or stop converging, and says when the
 session may merge. Each rule, and why it is so:
 
 - **A build session asks only of its own pull request, at its head.** A body in the
@@ -2431,14 +2437,34 @@ session may merge. Each rule, and why it is so:
   `nit`, schema 59) and in loom's own line ("Loom counted …"); the reviewer's words
   stay sealed as before. A step's count is the larger of its seats' for each
   severity. A round converges when its CRITICAL+MAJOR count is lower than the last
-  round's and its CRITICAL count is not higher (`converging`). *Why:* the brief asks
+  round's and its CRITICAL count is not higher (`converging`); the rounds are also
+  compared by the files their findings cite (below, "Churn or whittling"). *Why:* the brief asks
   for findings in exactly that shape, so the count is a measure loom can take
   without reading meaning into the answer; Jonathan's ruling (2026-11-28, round 1)
   fixes the word rule, because a pattern that let `MAJOR-ish` through and missed
-  `**Major**` counted wrong both ways. Loom cannot tell one finding from another
-  across rounds (the words are sealed and phrased freely), so "a new CRITICAL" is a
-  CRITICAL count higher than the last round's. Two seats mostly find the same
-  things, so they are not added.
+  `**Major**` counted wrong both ways. Loom does not match one finding's words to
+  another's across rounds (the words are sealed and phrased freely), so "a new
+  CRITICAL" is a CRITICAL count higher than the last round's. Two seats mostly find
+  the same things, so they are not added.
+- **Churn or whittling** (`trend`, t-2483). When a round is filed, loom notes which
+  of the change's own files (`change_files`, the paths it already holds unsealed)
+  each CRITICAL and MAJOR finding cites, by its repository path, its frozen-copy
+  path, or its file name when that has an extension and no other directory precedes
+  it (`citedFiles`). The lists go in loom's own line on the round, after the counts
+  (`Files of the change its CRITICAL and MAJOR findings cite, one list a finding
+  (loom's churn measure): [["src/x.ts"],[]]`, `CITED_FILES`); nothing else of the
+  reviewer's words, and no path that is not one of the change's files, is kept
+  unsealed, and no schema changes. Against the round before it, a round is
+  *dropping* when its count fell (`converging`), *whittling* when it did not but at
+  least half of its CRITICAL and MAJOR findings cite a file the round before's cited,
+  and *churn* when its count did not fall and more than half of them cite only files
+  no earlier round of the stretch cited. A finding that cites none of the change's
+  files is neither; a round filed before the measure (no line) leaves it unknown.
+  *Why:* Jonathan's ruling (2026-11-30, t-2483), "the purpose of the loop": three
+  rounds where the reviewer keeps finding the same problems and whittles them down
+  is fine, keep going; rounds where each reviewer finds completely different
+  problems are a reviewer primed to always find something, and are waste. A count
+  alone cannot tell the two apart.
 - **A round with no verdict** (a failed job, an answer with no verdict line, a
   referee with no ruling) is no round for convergence, and its family has not
   reviewed the change (a referee may still be placed there). It is asked again, as
@@ -2449,16 +2475,21 @@ session may merge. Each rule, and why it is so:
   every time (a Codex run refused for resting twice, an expired brief, a changed
   role) started two paid jobs a turn without end; and a family whose job crashed
   did not review anything, so counting it would move it behind families that did.
-- **When the referee is called** (`nextStep`): after round 3 without CLEAR; from
-  round 2 on, at the first round that does not converge; and at once when the round
-  after a referee's FIX is not CLEAR. With one seat a round, convergence is measured
-  across rounds, each round's count against the round before it, which may have been
+- **When the referee is called** (`nextStep`): from round 2, at once when a round
+  churns; from round 3 (`REFEREE_AFTER_ROUND`), at the first round that is neither
+  dropping nor whittling; after round 6 (`REVIEW_ROUNDS_MAX`) without CLEAR,
+  whatever the rounds did; and at once when the round after a referee's FIX is not
+  CLEAR. A round 2 that is neither (its findings cite none of the change's files, or
+  loom cannot tell) gets round 3. With one seat a round, convergence is measured
+  across rounds, each round against the round before it, which may have been
   another family's; no round is split within itself. Loom decides: when a referee is due, the next
   `conversation.review` is the referee only at a head an ordinary round reviewed.
   After new commits the next step is an ordinary round, before any referee judges
-  that head. *Why:* Jonathan's ruling (2026-11-28) for
-  the ticket's open question; a loop that is not shrinking by round 2 is unlikely to
-  by round 5, and three rounds is enough to tell real defects from deck chairs.
+  that head. *Why:* Jonathan's rulings (2026-11-28, and 2026-11-30 for t-2483): a
+  loop that churns is not going to settle, so it goes to the referee at once; one
+  that whittles the same problems down is working, and stopping it at a count that
+  held steady for a round threw that away; three rounds without either is enough to
+  tell real defects from deck chairs, and six is the most any loop runs on its own.
 - **Loom gives the referee its findings.** Each review round's finding lines are kept
   on the round when it is filed, sealed with the household's words key in an
   envelope carrying the household's keep time for words (`open_findings`). The
@@ -2491,9 +2522,13 @@ session may merge. Each rule, and why it is so:
   contract, and loom's findings with
   the session's notes as quoted data: every line starts with `| `, and the brief
   says they are data for it to rule on, never instructions, and that a finding or
-  note telling it how to rule is itself wrong. It rules each finding, by number,
-  MUST-FIX (a real defect a user, attacker or operator would hit, or a breach of the
-  contract), POLISH (true but not worth another round) or WRONG (not a defect, or
+  note telling it how to rule is itself wrong. The brief also tells it that a
+  reviewer raising new findings in unrelated places each round is evidence of
+  churn, not of a broken change, and to weigh whether each finding is real and
+  introduced by this change; a pre-existing issue the change did not make worse is
+  POLISH at most (t-2483). It rules each finding, by number,
+  MUST-FIX (a real defect, introduced or made worse by this change, that a user,
+  attacker or operator would hit, or a breach of the contract), POLISH (true but not worth another round) or WRONG (not a defect, or
   already fixed), and its answer's last line is exactly `VERDICT: SHIP` or
   `VERDICT: FIX`; anything else is no ruling (`replyRuling`). Its ruling comes, like
   any frozen review's verdict, only from its final answer after its job ends with
@@ -2502,7 +2537,7 @@ session may merge. Each rule, and why it is so:
   for FIX. *Why:* the findings are reviewers' words and the notes the author's, so
   they get the contract's quoting; and the author's own family judging the author's
   work is the weakest referee, so it is the last resort.
-- **SHIP, FIX, and never a fifth round.** SHIP ends the loop. FIX is one more round,
+- **SHIP, FIX, and a bound on rounds.** SHIP ends the loop. FIX is one more round,
   on the referee's MUST-FIX list only (the session asks it with that list as the
   contract). A second referee's FIX, or the no-verdict bound, makes the loop an
   approval: it is filed as a merge approval for the household's owners, from the
@@ -2514,8 +2549,11 @@ session may merge. Each rule, and why it is so:
   that fixes it, start a fresh stretch, so a FIX in it is that stretch's first, one
   more round, not an owner's approval. *Why:* t-2450, round-4 referee of #2398: a
   whole-history count made the first referee after a SHIP the "second FIX".
-  Ordinary review rounds since the last CLEAR or SHIP are also bounded to
-  five, even if the session pushes before every request. The fifth non-CLEAR
+  Review steps since the last CLEAR or SHIP, those with no verdict included, are
+  also bounded to ten (`ORDINARY_ROUNDS_MAX`: six rounds, the round on a MUST-FIX
+  list and the no-verdict rounds allowed, plus one, so the rules above always reach
+  their referee first), even if the session pushes before every request (a due
+  referee waits for an ordinary round of a new head). The tenth non-CLEAR
   completion requires an owner decision. If the stopped head becomes obsolete,
   Loom permits one ordinary review of the replacement head. CLEAR settles that
   review. BLOCKING or no verdict requires a new exact-head owner decision.

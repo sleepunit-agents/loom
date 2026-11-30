@@ -472,9 +472,13 @@ Finding lines start with a whole severity word, optionally after Markdown list,
 number, heading or emphasis marks. Explicit none lines do not count. The referee's
 quoted findings payload (including labels, notes and quoting) is at most 16,000
 characters; an oversized payload ends the loop with an owner approval and its
-reason, without dropping findings or starting a referee. Five ordinary rounds
-since the last CLEAR also end in owner approval if the fifth is not CLEAR, even
-when the head changes before every request. Cards name the reviewed head and say
+reason, without dropping findings or starting a referee. A round churns when its
+CRITICAL+MAJOR count did not drop and most of those findings cite files of the
+change no earlier round's did; it whittles when at least half cite a file the round
+before's did. Churn calls the referee from round 2; a round that neither drops nor
+whittles calls it from round 3; six rounds call it whatever they did (t-2483). Ten
+review steps since the last CLEAR also end in owner approval if the tenth is not
+CLEAR, even when the head changes before every request. Cards name the reviewed head and say
 when it moved; a failed card write sends truthful failure mail and leaves the
 result pending for delivery retry. Busy
 capable families remain awaited. Schema step 59 contains these unshipped additions;
