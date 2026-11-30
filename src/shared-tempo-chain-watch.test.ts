@@ -1,7 +1,7 @@
 /** t-2466: an agent on its member's chain sets its own once-only watch on a pull request or a job, woken in that loom
  * conversation when it ends, and reads the approval cards it filed and how they were answered. Through the real Root;
  * every person, body and word here is fictional. */
-import {afterEach,expect,it} from 'vitest';
+import {afterEach,expect,it,vi} from 'vitest';
 import {and,eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
@@ -9,7 +9,7 @@ import {wakeFacts} from './core/conversations/wakes.js';
 import {mergeTargetFor} from './apps/merge-target.js';
 import {canonicalWatch} from './core/tempo/triggers.js';
 import {handoffWatchId,setHandoffWatch} from './core/conversations/wakes.js';
-import {LOOM_WATCH_OWN_JOB_REFUSAL} from './shared-place-triggers.js';
+import {LOOM_WATCH_ENDED_REFUSAL,LOOM_WATCH_OWN_JOB_REFUSAL} from './shared-place-triggers.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
@@ -127,6 +127,9 @@ it('stops a watch on the write that takes its record away, before that record en
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'stopped',enabled:false});
  const stoppedAt=f.db.select().from(s.triggerLog).where(and(eq(s.triggerLog.trigger,id),eq(s.triggerLog.event,'stopped'))).all();
  expect(stoppedAt).toHaveLength(1);
+ // alice is told it is the watch that stopped, not some schedule of hers.
+ const notice=f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'),eq(s.inbox.sourceId,`place-trigger-stopped:${id}:unread`))).get();
+ expect(notice?.words).toBe('A watch was stopped and did not fire: its member no longer reads what it watches. Its note, in the words of whoever set it and not loom\'s: "Wake me when it ends"');
  // Its end, much later, adds nothing alice reads: no second stop, no event, no further notice.
  f.clock.advance(3_600_000);
  f.db.update(s.jobs).set({state:'failed',endedAt:at(f)}).where(eq(s.jobs.id,'other-job')).run();
@@ -395,4 +398,73 @@ it('files no merge card on the chain from a project-less conversation for a chan
  // A chain turn's card with no project, from before, is not this conversation's to act on either.
  const loose=f.root.services.approvals.request({...request,agent:'art',askedFrom:boards.conversation,actingFor:'art',member:'alice',project:null,conversation:boards.conversation});
  expect((await post(f,'/api/approvals/withdraw','loose-withdraw',{id:loose.id},token)).status).toBe(403);
+});
+
+it('refuses a chain turn\'s watch on a pull request the member does not read or one already ended, and an outside word\'s job watch',async()=>{
+ const f=await bodyFixture(clean);
+ // alice is in pond, not in `other`, and the change is no agent's of hers: nothing lets her read it.
+ addPump7(f,{project:'other',agent:null});
+ const other=f.root.services.comms!.threads.open({member:'alice',agent:'art',project:'pond',title:'Other work'});
+ bodyFor(f,'other-job',other.conversation,'o');
+ await f.send('Tell me when #7 merges.','start');
+ // Set-time: a pull request alice does not read is refused by the door, as a missing one is, telling nothing of it.
+ const hidden=await post(f,'/api/tempo/set','hidden-pr',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7));
+ expect(hidden.status).toBe(403);expect(await hidden.json()).toEqual({ok:false,code:'denied',message:'Permission denied'});
+ const missing=await post(f,'/api/tempo/set','missing-pr',watch(f.thread.conversation,'pull-request','change-end:github:fictional/pump#8'));
+ expect(missing.status).toBe(403);expect(await missing.json()).toEqual({ok:false,code:'denied',message:'Permission denied'});
+ // One she reads that has merged already has no end left to wake on.
+ f.db.update(s.changes).set({project:'pond',agent:'art',state:'merged'}).where(eq(s.changes.id,PUMP7)).run();
+ const ended=await post(f,'/api/tempo/set','ended-pr',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7));
+ expect(ended.status).toBe(400);expect(await ended.text()).toContain(JSON.stringify(LOOM_WATCH_ENDED_REFUSAL).slice(1,-1));
+ // Mail on an outside account's word bound to the turn: a job watch is refused as a pull-request watch is.
+ const outside=f.root.services.conversations.send({conversation:f.thread.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'guest',fromKind:'schedule',fromId:'a-schedule',words:'x',onWordKind:'outside',onWord:'discord:guest'});
+ f.db.update(s.inbox).set({job:'job'}).where(eq(s.inbox.id,outside.id)).run();
+ const job=await post(f,'/api/tempo/set','outside-job',watch(f.thread.conversation,'job','job:other-job'));
+ expect(job.status).toBe(403);expect(await job.text()).toContain('not working for the agent\'s owners sets and changes no schedule');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.conversation,f.thread.conversation)).all()).toHaveLength(0);
+});
+
+it('keeps a bridge direct message\'s merge cards to the rule it had: a change in no project, on the member\'s word',async()=>{
+ const f=await bodyFixture(clean);
+ f.db.update(s.members).set({role:'owner'}).where(eq(s.members.id,'bob')).run();
+ addPump7(f,{project:null});
+ // alice's Discord direct message with art: a member's conversation in no project, but never on a loom chain.
+ const dm=f.root.services.conversations.open({agent:'art',venue:'discord',place:'fictional-dm',label:'alice DM',member:'alice'});
+ const token=bodyFor(f,'dm-job',dm.id,'d',null);
+ const said=f.root.services.conversations.send({conversation:dm.id,toKind:'agent',to:'art',source:'thread',fromKind:'person',fromId:'alice',words:'Ask me for the merge of #7.',onWordKind:'member',onWord:'alice'});
+ f.db.update(s.inbox).set({job:'dm-job'}).where(eq(s.inbox.id,said.id)).run();
+ const request={kind:'merge',target:mergeTargetFor(PUMP7,HEAD),what:'Merge fictional/pump#7',why:'Fictional.',ask:'Merge #7?',ifYes:'It is merged.',ifNo:'It stays open.'};
+ const filed=await post(f,'/api/approvals/request','dm-file',request,token);
+ expect(filed.status,await filed.clone().text()).toBe(200);
+ const id=(await filed.json()).value.id as string;
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.id,id)).get()).toMatchObject({project:null,conversation:dm.id,member:'alice'});
+ const listed=await post(f,'/api/approvals/mine','dm-mine',{},token);
+ expect((await listed.json()).value.cards.map((c:{id:string})=>c.id)).toEqual([id]);
+});
+
+it('reads one page of a project-less conversation\'s cards off the chain, however many merge cards it holds',async()=>{
+ const f=await bodyFixture(clean);
+ f.db.update(s.members).set({role:'owner'}).where(eq(s.members.id,'bob')).run();
+ addPump7(f);
+ const quiet=f.root.services.comms!.threads.open({member:'alice',agent:'art',title:'Quiet'});
+ const token=bodyFor(f,'quiet-job',quiet.conversation,'u',null);
+ const wake=f.root.services.conversations.send({conversation:quiet.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'nobody-asked',fromKind:'schedule',fromId:'a-schedule',words:'Look around.'});
+ f.db.update(s.inbox).set({job:'quiet-job'}).where(eq(s.inbox.id,wake.id)).run();
+ const request={kind:'merge',target:mergeTargetFor(PUMP7,HEAD),what:'Merge fictional/pump#7',why:'Fictional.',ask:'Merge #7?',ifYes:'It is merged.',ifNo:'It stays open.'};
+ // Its one card a chain-less turn reads (no merge card, no project), older than 500 merge cards it acts on none of.
+ const first=f.root.services.approvals.request({...request,kind:'command',target:'npm test',agent:'art',askedFrom:quiet.conversation,actingFor:'art',member:'alice',project:null,conversation:quiet.conversation});
+ const row=f.db.select().from(s.approvals).where(eq(s.approvals.id,first.id)).get()!;
+ const read=async(key:string)=>{
+  // The pages of approvals read: each a statement over the approvals table with a limit.
+  const prepared=vi.spyOn(f.db.$client,'prepare');
+  const listed=await post(f,'/api/approvals/mine',key,{},token);
+  const reads=prepared.mock.calls.filter(([sql])=>/from "approvals"/.test(String(sql))&&/ limit /.test(String(sql))).length;prepared.mockRestore();
+  expect(listed.status,await listed.clone().text()).toBe(200);
+  expect((await listed.json()).value.cards.map((c:{id:string})=>c.id)).toEqual([first.id]);
+  return reads;
+ };
+ const alone=await read('quiet-mine-alone');
+ for(let i=0;i<500;i++)f.db.insert(s.approvals).values({...row,id:`merge-${i}`,kind:'merge',target:request.target,project:'pond',askedAt:new Date(Date.parse(row.askedAt)+(i+1)*1000).toISOString()}).run();
+ // Ten more pages of 50 would be read, and dropped, if the database were not asked to leave the merge cards out.
+ expect(await read('quiet-mine-many')).toBe(alone);
 });

@@ -102,7 +102,7 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
     lapsed(t, reason) {
       const how = t.conversation ? options.placeObserves?.(t) : undefined;
       for (const member of how?.tell ?? []) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: `place-trigger-stopped:${t.id}:unread`, fromKind: 'schedule',
-        words: `A schedule was stopped and did not fire: ${reason}. Its note, in the words of whoever set it and not loom's: ${JSON.stringify(t.note)}`, refs: [t.id] });
+        words: `A watch was stopped and did not fire: ${reason}. Its note, in the words of whoever set it and not loom's: ${JSON.stringify(t.note)}`, refs: [t.id] });
     },
     program: options.program,
     operation(name, t, occurrence) {
