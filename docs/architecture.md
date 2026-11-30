@@ -60,10 +60,14 @@ the running program over a socket only the home's OS user can open.
 The secret holder is one child process at a time. An exchange with it that outlives its five
 seconds, or a crash, retires that child: it is killed and joined at its OS exit, and the next
 secret call starts a fresh one on the same private directory, no sooner than a second after
-the last start. The fresh child must present the fingerprint key loom started with. Each failed
-secret use is logged with its reason (never the value); a run of source failures raises one
-notice for the owners ("Jobs can't read their credentials"), settled when a read comes back
-(`src/pieces/secrets/private-inputs.ts`, t-2465).
+the last start (doubling after each start that fails, up to a minute). The fresh child must
+present the fingerprint key loom started with, and takes no call before it has: calls made
+meanwhile wait on its start, and one that fails the check is retired unused. Each failed secret
+use is logged with its reason, never the value (`src/pieces/secrets/private-inputs.ts`). Jobs
+that fail one after another at the worker's input stage (exit 21), whatever the cause, raise one
+notice for the owners ("Jobs can't read their credentials"), read from the jobs' ends so that a
+notice that could not be written is raised at the next failure; a job that gets past that stage
+settles it (`src/runtime/input-notice.ts`, t-2465). Their retries wait minutes, not seconds.
 
 `program.json` says where things are and what this installation is given. It does not say
 who is in the household. Members, owners and agents are rows in `loom.db` and are read from

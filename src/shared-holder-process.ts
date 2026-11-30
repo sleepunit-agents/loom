@@ -9,6 +9,9 @@ const failed=()=>new Error('Shared secret holder unavailable');
 /** The soonest a new child is started after the one before it, so a child that fails on start is not
  * forked in a tight loop. A call that comes sooner is refused, as it would have been before. */
 export const HOLDER_RESTART_MS=1000;
+/** Each start that fails doubles the wait before the next, up to this: a fault that does not pass (a store that
+ * will not open, a key that is not loom's) is not one fork a second for as long as jobs keep asking. */
+export const HOLDER_RESTART_MAX_MS=60_000;
 /** One child and its channel. A channel is never reconnected or retried (shared-holder-channel.ts): a lost,
  * timed-out or malformed exchange retires it, and its child is killed and joined at its OS close. */
 function launch(directory:string,clock:Clock){
@@ -38,13 +41,15 @@ function launch(directory:string,clock:Clock){
   try{if(fault)terminate();try{await client.close();}catch{fault=true;terminate();}await done;}
   finally{cancelKill();child.off('disconnect',lost);child.off('error',error);}
  });}
- return {client,done,close,get healthy(){return !fault&&!exited;},get fault(){return fault;},terminate};
+ /** Refused by its owner: no call is sent to it again, and it is killed and joined at its OS close. */
+ function retire(){fault=true;terminate();}
+ return {client,done,close,get healthy(){return !fault&&!exited;},get fault(){return fault;},terminate,retire};
 }
 type Child=ReturnType<typeof launch>;
 export async function startSharedHolder(directory:string,clock:Clock,options:{note?(line:string):void}={}){
  if(!isAbsolute(directory)||directory.includes('\0'))throw failed();
  const note=(line:string)=>{try{options.note?.(line);}catch{}};
- let current:Child=launch(directory,clock),startedAt=clock.now(),closed=false,starting:Promise<Child>|undefined;
+ let current:Child=launch(directory,clock),startedAt=clock.now(),failedStarts=0,closed=false,starting:Promise<Child>|undefined;
  let fingerprintKey:Uint8Array;
  try{
   fingerprintKey=await current.client.ready;
@@ -57,9 +62,9 @@ export async function startSharedHolder(directory:string,clock:Clock,options:{no
   * since the secret writer was made with that. Nothing is adopted and no channel is reused. */
  function child():Promise<Child>{
   if(closed)return Promise.reject(failed());
-  if(current.healthy)return Promise.resolve(current);
   if(starting)return starting;
-  if(clock.now()-startedAt<HOLDER_RESTART_MS)return Promise.reject(failed());
+  if(current.healthy)return Promise.resolve(current);
+  if(clock.now()-startedAt<Math.min(HOLDER_RESTART_MS*2**failedStarts,HOLDER_RESTART_MAX_MS))return Promise.reject(failed());
   const dead=current;
   return starting=(async()=>{
    try{
@@ -70,19 +75,24 @@ export async function startSharedHolder(directory:string,clock:Clock,options:{no
     try{await Promise.race([dead.done,new Promise<never>((_yes,no)=>{cancel=clock.at(clock.now()+5000,()=>no(failed()));})]);}finally{cancel();}
     if(closed)throw failed();
     note('Secret holder child stopped answering; starting a new one');
-    const next=launch(directory,clock);current=next;startedAt=clock.now();
+    // The new child takes calls only once its fingerprint key is proven the first one's: until then every
+    // call waits on this start, and a child that fails it is retired, never sent a call. It becomes `current`
+    // either way, so that the next start, and close, join it at its OS close.
+    const next=launch(directory,clock);startedAt=clock.now();
+    const refuse=()=>{next.retire();current=next;failedStarts=Math.min(failedStarts+1,16);return failed();};
     let fresh:Uint8Array|undefined;
-    try{fresh=await next.client.ready;}catch{next.terminate();throw failed();}
+    try{fresh=await next.client.ready;}catch{throw refuse();}
     try{
-     if(closed||!next.healthy||fresh.byteLength!==key.byteLength||!timingSafeEqual(fresh,key)){next.terminate();note('Secret holder restart refused: the new child is not the one loom started with');throw failed();}
+     if(closed||!next.healthy||fresh.byteLength!==key.byteLength||!timingSafeEqual(fresh,key)){note('Secret holder restart refused: the new child is not the one loom started with');throw refuse();}
     }finally{fresh.fill(0);}
+    current=next;failedStarts=0;
     note('Secret holder child restarted');
     return next;
    }finally{starting=undefined;}
   })();
  }
  // A healthy child takes the call at once, so its deadline counts from the call, as it always has.
- const use=<T>(work:(client:Child['client'])=>Promise<T>):Promise<T>=>!closed&&current.healthy?work(current.client):child().then(found=>work(found.client));
+ const use=<T>(work:(client:Child['client'])=>Promise<T>):Promise<T>=>!closed&&!starting&&current.healthy?work(current.client):child().then(found=>work(found.client));
  const holder:RecoverableSecretMutations={
   set:(who,name,value,mode)=>use(client=>client.holder.set(who,name,value,mode)),
   remove:(who,name)=>use(client=>client.holder.remove(who,name)),

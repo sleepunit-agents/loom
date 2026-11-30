@@ -19,6 +19,7 @@ import { finishProgramFiring, logTrigger } from '../core/tempo/triggers.js';
 import type { AdmitInbox } from '../core/tempo/settle.js';
 import { wakePlaceTriggers } from '../core/tempo/tempo.js';
 import { BODY_EXIT, LOOM_EXIT, WORKER_EXIT, type WorkerExitBy } from './job-exit.js';
+import { noteInputOutcome } from './input-notice.js';
 import { claimedJobStates, jobUnended, unendedJobStates } from '../core/data/job-states.js';
 import { CONTACT_PROBE_MS, REPORT_MS, SILENCE_MS, WORKER_FAILURE_OBSERVATION_MS } from './silence.js';
 import { LOG_TAIL_MAX } from './log-tail.js';
@@ -415,6 +416,8 @@ export class Jobs {
       const job = this.end(before, failed ? 'failed' : 'done',
         { exitCode, exitBy: exitBy ?? null, logTail: this.keepText(before) ? logTail.slice(-LOG_TAIL_MAX) : null, endedAt: at, ...(unsettled ? { endedNote: UNSETTLED_NOTE } : {}),
           failedReason: reason, failedDetail: reason && Object.keys(detail).length ? detail : null, limitedUntil });
+      // A run of jobs failing at their input stage tells the owners once; one getting past it settles that (t-2465).
+      noteInputOutcome(this.db, this.now, job);
       if (progressed) { this.db.update(inbox).set({ job: null }).where(and(eq(inbox.job, id), eq(inbox.state, 'waiting'))).run(); return { job }; }
       // The same job would fail the same way: its mail stays with it, as when a chain runs out of attempts.
       // A limit is tried again at the normal backoff: its account is held (limitedUntil, above), not the job.

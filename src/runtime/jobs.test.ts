@@ -5,6 +5,7 @@ import { createDataSchema } from '../core/data/database.js';
 import { Conversations } from '../core/conversations/index.js';
 import { agents, members, projects, triggers, boxes, agentModels, agentRunSettings, conversations, inbox, jobNeeds, jobs, modelAccounts, modelAccountWindows, threads as threadRows } from '../core/data/schema.js';
 import { Jobs, QUEUE_DEADLINE_MS, INPUT_RETRY_MS, agentMailAdmission } from './jobs.js';
+import { INPUT_FAILURE_NOTICE, INPUT_FAILURE_NOTICE_AFTER } from './input-notice.js';
 import { BODY_EXIT, LOOM_EXIT, WORKER_EXIT, exitStage } from './job-exit.js';
 import { LIMIT_HOLD_MAX_MS, RATE_LIMIT_HOLD_MS, USAGE_LIMIT_HOLD_MS } from './limit-hold.js';
 import { FakeClock } from '../core/clock.js';
@@ -675,4 +676,55 @@ it('tries a limit again at the normal backoff and holds the attempt\'s account u
   }
   // A job with no account (never placed on one) holds nothing.
   expect(failedRun(fixture(), { reason: 'usage-limit', resetsAt: iso(60_000) }).job.limitedUntil).toBeNull();
+});
+/** t-2465: jobs failing one after another at their input stage tell the owners once, whatever the cause; one
+ * getting past it settles that. Read from the jobs' ends, so a notice that could not be written is raised later. */
+function inputRun(f: ReturnType<typeof fixture>) {
+  let n = 0;
+  // Each job its own conversation, so that every one is a first attempt rather than a retry of the last.
+  const start = () => {
+    const c = f.comms.open({ agent: 'art', venue: 'wake', place: `run-${++n}`, label: 'Run', project: 'pond', member: null });
+    f.comms.send({ toKind: 'agent', to: 'art', conversation: c.id, source: 'trigger', fromKind: 'agent', fromId: 'art', words: 'Hello' });
+    const job = f.runtime.admit(c.id)!; expect(f.runtime.claim(job.id, 'worker')).toBeDefined(); return job.id;
+  };
+  const end = (exitCode: number, exitBy: 'worker' | 'body') => { const id = start(); if (exitBy === 'body') f.runtime.started(id, 'worker', 'image'); f.tick(1000); f.runtime.finish(id, 'worker', exitCode, '', exitBy); };
+  const input = () => end(WORKER_EXIT.input, 'worker');
+  const notices = () => f.db.select().from(inbox).where(eq(inbox.source, 'notice')).all().filter(row => row.sourceId?.startsWith(INPUT_FAILURE_NOTICE));
+  return { end, input, notices };
+}
+it('raises one notice for the owners after a run of jobs fail at their input stage, and settles it when one gets past', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  // A failure at another worker stage says nothing either way about the inputs.
+  r.end(WORKER_EXIT.build, 'worker');
+  expect(r.notices()).toEqual([]);
+  r.input();
+  expect(r.notices()).toMatchObject([{ toKind: 'person', to: 'owner', state: 'waiting', words: "Jobs can't read their credentials" }]);
+  r.input(); r.input();
+  expect(r.notices()).toHaveLength(1);
+  r.end(0, 'body');
+  expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
+  // The run is over: it takes a new run for a new notice.
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices().filter(row => row.state === 'waiting')).toEqual([]);
+  r.input();
+  expect(r.notices().filter(row => row.state === 'waiting')).toHaveLength(1);
+});
+it('a job that reached its body breaks the run, so failures on either side of it raise nothing', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  r.end(BODY_EXIT.stopped + 1, 'body');
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toEqual([]);
+});
+it('a notice that could not be sent when the run reached its length is sent at the next input failure, once', () => {
+  const f = fixture(), r = inputRun(f);
+  f.db.update(members).set({ role: 'member' }).where(eq(members.id, 'owner')).run();
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toEqual([]);
+  f.db.update(members).set({ role: 'owner' }).where(eq(members.id, 'owner')).run();
+  r.input();
+  expect(r.notices()).toHaveLength(1);
+  r.input();
+  expect(r.notices()).toHaveLength(1);
 });

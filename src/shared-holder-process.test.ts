@@ -63,3 +63,42 @@ it('starts a fresh holder after a read outlives its deadline, so reads come back
  expect(Buffer.from(await served).toString()).toBe('value-bytes');
  expect(fork).toHaveBeenCalledTimes(2);
 });
+/** t-2465 review: a fresh child takes no call before its fingerprint key is proven the first one's, and one that
+ * fails that proof is retired at once: a call made while it starts, or after it is refused, never reaches it. */
+it('sends no call to a fresh holder before its key is checked, nor to one whose key is wrong',async()=>{
+ const clock=new FakeClock(),pairs:ReturnType<typeof holderChannelPair>[]=[],reads:number[]=[];
+ vi.mocked(fork).mockImplementation((()=>{
+  const pair=holderChannelPair(),index=pairs.length;pairs.push(pair);
+  Object.assign(pair.parent,{kill:vi.fn(()=>true)});
+  if(index>0)pair.child.on('message',(raw:{seq:number;op:string})=>{if(raw.op==='read'){reads.push(index);pair.child.send({op:'result',seq:raw.seq,ok:true,value:Buffer.from('value-bytes')},()=>{});}});
+  // The first child is ready at once; the second waits to be told, and then shows a key that is not the first one's.
+  if(index===0)queueMicrotask(()=>pair.child.send({op:'ready',key:Buffer.alloc(32,3)},()=>{}));
+  return pair.parent as unknown as ReturnType<typeof fork>;
+ }) as unknown as typeof fork);
+ const owner=await startSharedHolder('/private/home/secret-holder',clock);
+ const stalled=expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');clock.advance(5000);await stalled;
+ pairs[0].parent.emit('close',null,'SIGKILL');clock.advance(1000);
+ const first=owner.source.read('TOKEN'),firstRefused=expect(first).rejects.toThrow('unavailable');
+ for(let i=0;i<20;i++)await Promise.resolve();
+ expect(fork).toHaveBeenCalledTimes(2);
+ // The fresh child has not shown its key: a second call waits on its start rather than going to it.
+ const second=owner.source.read('TOKEN'),secondRefused=expect(second).rejects.toThrow('unavailable');
+ for(let i=0;i<20;i++)await Promise.resolve();
+ expect(reads).toEqual([]);
+ pairs[1].child.send({op:'ready',key:Buffer.alloc(32,9)},()=>{});
+ await firstRefused;await secondRefused;
+ expect((pairs[1].parent as unknown as {kill:ReturnType<typeof vi.fn>}).kill).toHaveBeenCalledWith('SIGKILL');
+ // Refused, and not yet at its OS close: still never sent a call.
+ await expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');
+ expect(reads).toEqual([]);
+ pairs[1].parent.emit('close',null,'SIGKILL');
+ // A start that failed doubles the wait before the next one: one second later is still too soon.
+ clock.advance(1000);await expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');expect(fork).toHaveBeenCalledTimes(2);
+ clock.advance(1000);
+ const third=owner.source.read('TOKEN');
+ for(let i=0;i<20;i++)await Promise.resolve();
+ expect(fork).toHaveBeenCalledTimes(3);
+ pairs[2].child.send({op:'ready',key:Buffer.alloc(32,3)},()=>{});
+ expect(Buffer.from(await third).toString()).toBe('value-bytes');
+ expect(reads).toEqual([2]);
+});

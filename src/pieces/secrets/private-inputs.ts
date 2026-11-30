@@ -9,8 +9,6 @@ import {jobs,secretUses,secretWriteJournal,agentHouseSecrets,secretRequests} fro
 import type {SecretValueSource} from './role.js';
 import {SecretRequests,startupRequestId} from './requests.js';
 import {secretName,isHouseSecretAlias,secretValueSize} from './input.js';
-import {Conversations,lateMailWaits} from '../../core/conversations/index.js';
-import {householdOwners} from '../../shared-sharing.js';
 export class PrivateInputError extends Error {
  constructor(readonly code:'denied'|'conflict'|'unavailable'){super('Private secret input unavailable');}
 }
@@ -21,14 +19,9 @@ export class PrivateInputError extends Error {
 export interface SecretHandOff {job:string;secret:string;attempt:string;request?:string;standing():boolean}
 const failed=(code:'denied'|'conflict'|'unavailable'='unavailable')=>new PrivateInputError(code);
 /** Why one use failed, in loom's own words. Never the value, and nothing read from it. */
-type FailedUse='no-source'|'not-current'|'too-many'|'no-job'|'denied'|'conflict'|'source-failed'|'deadline'|'not-bytes'|'late'|'size'|'capture';
-/** The failures that are the secret source's own, not the job's or its grant's. */
-const SOURCE_FAILURES:ReadonlySet<FailedUse>=new Set(['source-failed','deadline','not-bytes']);
-/** How many source failures in a row raise the owners' notice. One slow read is not news; a run of them is. */
-export const SECRET_SOURCE_NOTICE_AFTER=3;
-/** The owners' notice that jobs cannot read their credentials. One key: it is settled and retired when a read
- * comes back, so the next outage raises a new one, and one left waiting by a restart is settled then. */
-export const SECRET_SOURCE_NOTICE='secret-source-failing';
+type FailedUse='no-source'|'closed'|'busy'|'not-current'|'too-many'|'no-job'|'denied'|'conflict'|'source-failed'|'deadline'|'not-bytes'|'late'|'size'|'capture';
+/** Jobs that fail one after another for want of their inputs tell the owners from the jobs' ends, whatever the
+ * cause (runtime/input-notice.ts); this engine says why each use failed. */
 export interface SecretPrivateInputsOptions {
  /** One line per failed use, for the service log. Defaults to standard error. */
  note?(line:string):void;
@@ -46,10 +39,6 @@ export class SecretPrivateInputs {
   this.note=options.note??(line=>{process.stderr.write(line+'\n');});
  }
  private readonly note:(line:string)=>void;
- /** Source failures since the last read that came back (t-2465). */
- private sourceFailures=0;
- /** Whether a notice of failing reads may be waiting: one raised here, or one left by an earlier run. */
- private noticeMayWait=true;
  /** The worker's grant to fetch the house's repository with this secret, asking for it when it has not been asked. */
  programGrant(job:string,secret:string){if(this.closed)throw failed();return this.commit(()=>this.requests.grantAtStart(job,[secret],true));}
  repositoryGrant(job:string,secret:string){if(this.closed)throw failed();return this.commit(()=>this.requests.grantAtStart(job,[secret],true,'repository'));}
@@ -71,7 +60,7 @@ export class SecretPrivateInputs {
   });
  }
  dispatch<T>(input:SecretHandOff,current:()=>boolean,capture:(id:string,bytes:Uint8Array)=>T):Promise<T>{
-  if(this.closed||this.active.size>=1024||this.db.$client.inTransaction){this.failedUse(input,undefined,this.closed?'not-current':'too-many');return Promise.reject(failed());}
+  if(this.closed||this.active.size>=1024||this.db.$client.inTransaction){this.failedUse(input,undefined,this.closed?'closed':this.active.size>=1024?'too-many':'busy');return Promise.reject(failed());}
   let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;
   const work=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});this.active.add(work);void work.finally(()=>this.active.delete(work)).catch(()=>{});
   void this.perform(input,current,capture).then(resolve,reject);return work;
@@ -104,8 +93,6 @@ export class SecretPrivateInputs {
   void read.catch(()=>{});
   try{
    const value=await Promise.race([read,deadline]);
-   // The source answered: whatever happens to this use now, reads are working.
-   this.sourceAnswered();
    if(this.clock.now()>=deadlineAt){reason='late';throw failed('denied');}
    if(!permitted()){reason='denied';throw failed('denied');}
    if(!secretValueSize(value.byteLength)){reason='size';throw failed('denied');}
@@ -119,8 +106,9 @@ export class SecretPrivateInputs {
   }catch{
    // Failure means no completed recipient acknowledgement, never proof that
    // no bytes escaped. Started/failed/released IDs never dispatch again.
-   this.commit(()=>this.db.update(secretUses).set({state:'failed'}).where(and(eq(secretUses.id,id),eq(secretUses.state,'started'))).run());
-   this.failedUse(input,id,reason);
+   // The reason is logged even when the audit row cannot be written: an IO stall can take both at once.
+   try{this.commit(()=>this.db.update(secretUses).set({state:'failed'}).where(and(eq(secretUses.id,id),eq(secretUses.state,'started'))).run());}
+   finally{this.failedUse(input,id,reason);}
    throw failed();
   }finally{expired=true;cancel();if(owned){owned.fill(0);this.bytes.delete(owned);}}
  }
@@ -133,35 +121,9 @@ export class SecretPrivateInputs {
    this.db.update(secretUses).set({state:'released'}).where(eq(secretUses.id,id)).run();this.delivered.delete(id);
   });
  }
- /** Log why one use failed, and count it when it was the source's own failure. Never throws. */
+ /** Log why one use failed. Never the value, and never throws. */
  private failedUse(input:SecretHandOff,id:string|undefined,reason:FailedUse){
   try{this.note(`loom: secret use ${id??'(none)'} of ${input.secret} for job ${input.job} failed: ${reason}`);}catch{}
-  if(!SOURCE_FAILURES.has(reason)||this.closed)return;
-  this.sourceFailures++;
-  if(this.sourceFailures!==SECRET_SOURCE_NOTICE_AFTER)return;
-  try{
-   this.commit(()=>{
-    const mail=new Conversations(this.db,()=>new Date(this.clock.now()).toISOString(),lateMailWaits);
-    for(const owner of householdOwners(this.db))mail.send({toKind:'person',to:owner,member:owner,source:'notice',sourceId:SECRET_SOURCE_NOTICE,fromKind:'unknown',
-     words:'Jobs can\'t read their credentials',
-     why:`Loom's secret store failed ${this.sourceFailures} reads in a row (last: ${reason}), so jobs that need a credential fail before they start. This notice clears itself when a read comes back.`});
-   });
-   this.noticeMayWait=true;
-   this.note(`loom: secret source failed ${this.sourceFailures} reads in a row; owners notified`);
-  }catch{try{this.note('loom: secret source failing; owners could not be notified');}catch{}}
- }
- /** A read came back from the source: the run of failures is over, and a waiting notice of it is settled. */
- private sourceAnswered(){
-  const had=this.sourceFailures;this.sourceFailures=0;
-  if(!this.noticeMayWait||this.closed)return;
-  try{
-   this.commit(()=>{
-    const mail=new Conversations(this.db,()=>new Date(this.clock.now()).toISOString(),lateMailWaits);
-    mail.resolveSource('notice',SECRET_SOURCE_NOTICE,'Secret reads are working again');mail.retireNotice(SECRET_SOURCE_NOTICE);
-   });
-   this.noticeMayWait=false;
-   if(had)this.note(`loom: secret source answered again after ${had} failed reads`);
-  }catch{}
  }
  private available(current:()=>boolean){if(this.closed)return false;try{return current()===true;}catch{return false;}}
  close(){if(this.closing)return this.closing;this.closed=true;this.delivered.clear();for(const bytes of this.bytes)bytes.fill(0);return this.closing=Promise.allSettled([...this.active]).then(()=>{});}
