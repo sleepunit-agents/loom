@@ -9,7 +9,7 @@ import { handoffDeadline, handoffEnvelope } from './handoff-words.js';
 import { contractDeadline, openReviewContract } from './review-contract.js';
 import type { WordsKey } from './words.js';
 
-export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/^\s*(?:[-*]\s+)?(?:F\d+:\s*)?(?:MUST-FIX|POLISH|WRONG)(?=[\s,:]|$)/.test(line));
+export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/^\s*(?:[-*]\s+)?(?:(?:F\d+|\*\*F\d+\*\*)(?:\s*[:—–-]\s*|\s+))?(?:MUST-FIX|POLISH|WRONG)(?=[\s,:]|$)/.test(line));
 
 /** Each seat keeps only its own lines. Old referee rounds can still have their answer in the sealed result mail. */
 export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string,change:string,through:number,latestOnly:boolean,retain?:(at:number)=>void,scope?:{member:string|null;agent:string;project:string|null}){

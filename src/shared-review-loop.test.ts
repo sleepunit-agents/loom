@@ -212,7 +212,8 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  const mustFix=await round(f,{contract:'MUST-FIX: src/pump.ts:10 a real defect.'},blocking(1),'mf');
  expect(mustFix.receipt.kind).toBe('review');
  expect(mustFix.words).toContain('loom calls a referee next. The round on the referee\'s MUST-FIX list was not CLEAR.');
- const second=await round(f,{},'VERDICT: FIX','ref-2');
+ const secondRulings=['F1 — MUST-FIX: the defect remains.', '**F2** MUST-FIX: retain the evidence.'];
+ const second=await round(f,{},[...secondRulings,'VERDICT: FIX'].join('\n'),'ref-2');
  expect(second.words).toContain('A second referee ruled FIX. Loom filed the merge as an approval for an owner and runs no further round');
  expect(second.words).not.toContain('ask conversation.review again');
  // The approval is the owner's: asked from the build session, for the head, pending.
@@ -223,6 +224,7 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
   body:JSON.stringify({query:'query($id:String!){loopApprovalEvidence(approval:$id){words}}',variables:{id}})});return (await resp.json()).data?.loopApprovalEvidence;};
  const owner=await evidence(bodyCredentials.member);
  expect(owner).toHaveLength(1);
+ for(const line of secondRulings)expect(owner[0].words).toContain(line);
  expect(owner[0].words).toContain('MUST-FIX src/pump.ts:10 a real defect.');
  expect(owner[0].words).toContain('- MAJOR src/pump.ts:10 the rate is wrong.');
  expect(owner[0].words).toContain('F2: POLISH, cosmetic only.');
