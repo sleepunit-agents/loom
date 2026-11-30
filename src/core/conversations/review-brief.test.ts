@@ -80,6 +80,8 @@ it('cuts a findings file over its bound, says from which finding in the file and
   expect(cut).toBeGreaterThan(1000);
   expect(file).toContain(`| F${cut - 1} (step 1, codex)`);expect(file).not.toContain(`| F${cut} (step 1, codex)`);
   expect(brief).toContain(`The file is cut at ${REFEREE_FINDINGS_BYTES} bytes: F${cut} to F2000 are not in it.`);
+  // The expired notice is never what a cut takes.
+  expect(file.startsWith('| Loom no longer holds the findings of step 1.\n')).toBe(true);
   expect(brief.split('\n').at(-1)).toContain('exactly `VERDICT: SHIP`');
 });
 

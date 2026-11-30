@@ -90,24 +90,20 @@ export interface RefereeBriefInput extends Omit<ReviewBriefInput, 'description'>
   /** How many review rounds the change has had. */
   rounds: number;
 }
-/** The findings file of a referee (REVIEW_FINDINGS): every finding, numbered, with the session's note under some, then the
- * expired notices, all as quoted data. At most REFEREE_FINDINGS_BYTES: a list that would be longer ends with loom's line
+/** The findings file of a referee (REVIEW_FINDINGS): the expired notices, then every finding, numbered, with the session's
+ * note under some, all as quoted data. At most REFEREE_FINDINGS_BYTES: a list that would be longer ends with loom's line
  * saying which findings are not in it, and `cut` names the first of them. Nothing is left out silently. */
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 export function refereeFindings(input: Pick<RefereeBriefInput, 'findings' | 'expired' | 'notes'>): { text: string; cut?: number } {
   const room = REFEREE_FINDINGS_BYTES - 400;
-  const parts: string[] = [];
-  let size = 0, cut: number | undefined;
+  // The expired notices first: a few short lines of loom's, so a cut never takes one.
+  const parts: string[] = input.expired.map(notice => quotedData(notice));
+  let size = parts.reduce((sum, part) => sum + utf8Bytes(part) + 1, 0), cut: number | undefined;
   for (const finding of input.findings) {
     const lines = [`F${finding.n} (step ${finding.step}${finding.family ? ', ' + finding.family : ''}): ${finding.line}`,
       ...(input.notes.has(finding.n) ? [`  The session's note on F${finding.n}: ${input.notes.get(finding.n)!.replace(/\s+/g, ' ')}`] : [])];
     const text = quotedData(lines.join('\n')), bytes = utf8Bytes(text) + 1;
     if (size + bytes > room) { cut = finding.n; break; }
-    parts.push(text); size += bytes;
-  }
-  for (const notice of input.expired) {
-    const text = quotedData(notice), bytes = utf8Bytes(text) + 1;
-    if (size + bytes > room) break;
     parts.push(text); size += bytes;
   }
   if (!parts.length && cut === undefined) parts.push(quotedData('(No finding line: the reviewers listed none in the shape loom reads.)'));
