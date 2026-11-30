@@ -1,5 +1,5 @@
 import {shellCommandRequest, shellCommandSpend} from './apps/shell-command-approval.js';
-import {parseMergeTarget} from './apps/merge-target.js';
+import {COMMIT,parseMergeTarget} from './apps/merge-target.js';
 import {changeAnswers} from './apps/changes-answers.js';
 import {requestApprovalWithRules} from './apps/approval-request.js';
 /** Work commands for an agent's own credential (a current body, or its terminal), never input-selected actors.
@@ -38,7 +38,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  const defaults=bodyOperationDefaults(current,hash,'body-work');
  const common={...defaults,may:(viewer:Viewer)=>!!current(viewer)||!!session(viewer),inputHash:(input:string,identity:Readonly<{actor:Viewer}>)=>{const bound=current(identity.actor);return hash(JSON.stringify(['body-work',bound?.job.id??(session(identity.actor)?'terminal:'+identity.actor.id:undefined),bound?.cv.id,bound?.cv.agent,bound?.cv.project,bound?.cv.member,input]));}};
  operations.register(operation({...defaults,name:'conversation.installAfterMerge',
-  input:z.object({number:z.number().int().positive(),head:z.string().regex(/^[0-9a-f]{40}$/)}).strict(),output:z.object({watch:z.string()}).strict(),
+  input:z.object({number:z.number().int().positive(),head:z.string().regex(COMMIT)}).strict(),output:z.object({watch:z.string()}).strict(),
   run(ctx,input){
    const work=current(ctx.viewer),chain=work&&jobMemberChain(db,work);
    if(!work||!chain||!ownerWoken(db,work.job))throw new OperationError('denied','An owner-started conversation chain is required');
