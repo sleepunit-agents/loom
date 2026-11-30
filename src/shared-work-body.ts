@@ -4,16 +4,16 @@ import {changeAnswers} from './apps/changes-answers.js';
 import {requestApprovalWithRules} from './apps/approval-request.js';
 /** Work commands for an agent's own credential (a current body, or its terminal), never input-selected actors.
  * Prepared settings/dangerous actions stay with their typed proposal producers. */
-import {eq} from 'drizzle-orm';
+import {and,asc,desc,eq,isNull} from 'drizzle-orm';
 import {z} from 'zod';
 import type {DataDatabase} from './core/data/database.js';
-import {approvals,changes} from './core/data/schema.js';
+import {approvalRecord,approvals,changes} from './core/data/schema.js';
 import {bodyOperationDefaults,type conversationBodyScope} from './core/conversations/body-scope.js';
 import {operation,OperationError,type Operations} from './core/operations/index.js';
 import {ASKED_FROM_TERMINAL,type approvalService} from './apps/approvals.js';
 import {approvalRuleKind,approvalTier,type approvalRulesService} from './apps/approval-rules.js';
 import {automaticAllowance,lastApprovalAnswer,LOOP_ALLOWANCE} from './apps/approval-answer.js';
-import {holds,rules as policyRules,workPrincipal,type Viewer} from './policy.js';
+import {addressee,holds,rules as policyRules,workPrincipal,type Viewer} from './policy.js';
 import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
 import {MESSAGE_WORDS_MAX} from './core/conversations/words.js';
@@ -52,12 +52,21 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    details: z.string().max(MESSAGE_WORDS_MAX).optional(),
  }).strict();
  const namedSpend = target.extend({id:z.string().min(1)}).strict();
- type Source={own:boolean;agent:string;conversation:string|null;askedFrom:string;actingFor:string;project:string|null;member:string|null};
+ type Source={own:boolean;agent:string;conversation:string|null;askedFrom:string;actingFor:string;project:string|null;member:string|null;chained:boolean};
  const source=(viewer:Viewer):Source=>{
   const bound=current(viewer);
-  if(bound){const {cv}=bound;return {own:false,agent:cv.agent,conversation:cv.id,askedFrom:cv.id,actingFor:workPrincipal(cv.agent,cv),project:cv.project,member:cv.member};}
+  if(bound){const {cv}=bound;return {own:false,agent:cv.agent,conversation:cv.id,askedFrom:cv.id,actingFor:workPrincipal(cv.agent,cv),project:cv.project,member:cv.member,chained:!!jobMemberChain(db,bound)};}
   const own=session(viewer);if(!own)throw new OperationError('denied','An agent\'s own credential is required');
-  return {own:true,agent:own.agent,conversation:null,askedFrom:ASKED_FROM_TERMINAL,actingFor:workPrincipal(own.agent,undefined),project:null,member:null};
+  return {own:true,agent:own.agent,conversation:null,askedFrom:ASKED_FROM_TERMINAL,actingFor:workPrincipal(own.agent,undefined),project:null,member:null,chained:false};
+ };
+ // A member's own conversation that belongs to no project (their Boards, and the sessions it hands off) works across
+ // the projects that member is in. On that member's chain (shared-place-mail.ts, jobMemberChain) its body holds a merge
+ // target in such a project as a project's conversation holds one in its own, and the card carries the change's project,
+ // as a terminal's does: never a project the member is not in, so the chain does no more than the member could (t-2466).
+ const memberReaches=(context:Source,project:string|null):project is string=>{
+  if(context.own||context.project!==null||context.member===null||project===null)return false;
+  const sharing=sharedSharing(db);
+  return Object.hasOwn(sharing.projects,project)&&holds(policyRules.project,addressee(context.member),{id:project},sharing);
  };
  // What a merge target is held to, for a rule read, a card filed and a card spent alike.
  // A repository loom reads (apps/changes.ts, `readsRepository`): in a conversation, this agent's change at
@@ -70,17 +79,17 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   const target=parseMergeTarget(value);
   if(target&&!readsRepository(db,target.repository))return {project:null};
   const row=target&&db.select().from(changes).where(eq(changes.id,target.change)).get();
-  if(!row||row.headCommit!==target!.head||row.agent!==context.agent||!context.own&&row.project!==context.project||open&&row.state!=='open')
+  if(!row||row.headCommit!==target!.head||row.agent!==context.agent||!context.own&&row.project!==context.project&&!(context.chained&&memberReaches(context,row.project))||open&&row.state!=='open')
    throw new OperationError('conflict',context.own?'Merge target is not this agent\'s own open change at that commit':'Merge target is not the current conversation change');
-  return {change:row,project:context.own?row.project:context.project};
+  return {change:row,project:context.own?row.project:context.project??row.project};
  };
  // The cards a caller may act on: a body, its conversation's; a terminal credential, its own agent's merge
  // and command cards filed from no conversation. Never a household change, and never each other's.
+ const isMine=(context:Source,row:typeof approvals.$inferSelect)=>row.agent===context.agent&&row.conversation===context.conversation&&row.member===context.member
+  &&(context.own?row.askedFrom===ASKED_FROM_TERMINAL&&row.operation===null&&(row.kind==='merge'||row.kind==='command'):row.project===context.project||row.project===null||memberReaches(context,row.project));
  const card=(viewer:Viewer,id:string)=>{
   const context=source(viewer),row=db.select().from(approvals).where(eq(approvals.id,id)).get();
-  const mine=row&&row.agent===context.agent&&row.conversation===context.conversation&&row.member===context.member
-   &&(context.own?row.askedFrom===ASKED_FROM_TERMINAL&&row.operation===null&&(row.kind==='merge'||row.kind==='command'):row.project===context.project||row.project===null);
-  if(!row||!mine)throw new OperationError('denied',context.own?'Approval is not one this agent filed from a terminal':'Approval does not belong to this body conversation');
+  if(!row||!isMine(context,row))throw new OperationError('denied',context.own?'Approval is not one this agent filed from a terminal':'Approval does not belong to this body conversation');
   return row;
  };
  const belongs=(viewer:Viewer,id:string,checkHead=false)=>{try{if(!current(viewer)&&!session(viewer))return false;const row=card(viewer,id);if(checkHead)merge(source(viewer),row.kind,row.target);return true;}catch{return false;}};
@@ -125,6 +134,30 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    }
    const rule=denied?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
    return {tier:rule?.tier??'ask',scope:rule?.scope??null,person:rule?.person??null};
+  },
+ }));
+ // The cards this caller may act on (`card`), and how each was answered, read from loom's record and never from chat: so
+ // what a member's page or a relayed message says of a card is checked against what loom kept (t-2466). A read: an
+ // allowance whose time has passed is shown expired, as approvals.get would make it, with nothing written.
+ const cardState=(row:typeof approvals.$inferSelect,now:number)=>row.state==='allowed'&&row.expiresAt&&Date.parse(row.expiresAt)<=now?'expired' as const:row.state;
+ const mineOutput=z.object({id:z.string(),kind:z.string(),target:z.string(),what:z.string(),ask:z.string(),state:z.enum(approvals.state.enumValues),
+  askedAt:z.string(),answeredBy:z.string().nullable(),answeredAt:z.string().nullable(),expiresAt:z.string().nullable(),usedAt:z.string().nullable(),overriddenBy:z.string().nullable(),
+  record:z.array(z.object({event:z.string(),at:z.string(),note:z.string()}).strict())}).strict();
+ operations.register(operation({...common,write:false,name:'approvals.mine',
+  input:z.object({id:z.string().min(1).optional(),state:z.enum(approvals.state.enumValues).optional(),limit:z.number().int().min(1).max(50).optional()}).strict()
+   .describe('The approval cards this conversation filed (or, from a terminal, this agent filed from one), newest first, with their state, who answered and when, and their record. Give id for one card.'),
+  output:z.object({cards:z.array(mineOutput)}).strict(),
+  run(ctx,input){
+   // The same as acting on a card: a body on anybody else's word reads none (an answer can carry an owner's reason).
+   refuseHeld(ctx.viewer);
+   const context=source(ctx.viewer);
+   const rows=input.id?[card(ctx.viewer,input.id)]
+    :db.select().from(approvals).where(and(eq(approvals.agent,context.agent),context.conversation===null?isNull(approvals.conversation):eq(approvals.conversation,context.conversation)))
+     .orderBy(desc(approvals.askedAt),desc(approvals.id)).all().filter(row=>isMine(context,row));
+   const cards=rows.map(row=>({row,state:cardState(row,ctx.now)})).filter(card=>!input.state||card.state===input.state).slice(0,input.limit??20);
+   return {cards:cards.map(({row,state})=>({id:row.id,kind:row.kind,target:row.target,what:row.what,ask:row.ask,state,askedAt:row.askedAt,
+    answeredBy:row.decidedBy,answeredAt:row.decidedAt,expiresAt:row.expiresAt,usedAt:row.usedAt,overriddenBy:row.overriddenBy,
+    record:db.select({event:approvalRecord.event,at:approvalRecord.at,note:approvalRecord.note}).from(approvalRecord).where(eq(approvalRecord.approval,row.id)).orderBy(asc(approvalRecord.seq)).all()}))};
   },
  }));
  operations.register(operation({...common,name:'approvals.report',input:z.object({id:z.string().min(1),what:boundedText}).strict(),output:z.object({id:z.string(),reported:z.literal(true)}).strict(),

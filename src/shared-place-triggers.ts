@@ -3,13 +3,15 @@
  * for it. Set, bounded and fired by the rules here; who may is policy.ts's (maySetTrigger, maySchedule). */
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { DataDatabase } from './core/data/database.js';
-import { conversations, inbox, inboxRefs, triggerLog, triggers } from './core/data/schema.js';
+import { conversations, inbox, inboxRefs, jobs, triggerLog, triggers } from './core/data/schema.js';
+import { jobUnended } from './core/data/job-states.js';
+import { watchReadable } from './shared-tempo-access.js';
 import { OperationError } from './core/operations/index.js';
 import { z } from 'zod';
 import { editsWords, logTrigger, wordsChanged, triggerEdit, triggerInput, type NewTrigger, type Trigger, type TriggerAsked, type TriggerEdit, type TriggerEngine } from './core/tempo/triggers.js';
 import { nextTime } from './core/tempo/calendar.js';
 import { householdTimezone } from './core/data/household-settings.js';
-import { WORD_SCHEDULE_REFUSAL, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
+import { WORD_SCHEDULE_REFUSAL, addressee, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
 import { approvalHandoffThread, approvalWake, cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
 import { changes, threads } from './core/data/schema.js';
 import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
@@ -261,11 +263,16 @@ export function placeFiring(db: DataDatabase, trigger: Trigger, at = new Date().
 }
 
 /** Why a watch may name this loom conversation, or a refusal: the body of a job in that very conversation, one member's
- * private one, watching a pull request's end once (core/conversations/wakes.ts). Nothing else names a loom conversation:
- * not a schedule (a wake is mail an event causes), not another conversation's body, not a person at the door. */
-export const LOOM_WATCH_REFUSAL = 'A trigger names a loom conversation only to wake it once when a pull request ends: set by the body working there, watching change-end:<pull request>, once.';
+ * private one, waking it once when a pull request ends (core/conversations/wakes.ts) or when a job ends. Nothing else
+ * names a loom conversation: not a schedule (a wake is mail an event causes), not another conversation's body, not a
+ * person at the door. Set on the member's word and chain only, the same rule a Discord or Slack conversation's trigger
+ * keeps (core/tempo/triggers.ts, set: a trigger that names a conversation records who asked, and is mail for its agent),
+ * and it reaches no further than that member: what it watches is a record the member reads themself (t-2466). */
+export const LOOM_WATCH_REFUSAL = 'A trigger names a loom conversation only to wake it once when a pull request or a job ends: set by the body working there, watching change-end:<pull request> or job:<job>, once.';
 function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, work: Work | undefined, cv: typeof conversations.$inferSelect): Asker {
-  if (!work || work.cv.id !== cv.id || !cv.member || trigger.sourceKind !== 'pull-request' || !trigger.watches?.startsWith('change-end:') || trigger.lifespan !== 'once'
+  const pull = trigger.sourceKind === 'pull-request' && !!trigger.watches?.startsWith('change-end:');
+  const job = trigger.sourceKind === 'job' && !!trigger.watches?.startsWith('job:');
+  if (!work || work.cv.id !== cv.id || !cv.member || !(pull || job) || trigger.lifespan !== 'once'
     || trigger.targetKind !== 'inbox' || trigger.toKind !== 'agent' || trigger.to !== cv.agent || trigger.file) throw new OperationError('invalid', LOOM_WATCH_REFUSAL);
   const asker = asking(db, viewer, cv.agent, work);
   // On the member's word only: the conversation is theirs.
@@ -273,12 +280,25 @@ function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, w
   // And on their chain, as a role handoff or a review is: a turn on no chain (a wake past the hourly cap, a schedule
   // nobody in a chain asked for) sets no watch, so nothing it does wakes the conversation again (wakes.ts, WAKES_PER_HOUR).
   if (!jobMemberChain(db, work)) throw new OperationError('denied', LOOM_WATCH_CHAIN_REFUSAL);
+  // No more than the member could: the body may read more than they do (an owner's chain runs with the agent's reach),
+  // and a wake tells of the end of what it watches, so it watches only a record the member reads.
+  if (!watchReadable(db, addressee(cv.member), trigger.sourceKind, trigger.watches)) throw new OperationError('denied', LOOM_WATCH_MEMBER_REFUSAL);
+  if (job) {
+    const row = db.select({ conversation: jobs.conversation, state: jobs.state, endedAt: jobs.endedAt }).from(jobs).where(eq(jobs.id, trigger.watches!.slice('job:'.length))).get();
+    // This conversation's own jobs end into it already: a watch on one would wake it on its own turn's end, a loop nobody is in.
+    if (!row || row.conversation === cv.id) throw new OperationError('invalid', LOOM_WATCH_OWN_JOB_REFUSAL);
+    if (row.endedAt || !jobUnended(row.state)) throw new OperationError('invalid', LOOM_WATCH_JOB_ENDED_REFUSAL);
+    return asker;
+  }
   // A pull request that has merged or closed already has no end left to wait for.
-  const state = db.select({ state: changes.state }).from(changes).where(eq(changes.id, trigger.watches.slice('change-end:'.length))).get()?.state;
+  const state = db.select({ state: changes.state }).from(changes).where(eq(changes.id, trigger.watches!.slice('change-end:'.length))).get()?.state;
   if (state === 'merged' || state === 'closed') throw new OperationError('invalid', LOOM_WATCH_ENDED_REFUSAL);
   return asker;
 }
 export const LOOM_WATCH_ENDED_REFUSAL = 'That pull request has merged or closed already: there is no end left to wake on.';
+export const LOOM_WATCH_JOB_ENDED_REFUSAL = 'That job has ended already: there is no end left to wake on.';
+export const LOOM_WATCH_OWN_JOB_REFUSAL = 'A job of this conversation ends into it already: watch a job of another conversation, or a pull request.';
+export const LOOM_WATCH_MEMBER_REFUSAL = 'A watch that wakes a loom conversation watches only what its member may read themself.';
 export const LOOM_WATCH_CHAIN_REFUSAL = 'A watch that wakes a loom conversation is set only on its member\'s chain: by a turn their own message started, or one that chain woke. Ask the member to write here first.';
 /** Why a watch into a loom conversation may not be run now or started again: it fires only on the end it waits for, once.
  * Run by hand it would be consumed with no end to tell (a pull request's checks still running), and a handoff's watch is
@@ -298,6 +318,18 @@ export function recordWatchChain(db: DataDatabase, now: string, work: Work | und
   // The end the pull request already has is no wake: only an end after this write is (wakes.ts, recordChangeBaseline).
   if (trigger.watches?.startsWith('change-end:')) recordChangeBaseline(db, now, trigger.id, trigger.watches.slice('change-end:'.length));
 }
+/** The end of a watched job, read from the firing's own event id (core/tempo/sources.ts, job: `["job", id, endedAt, state]`)
+ * and held to the record: the job it names, ended then and in that state. Nothing for an event loom did not write. */
+function jobEndOf(db: DataDatabase, trigger: Trigger, occurrence: string) {
+  const id = trigger.watches!.slice('job:'.length);
+  if (!occurrence.startsWith(trigger.id + ':')) return undefined;
+  let event: unknown; try { event = JSON.parse(occurrence.slice(trigger.id.length + 1)); } catch { return undefined; }
+  if (!Array.isArray(event) || event.length !== 4 || event[0] !== 'job' || event[1] !== id) return undefined;
+  const row = db.select({ id: jobs.id, title: jobs.title, state: jobs.state, endedAt: jobs.endedAt, conversation: jobs.conversation }).from(jobs).where(eq(jobs.id, id)).get();
+  if (!row?.endedAt || jobUnended(row.state) || row.endedAt !== event[2] || row.state !== event[3]) return undefined;
+  return { told: `[From loom, not a person speaking: the job ${row.id} you watch (${JSON.stringify(row.title)}) ended: ${row.state}.]`,
+    what: `a watched job (${row.id})`, facts: { event: 'ended' as const, outcome: row.state, trigger: trigger.id, ...(row.conversation ? { session: row.conversation } : {}) } };
+}
 /** A watch firing into a member's private loom conversation: a wake, with loom's words for the end Tempo observed (read
  * from the firing's own event id, never from the record as it is by now: a newer head may be running), and its marker.
  * Sent on the member's word and the chain it was set inside; held, with no mail, when it was set on no chain or the
@@ -316,13 +348,19 @@ function loomFiring(db: DataDatabase, trigger: Trigger, cv: typeof conversations
   let observed = approvalWake(db, trigger, occurrence);
   if (!observed) {
     if (trigger.sourceKind === 'answer') return stop('it fired on no answer to its approval loom can tell');
-    if (trigger.sourceKind !== 'pull-request' || !trigger.watches?.startsWith('change-end:')) return stop('it watches no pull request or approval');
-    const change = trigger.watches.slice('change-end:'.length);
-    const end = occurrence.startsWith(trigger.id + ':') ? changeEndOf(change, occurrence.slice(trigger.id.length + 1)) : undefined;
-    const row = db.select({ repository: changes.repository, number: changes.number }).from(changes).where(eq(changes.id, change)).get();
-    if (!end || !row) return stop('it fired on no end of its pull request loom can tell');
-    observed = { told: changeEndWords(`${row.repository.replace(/^github:/, '')}#${row.number}`, end),
-      what: `a watched pull request (#${row.number})`, facts: { event: end.event, outcome: end.outcome, number: row.number, change, trigger: trigger.id } };
+    if (trigger.sourceKind === 'job' && trigger.watches?.startsWith('job:')) {
+      const ended = jobEndOf(db, trigger, occurrence);
+      if (!ended) return stop('it fired on no end of its job loom can tell');
+      observed = ended;
+    } else {
+      if (trigger.sourceKind !== 'pull-request' || !trigger.watches?.startsWith('change-end:')) return stop('it watches no pull request, job or approval');
+      const change = trigger.watches.slice('change-end:'.length);
+      const end = occurrence.startsWith(trigger.id + ':') ? changeEndOf(change, occurrence.slice(trigger.id.length + 1)) : undefined;
+      const row = db.select({ repository: changes.repository, number: changes.number }).from(changes).where(eq(changes.id, change)).get();
+      if (!end || !row) return stop('it fired on no end of its pull request loom can tell');
+      observed = { told: changeEndWords(`${row.repository.replace(/^github:/, '')}#${row.number}`, end),
+        what: `a watched pull request (#${row.number})`, facts: { event: end.event, outcome: end.outcome, number: row.number, change, trigger: trigger.id } };
+    }
   }
   const held = wakeHeld(db, cv.id, at, chain);
   const loud = held === 'capped' ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: cappedWords(cv.id, observed.what) } : undefined;

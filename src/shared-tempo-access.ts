@@ -10,6 +10,29 @@ import { triggers, approvals, changes, conversations, inbox, jobs, secretRequest
 import type { TempoAccess } from './core/tempo/operations.js';
 import type { NewTrigger } from './core/tempo/triggers.js';
 
+/** Whether `viewer` reads the record a trigger watches. What is watched must be a record the caller reads. Nobody is
+ * let past that: a household owner reads every change, approval card and secret request by those records' own rules,
+ * and does not read a job of another member's private thread, so cannot watch one to learn when it ends. A watch that
+ * names no record is refused the same way as one the caller may not read: the two are told apart by nothing. */
+export function watchReadable(db: DataDatabase, viewer: Viewer, kind: string, watch: string | null | undefined): boolean {
+  if (kind === 'time') return true;
+  if (!watch) return false;
+  const sharing = sharedSharing(db);
+  const colon = watch.indexOf(':'), prefix = watch.slice(0, colon), id = watch.slice(colon + 1);
+  if (kind === 'answer' && prefix === 'question') {
+    const row = db.select().from(inbox).where(eq(inbox.id, id)).get();
+    return !!row && holds(rules.recipient, viewer, { toKind: row.toKind, to: row.to }, sharing) && conversationQuestionPolicy(db).sourceAllowsItem(viewer, id);
+  }
+  const row = kind === 'pull-request' && (prefix === 'change' || prefix === 'change-end') ? db.select().from(changes).where(eq(changes.id, id)).get()
+    : kind === 'job' && prefix === 'job' ? db.select().from(jobs).where(eq(jobs.id, id)).get()
+    : kind === 'answer' && prefix === 'approval' ? db.select().from(approvals).where(eq(approvals.id, id)).get()
+    : kind === 'answer' && prefix === 'secret-request' ? db.select().from(secretRequests).where(eq(secretRequests.id, id)).get() : undefined;
+  // A job is read by the rule of its conversation; the others by the labels they carry.
+  if (!row) return false;
+  if (kind === 'job') return holds(tableRules.jobs, viewer, row, sharing, (_table, parent) => db.select().from(conversations).where(eq(conversations.id, parent)).get());
+  return holds(rules.labelled, viewer, { member: 'member' in row ? row.member : null, project: 'project' in row ? row.project : null, agent: row.agent }, sharing);
+}
+
 /** `chatMember` is the door's proof that the caller is the current body of a member's chat, and names that
  * member. Only the volume command uses it: a body sets its member's volume on that member's word. */
 export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: TempoAccess, chatMember?: (viewer: Viewer) => string | undefined): boolean {
@@ -20,26 +43,7 @@ export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: Te
   // does not: a full owner has every agent on their list.
   const directs = (id: string) => recipient('agent', id);
   const visibleItem = (id:string, who: Viewer = viewer) => conversationQuestionPolicy(db).sourceAllowsItem(who,id);
-  // What is watched must be a record the caller reads. Nobody is let past that: a household owner reads
-  // every change, approval card and secret request by those records' own rules, and does not read a job
-  // of another member's private thread, so cannot watch one to learn when it ends.
-  const sourceAllowed = (kind: string, watch: string | null | undefined) => {
-    if (kind === 'time') return true;
-    if (!watch) return false;
-    const colon = watch.indexOf(':'), prefix = watch.slice(0, colon), id = watch.slice(colon + 1);
-    if (kind === 'answer' && prefix === 'question') {
-      const row = db.select().from(inbox).where(eq(inbox.id, id)).get();
-      return !!row && recipient(row.toKind, row.to) && visibleItem(id);
-    }
-    const row = kind === 'pull-request' && (prefix === 'change' || prefix === 'change-end') ? db.select().from(changes).where(eq(changes.id, id)).get()
-      : kind === 'job' && prefix === 'job' ? db.select().from(jobs).where(eq(jobs.id, id)).get()
-      : kind === 'answer' && prefix === 'approval' ? db.select().from(approvals).where(eq(approvals.id, id)).get()
-      : kind === 'answer' && prefix === 'secret-request' ? db.select().from(secretRequests).where(eq(secretRequests.id, id)).get() : undefined;
-    // A job is read by the rule of its conversation; the others by the labels they carry.
-    if (!row) return false;
-    if (kind === 'job') return holds(tableRules.jobs, viewer, row, sharing, (_table, parent) => db.select().from(conversations).where(eq(conversations.id, parent)).get());
-    return holds(rules.labelled, viewer, { member: 'member' in row ? row.member : null, project: 'project' in row ? row.project : null, agent: row.agent }, sharing);
-  };
+  const sourceAllowed = (kind: string, watch: string | null | undefined) => watchReadable(db, viewer, kind, watch);
   switch (access.action) {
     case 'volume': {
       // In the caller's own right: they may address the recipient, and the item is one they read.
@@ -65,9 +69,21 @@ export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: Te
         && sourceAllowed('answer', (park.approval ? 'approval:' : 'secret-request:') + park.id)
         && maySetTrigger(viewer, t, sharing)
         && parkedDestination(db, park, {agent:t.to, member:triggerWorksFor(t, sharing), project:t.project, conversation:t.conversation});
-      return sourceAllowed(t.sourceKind, t.watches) && maySetTrigger(viewer, t, sharing);
+      // A watch that wakes one member's private loom conversation reaches as far as that member does: what it watches is
+      // judged as theirs. Their body may read less (a job of their own private thread is the member's to read, not the
+      // agent's), and the watch reaches no further than they do. Who may set one at all is shared-place-triggers.ts's
+      // (loomWatchAsker): only the body working in that conversation, on that member's word and chain.
+      const member = loomWatchMember(db, viewer, t);
+      return (member !== undefined ? watchReadable(db, addressee(member), t.sourceKind, t.watches) : sourceAllowed(t.sourceKind, t.watches)) && maySetTrigger(viewer, t, sharing);
     }
   }
+}
+
+/** The member whose private loom conversation a trigger set by this agent names, if it names one. */
+function loomWatchMember(db: DataDatabase, viewer: Viewer, trigger: { conversation?: string | null }): string | undefined {
+  if (viewer.kind !== 'agent' || !trigger.conversation) return undefined;
+  const cv = db.select({ venue: conversations.venue, member: conversations.member, agent: conversations.agent }).from(conversations).where(eq(conversations.id, trigger.conversation)).get();
+  return cv?.venue === 'loom' && cv.member !== null && cv.agent === viewer.id ? cv.member : undefined;
 }
 
 /** A new trigger as `tempo.set` records it for this caller (policy.ts, triggerAsSet): work a member who is
