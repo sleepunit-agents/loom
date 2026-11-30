@@ -1,27 +1,25 @@
 // A user timer runs this process outside the two services that an install restarts.
 import {installEntry} from './install-entry.mjs';
 import Database from 'better-sqlite3';
-import {execFile} from 'node:child_process';
+import {installCommand} from './install-command.mjs';
 import {access,mkdir,readFile,writeFile,rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join,resolve} from 'node:path';
-import {promisify} from 'node:util';
 import {COMMIT} from '../dist/apps/merge-target.js';
 import {dataDatabase} from '../dist/core/data/database.js';
 import {installOwnerPresent,installReviewPresent,reportInstall,waitingInstalls} from '../dist/core/conversations/install-watch.js';
 import {readSharedProgram} from '../dist/shared-startup.js';
 import {installMergedBuild} from './install-merged-build.mjs';
 
-const execute=promisify(execFile);
 async function readPull(number) {
-  const {stdout}=await execute('gh',['pr','view',String(number),'--repo','sleepunit-agents/loom','--json','state,headRefOid,baseRefName,mergeCommit,mergedAt'],{timeout:30000});
+  const stdout=await installCommand('gh',['pr','view',String(number),'--repo','sleepunit-agents/loom','--json','state,headRefOid,baseRefName,mergeCommit,mergedAt'],{timeoutMs:30000});
   return JSON.parse(stdout);
 }
 /** Probe each host even when its peer or the household database is unavailable. */
 export async function observeInstallHosts(adapter) {
   const observed = await Promise.all(['household','one'].map(async host=>{
     try {
-      const {stdout}=await execute(adapter,['inspect',host],{timeout:30000});
+      const stdout=await installCommand(adapter,['inspect',host],{timeoutMs:30000});
       const state=JSON.parse(stdout);
       if (typeof state.build==='string' && COMMIT.test(state.build)) {
         return [host,state.servicesActive===true ? state.build : state.build+' selected (running build unverified)'];
