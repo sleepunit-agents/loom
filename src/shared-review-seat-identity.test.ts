@@ -208,6 +208,9 @@ it('gives a referee with more than 16,000 characters of findings its findings fi
  expect(receipt).toMatchObject({kind:'referee',step:3,commit:f.head()});
  expect(f.db.select().from(s.approvals).all()).toEqual([]);
  f.alive();f.clock.advance(60_000);f.alive();
+ // A worker from before the findings file is never handed the referee: it would start it with no file.
+ const older=await f.runtime('next',{execution:'container',reviewResults:true,frozenReviews:true,slots:3},'older-worker-poll');
+ expect((await older.json()).value).toBeNull();
  const assignment=await f.next('oversized-referee-poll');
  expect(assignment).toMatchObject({conversation:receipt.conversation,frozenReview:{head:f.head(),findings:true}});
  // The worker's fetch of the file: only the worker that claimed it, only while it starts, only of a referee.
@@ -361,6 +364,45 @@ it('takes only loom\'s own stop card, never a body\'s card in its words, as the 
  const asked=await f.ask({},'after-forged-stop');
  expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
  expect((await asked.json()).value).toMatchObject({kind:'review',commit:f.head()});
+});
+/** Five ordinary rounds without CLEAR: the loop's own owner card, pending on the head of the fifth. */
+async function fiveRoundStop(f:F){
+ for(let i=0;i<5;i++){if(i)f.push();await round(f,{},blocking(1),'stop-'+i);}
+ const [card]=f.db.select().from(s.approvals).all();
+ expect(card).toMatchObject({state:'pending',target:`${change}@${f.head()}`,conversation:f.build});
+ return card;
+}
+it('withdraws a pending loop card when loom reads a new head, saying why, and requests the next round at that head (t-2462)',async()=>{
+ const f=await fixture(),card=await fiveRoundStop(f);
+ expect((await f.ask({},'stopped-same-head')).status).toBe(409);
+ const old=f.head(),head=f.push();
+ // Withdrawn by the read itself, before anyone opens it, with words the owner can read.
+ expect(f.root.services.approvals.get(card.id).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(card.id).at(-1)).toMatchObject({event:'withdraw',note:'#3 moved on. Nothing for you here.'});
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+ // An owner who still had it open and answers it is told the same words, never "Open it again".
+ for(const answer of ['allow','deny']){
+  const late=await f.op('approvals.answer',{id:card.id,answer},'late-'+answer,bodyCredentials.member);
+  expect(late.status).toBe(409);expect(late.body.message).toBe('#3 moved on. Nothing for you here.');
+ }
+ expect(old).not.toBe(head);
+ // The loop goes on at the new head: the next round is requested there.
+ const next=await round(f,{},'VERDICT: CLEAR','after-move');
+ expect(next.receipt).toMatchObject({kind:'review'});expect(next.assignment).toBeDefined();
+ expect(f.head()).toBe(head);
+ expect(next.words).toContain('VERDICT CLEAR');
+});
+for(const state of ['merged','closed'] as const)it(`withdraws a pending loop card when its change is ${state}, saying why (t-2462)`,async()=>{
+ const f=await fixture(),card=await fiveRoundStop(f);
+ f.put(fixtureChange({head:{id:f.head(),ref:'art/t1781-fix'},files,state,closed:'2026-11-12T01:00:00Z'}));
+ expect(f.root.services.approvals.get(card.id).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(card.id).at(-1)).toMatchObject({event:'withdraw',note:`#3 ${state}. Nothing for you here.`});
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+ const late=await f.op('approvals.answer',{id:card.id,answer:'allow'},'late-'+state,bodyCredentials.member);
+ expect(late.status).toBe(409);expect(late.body.message).toBe(`#3 ${state}. Nothing for you here.`);
+ // Nothing more is asked of an ended change: no round, and no card in the card's place.
+ expect((await f.ask({},'after-'+state)).status).not.toBe(200);
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
 });
 it('ends five ordinary reviews across five heads with an owner card and refuses a sixth round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;

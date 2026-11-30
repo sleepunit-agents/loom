@@ -2218,7 +2218,8 @@ finding lines to owners who may read the card.
   commits by their full ids into its own mirror, writes the head commit's files,
   the diff from base to head and `review.json` into a directory of its own
   (`src/runtime/review-snapshot.ts`), and `start` mounts it read-only at
-  `/review` (`/review/tree`, `/review/change.diff`, `/review/review.json`). A
+  `/review` (`/review/tree`, `/review/change.diff`, `/review/review.json`, and
+  for a referee `/review/findings.txt`, below). A
   symbolic link whose target leaves the copy (absolute, or climbing above the
   tree) is written as a small read-only text file saying what it pointed to; links
   are written after every file. The engine's report of the container's mounts must
@@ -2451,16 +2452,28 @@ session may merge. Each rule, and why it is so:
   it could leave out the open CRITICALs, and a SHIP on its list let it merge with
   nobody looking; the referee's verdict was then the author's own judgement. Loom
   already holds the reviewers' answers when it files them, so it keeps their lines.
-  The complete quoted findings section is limited to 16,000 characters, including
-  numbering, family and step labels, notes, expiry notices, separators and quote
-  markers. An oversized request files an owner approval with the reason and returns
-  its card id instead of starting a referee. While that head is current, the card
-  stops further review requests. If the head moves, the replacement head gets one
-  ordinary review before an owner decision is needed again. An exact retry of that
-  request (the same `clientId` and inputs, from the same conversation) returns its
-  original receipt, card id, commit and reason, whatever the card's state; the card's
-  details carry a key-independent digest of the request (`escalationKey`), never
-  its inputs. Encryption-key rotation leaves both review and escalation retry identities unchanged. Deduplicating a card retains each prepared request's receipt key, including when two requests were prepared together and the first one's card already stopped the loop by the time the second writes (F1). A card is the loop's stop card by the note the approval service writes on its request event (`loopStopRecord`), never by its `why` or `details`, which an ordinary merge request may copy; a copy is never an escalation receipt (F5). A retry of a request filed before schema 60 matches the household-keyed digest stored then, for both seats, while the key is unchanged (F2). *Why:* t-2450: a retry answered with the stop's refusal told the session
+  The findings go to the referee by reference, never inline in its brief (t-2462):
+  loom seals them with the brief, as one handoff, after a line of its own
+  (`REFEREE_FINDINGS_MARK`; the findings are quoted data, so no line after the
+  last mark can be one). The body is given the brief alone (`mail.ts`), which
+  names `/review/findings.txt` and how many findings it holds. The worker fetches
+  the file with `runtime.reviewFindings` (only the worker that claimed the job,
+  only while it is starting, only for a referee) and writes it read-only into the
+  copy before the first fingerprint, so it is part of what the fingerprints pin.
+  A referee goes only to a worker that says it writes the file (`reviewFindings`
+  on `runtime.next`); an older worker leaves it waiting, like a busy family. The
+  file holds at most 640 KiB (`REFEREE_FINDINGS_BYTES`, so it fits one answer to
+  a worker, base64, within 1 MiB); a longer list is cut, and the file and the
+  brief both say which findings are not in it. No size of the findings stops the
+  loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
+  family reported four or five MAJOR every round and the other CLEAR, so the
+  referee was needed exactly when the findings were longest, and the 16,000
+  character cap on an inline payload stopped the loop on an owner card instead.
+  A loom before t-2462 filed that card; such cards are still the loop's stop
+  cards. An exact retry of the request that filed one (the same `clientId` and
+  inputs, from the same conversation) returns its original receipt, card id,
+  commit and reason, whatever the card's state; the card's details carry a
+  key-independent digest of the request (`escalationKey`), never its inputs. Encryption-key rotation leaves both review and escalation retry identities unchanged. Deduplicating a card retains each prepared request's receipt key, including when two requests were prepared together and the first one's card already stopped the loop by the time the second writes (F1). A card is the loop's stop card by the note the approval service writes on its request event (`loopStopRecord`), never by its `why` or `details`, which an ordinary merge request may copy; a copy is never an escalation receipt (F5). A retry of a request filed before schema 60 matches the household-keyed digest stored then, for both seats, while the key is unchanged (F2). *Why:* t-2450: a retry answered with the stop's refusal told the session
   its request had failed when it had been filed.
 - **The referee.** A frozen review in a family that has not reviewed the change yet,
   else the family that reviewed it least recently, the author's family last
