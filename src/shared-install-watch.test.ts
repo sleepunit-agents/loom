@@ -185,3 +185,26 @@ it('refuses a Boards request from a member who is not a household owner, even in
   expect((await f.call('installAfterMerge',input,'boards-member')).status).toBe(403);
   expect(waitingInstalls(f.db)).toEqual([]);
 });
+
+it('never lets a merge card with no project satisfy an install of a change in a project (t-2493)',async()=>{
+  for(const boards of [false,true]){
+    const f=await fixture();f.owner();await f.send('Merge and install the reviewed change.','ask');
+    const build=await installReview(f,7,head);
+    if(boards){
+      f.db.update(s.conversations).set({project:null}).where(inArray(s.conversations.id,[f.thread.conversation,build])).run();
+      f.db.update(s.jobs).set({project:null}).run();
+    }
+    const headers={authorization:'Bearer '+bodyCredentials.body,'content-type':'application/json'};
+    const card=await f.root.http.request('/api/approvals/request',{method:'POST',headers,body:JSON.stringify({id:'merge-card',
+      input:{kind:'merge',target:change+'@'+head,what:'Merge',why:'Reviewed',ask:'Merge?',ifYes:'Merge',ifNo:'Keep open'}})});
+    expect((await card.json()).value.state).toBe('allowed');
+    expect(f.db.select().from(s.approvals).where(eq(s.approvals.kind,'merge')).get()).toMatchObject({project:'pond'});
+    f.db.update(s.approvals).set({project:null}).where(eq(s.approvals.kind,'merge')).run();
+    f.clock.advance(2000);
+    f.db.update(s.changes).set({state:'merged',closedAt:new Date(f.clock.now()).toISOString()}).run();
+    expect((await f.call('installAfterMerge',input,'null-card-'+boards)).status).toBe(403);
+    expect(waitingInstalls(f.db)).toEqual([]);
+    f.db.update(s.approvals).set({project:'pond'}).where(eq(s.approvals.kind,'merge')).run();
+    expect((await f.call('installAfterMerge',input,'pond-card-'+boards)).status).toBe(200);
+  }
+});

@@ -54,9 +54,11 @@ export function installReviewPresent(db: DataDatabase, r: InstallRequest, now: s
     .innerJoin(approvalRecord,eq(approvalRecord.approval,approvals.id))
     .where(and(eq(approvals.kind,'merge'),eq(approvals.agent,r.agent),eq(approvals.target,mergeTargetFor(id,r.head)),
       inArray(approvals.state,['allowed','used']),eq(approvalRecord.event,'allow'))).all();
+  // A card is held to the request's project exactly, never by the requester's reach: a Boards session's card already
+  // files the change's project (review-result.ts), and an owner's Allow may come from another conversation.
   return cards.some(({card,at,note})=>{
     const when=Date.parse(at);
-    if (when < reviewed || (merged ? when >= cutoff : when > cutoff) || actingProject(db,{project:card.project,member:r.member},r.project) !== r.project || card.operation || card.overriddenBy ||
+    if (when < reviewed || (merged ? when >= cutoff : when > cutoff) || card.project !== r.project || card.operation || card.overriddenBy ||
         (card.state !== 'used' && (!card.expiresAt || Date.parse(card.expiresAt) <= cutoff))) return false;
     if (card.decidedBy) return answer?.approval === card.id && answer.event === 'allow' && householdOwner(db,{kind:'member',id:card.decidedBy});
     return normal && note === LOOP_ALLOWANCE && (card.conversation === r.build || card.conversation === r.conversation);
