@@ -84,8 +84,11 @@ async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','c
  // The build session is alive: its worker keeps hearing from it while the test's clock moves on.
  const alive=()=>db.update(s.jobs).set({heardAt:now()}).where(eq(s.jobs.state,'running')).run();
  const ask=(input:Record<string,unknown>,id:string,token=buildToken)=>(alive(),f.call('review',{clientId:id,label:'Review my pull request',target:{change:'acme/app#3',head:head()},contract:CONTRACT,...input},id,token));
+ /** The owner's own thread asks the review: a high tier (two seats) is an owner's choice, never a build session's (t-2483).
+  * Its job runs again in the author's family for the ask, then ends, so the seats are placed as the build session's were. */
+ const ownerAsk=async(input:Record<string,unknown>,id:string)=>{db.update(s.jobs).set({state:'running',endedAt:null,harness:'claude',model:'author'}).where(eq(s.jobs.id,'job')).run();const asked=await ask(input,id,bodyCredentials.body);db.update(s.jobs).set({state:'done',endedAt:now()}).where(eq(s.jobs.id,'job')).run();return asked;};
  const op=async(name:string,input:unknown,id:string,token=buildToken)=>{alive();const r=await root.http.request('/api/'+name.replace('.','/'),{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({input,id})});return {status:r.status,body:await r.json() as {value?:Record<string,unknown>;message?:string}};};
- return {...f,now,next,runtime,build,push,put,head,ask,op,alive};
+ return {...f,now,next,runtime,build,push,put,head,ask,ownerAsk,op,alive};
 }
 type F=Awaited<ReturnType<typeof fixture>>;
 
@@ -105,8 +108,12 @@ async function runBody(f:F,assignment:{id:string;conversation:string},reply:stri
  return told;
 }
 /** What the build session was sent of a review's end: mail in its own conversation, sealed like a brief. */
-const mailed=(f:F,child:string)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.build),eq(s.inbox.sourceId,'review:'+child))).all();
-const opened=async(f:F,child:string)=>{const rows=mailed(f,child);expect(rows).toHaveLength(1);return f.key.open(Buffer.from(handoffEnvelope(rows[0].words)!.cipher,'base64'));};
+/** A verdict's mail to the conversation that asked: the build session's, or the owner's thread for a high tier. */
+const mailed=(f:F,child:string,to=f.build)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,to),eq(s.inbox.sourceId,'review:'+child))).all();
+const opened=async(f:F,child:string,to=f.build)=>{const rows=mailed(f,child,to);expect(rows).toHaveLength(1);
+ // In the owner's thread the verdict is the thread's reply, and the mail points at it.
+ if(to!==f.build){const reply=f.db.select().from(s.messages).where(eq(s.messages.clientId,'review:'+child)).get()!;return f.root.services.comms!.key.open(reply.words!);}
+ return f.key.open(Buffer.from(handoffEnvelope(rows[0].words)!.cipher,'base64'));};
 async function completeOtherSeat(f:F,seat:{conversation:string},reply:string,id:string){
  const job=await f.next('poll-second-'+id);
  expect(job.conversation).toBe(seat.conversation);
@@ -408,9 +415,22 @@ it('a CLEAR pull request returned to draft merges by neither door, and its cache
  f.put(fixtureChange({files}));
  expect((await f.op('approvals.rule',{kind:'merge',target},'ready-rule')).body.value).toEqual({tier:'do',scope:LOOP_SCOPE,person:null});
 });
+it('refuses a build session that asks a high tier: a second seat is an owner\'s choice (t-2483)',async()=>{
+ const f=await fixture();
+ const before=f.db.select({id:s.conversations.id}).from(s.conversations).all().length;
+ const asked=await f.ask({tier:'high'},'build-high');
+ expect(asked.status).toBe(403);
+ expect(((await asked.json()) as {message:string}).message).toMatch(/owner's choice/);
+ // No seat, first or second, and no round reserved: the build session's next medium ask is round one.
+ expect(f.db.select({id:s.conversations.id}).from(s.conversations).all().length).toBe(before);
+ expect(f.db.select().from(s.changeReviewRounds).all()).toEqual([]);
+ const medium=(await (await f.ask({},'build-medium')).json()).value as {conversation:string;second?:unknown};
+ expect(medium.conversation).toBeTruthy();
+ expect(medium.second).toBeUndefined();
+});
 it('holds a high tier\'s second seat until its first seat\'s job is formed (ruling 8)',async()=>{
  const f=await fixture();
- const asked=await f.ask({tier:'high'},'high');
+ const asked=await f.ownerAsk({tier:'high'},'high');
  const receipt=(await asked.json()).value as {conversation:string;second:{conversation:string}};
  // The first seat's brief is muted, so no job is formed for it: the second seat is not placed, whatever is free.
  f.db.update(s.inbox).set({volume:'mute'}).where(eq(s.inbox.conversation,receipt.conversation)).run();
@@ -422,7 +442,7 @@ it('holds a high tier\'s second seat until its first seat\'s job is formed (ruli
 
 it('finishes a single-family high-tier review on its first verdict and records why seat two could not run',async()=>{
  const f=await fixture(['codex'],['rev-codex']);
- const receipt=(await (await f.ask({tier:'high'},'only-family')).json()).value;
+ const receipt=(await (await f.ownerAsk({tier:'high'},'only-family')).json()).value;
  f.clock.advance(60_000);
  const first=await f.next('first');
  expect(first.conversation).toBe(receipt.conversation);
@@ -463,7 +483,7 @@ it('records a failed usage reading while queued and reports it when the review w
 
 it.each([[['claude','codex','agy'],'agy'],[['claude','codex'],'claude']] as const)('gives a high tier two reviewers: a third family, else a fresh body of the author\'s family (%j signed in)',async(families,second)=>{
  const f=await fixture(families);
- const asked=await f.ask({tier:'high'},'high');
+ const asked=await f.ownerAsk({tier:'high'},'high');
  expect(asked.status).toBe(200);
  const receipt=(await asked.json()).value as {conversation:string;second:{conversation:string}};
  expect(receipt.second).toBeDefined();
@@ -559,7 +579,7 @@ it('refuses a build session woken on anybody else\'s word, and a review role of 
 
 it('places the remaining high-tier seat when the first brief ended without a job',async()=>{
  const f=await fixture();
- const asked=await f.ask({tier:'high'},'high-ended-first');
+ const asked=await f.ownerAsk({tier:'high'},'high-ended-first');
  expect(asked.status).toBe(200);
  const receipt=(await asked.json()).value as {conversation:string;second:{conversation:string}};
  // Admission can close a brief before forming a job. There is then no first placement to wait for.
@@ -571,9 +591,9 @@ it('places the remaining high-tier seat when the first brief ended without a job
  await runBody(f,other,'VERDICT: CLEAR\nThe surviving reviewer found no defect.');
  expect((await f.runtime('finish',{job:other.id,exitCode:0,logTail:'',exitBy:'body',
   reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-surviving-seat')).status).toBe(200);
- await vi.waitFor(()=>expect(mailed(f,receipt.second.conversation)).toHaveLength(1));
+ await vi.waitFor(()=>expect(mailed(f,receipt.second.conversation,f.thread.conversation)).toHaveLength(1));
  // The completed surviving seat releases the step instead of leaving the build session pending forever.
- expect(await opened(f,receipt.second.conversation)).not.toContain('other seat of this round is still running');
+ expect(await opened(f,receipt.second.conversation,f.thread.conversation)).not.toContain('other seat of this round is still running');
 });
 
 it('records the reviewer family at placement before its answer is filed',async()=>{
@@ -618,7 +638,7 @@ it.each(['clear','none'] as const)('serializes concurrent high-tier completion: 
  const f=await fixture();
  f.put(fixtureChange({files:[...files,{path:'migrations/001.sql',additions:1,deletions:0}]}));
  if(mode==='none')await round(f,{},'No verdict.','prior-none');
- const receipt=(await (await f.ask({tier:'high'},'together')).json()).value as {conversation:string;second:{conversation:string}};
+ const receipt=(await (await f.ownerAsk({tier:'high'},'together')).json()).value as {conversation:string;second:{conversation:string}};
  f.clock.advance(60_000);f.alive();
  const first=await f.next('concurrent-first'),second=await f.next('concurrent-second');
  expect([first.conversation,second.conversation]).toEqual([receipt.conversation,receipt.second.conversation]);
@@ -630,15 +650,15 @@ it.each(['clear','none'] as const)('serializes concurrent high-tier completion: 
  f.gate(async()=>{if(++arrivals===2)release();await barrier;});
  const finish=(id:string,key:string)=>f.runtime('finish',{job:id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},key);
  await Promise.all([finish(first.id,'end-first'),finish(second.id,'end-second')]);
- await vi.waitFor(()=>expect(mailed(f,first.conversation).length+mailed(f,second.conversation).length).toBe(2));
+ await vi.waitFor(()=>expect(mailed(f,first.conversation,f.thread.conversation).length+mailed(f,second.conversation,f.thread.conversation).length).toBe(2));
  f.gate(async()=>{});
- const words=await Promise.all([opened(f,first.conversation),opened(f,second.conversation)]);
+ const words=await Promise.all([opened(f,first.conversation,f.thread.conversation),opened(f,second.conversation,f.thread.conversation)]);
  expect(words.filter(word=>word.includes('other seat of this round is still running'))).toHaveLength(1);
  expect(words.filter(word=>word.includes(mode==='clear'?'Loom filed it as one':'Loom filed the merge as an approval'))).toHaveLength(1);
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`}]);
  expect(store(f).filter(row=>row.completedAt!==null)).toHaveLength(mode==='clear'?2:3);
  await Promise.all([finish(first.id,'end-first'),finish(second.id,'end-second')]);
- expect(mailed(f,first.conversation)).toHaveLength(1);expect(mailed(f,second.conversation)).toHaveLength(1);
+ expect(mailed(f,first.conversation,f.thread.conversation)).toHaveLength(1);expect(mailed(f,second.conversation,f.thread.conversation)).toHaveLength(1);
  expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
 });
 

@@ -2163,7 +2163,7 @@ for a referee ("The review loop", below). The receipt is `{conversation, item,
 commit, base}`, and for a pull request also the loop's `kind` and `step`, and
 `second` for a high tier's second reviewer. Loom never raises the tier itself,
 whatever files the change touches: a round is one reviewer unless an owner chose
-`high` (t-2483).
+`high` (t-2483). A build session that asks `high` is refused, not given `medium`.
 
 The originating coordinator can send `conversation.sessionNote` with
 `{conversation, words}` to a running handed-off session. A member who can see
@@ -2400,7 +2400,7 @@ session may merge. Each rule, and why it is so:
   count its room until the next reading, and skipping it fell to the author's own
   family. A seat still blocked by a failed usage reading after 15 minutes in the queue ends with the reason in its result.
 - **A high tier is two reviewers.** It is only ever an owner's explicit choice: loom
-  never raises a round to it, and no agent or brief should ask for it. `tier: "high"` opens two reviews of the same
+  never raises a round to it, and a build session that asks for it is refused (only the owner's own thread can). `tier: "high"` opens two reviews of the same
   commit and brief (the second under `<clientId>#2`, returned as `second`). The
   second waits until the first seat's job is formed and placed, then tries a family
   that is neither the author's nor the first's; when only two families are signed

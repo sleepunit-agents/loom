@@ -486,6 +486,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    // A build session's reviewer runs in the review role, always: a role it chose could be one whose models are only its
    // own family's, or whose description steers the reviewer. Refused rather than ignored, so it is never told a role ran
    // that did not.
+   // A high tier is two seats, and two seats are an owner's choice (t-2483): a build session that asks one is refused,
+   // not quietly given medium, so it is never told a second reviewer ran that did not.
+   if(who==='build'&&input.tier==='high')throw new OperationError('denied','A build session asks one reviewer a round; a second seat (tier high) is an owner\'s choice.');
    if(who==='build'&&input.role!==undefined&&input.role!==REVIEW_ROLE)throw new OperationError('denied',`A build session's review runs in the ${REVIEW_ROLE} role; it names no other.`);
    if(!self?.reviewBase)throw new OperationError('unavailable','This loom cannot read the forge, so it runs no frozen review.');
    const role=self.workRoles?.(work.cv.agent,input.role??REVIEW_ROLE,true)[0];
