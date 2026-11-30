@@ -17,7 +17,7 @@ import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 import {changeReviewStore} from './apps/change-reviews.js';
 import {MIGRATION_ASKS} from './core/conversations/review-loop.js';
-import {reportReviewEnd} from './core/conversations/review-result.js';
+import {loopStallId,reportReviewEnd} from './core/conversations/review-result.js';
 import {LOOP_SCOPE} from './shared-work-body.js';
 import {jobMemberChain,jobWord} from './shared-place-mail.js';
 
@@ -1125,20 +1125,130 @@ it('reports approval filing failure truthfully and retries the still-pending res
  expect(mailed(f,final.receipt.conversation)).toHaveLength(1);expect(failures()).toHaveLength(1);
 });
 
-it.each([false,true])('tells the member once when a build ends after a blocking verdict without asking again (retried %s)',async(retried)=>{
+it.each([false,true])('tells the member once when a build ends after a blocking verdict and a push without asking again, and it cannot be woken (retried %s)',async(retried)=>{
  const f=await fixture(),one=await round(f,{},blocking(1),'unanswered-round');
  f.push();
  f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,'build-job')).run();
  const original=f.db.select().from(s.jobs).where(eq(s.jobs.id,'build-job')).get()!;
  if(retried)f.db.insert(s.jobs).values({...original,id:'retry-build',retryOf:original.id}).run();
  const end=()=>reportAgain(f,retried?'retry-build':original.id);
- const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().filter(row=>row.words?.includes('BLOCKING round'));
+ const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().filter(row=>row.words?.includes('BLOCKING round')||row.words?.includes('Review loop stalled'));
  await end();
  expect(notices()).toHaveLength(0); // The verdict is still waiting to start the fix turn.
  f.db.update(s.inbox).set({job:'build-job',state:'done'}).where(eq(s.inbox.id,mailed(f,one.receipt.conversation)[0].id)).run();
  await end();await end();
+ // The session's brief carries no member's chain here, so loom cannot wake it (t-2456): the member is told, once.
  expect(notices()).toHaveLength(1);
- expect(notices()[0].words).toContain('did not request the next review round');
+ expect(notices()[0].words).toContain(`Review loop stalled at ${f.head()} on acme/app#3: no review round was asked at this head`);
+ expect(notices()[0].words).toContain('no member\'s chain');
+ expect(stallMail(f)).toHaveLength(0);
+});
+
+/** The build session's brief, on alice's chain from the owner's thread, already taken by its first job. */
+async function briefed(f:F){
+ const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
+ const chain={chain:[f.thread.conversation],startedAt:original.at};
+ const brief=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',fromKind:'agent',fromId:'art',
+  source:'handoff',sourceId:'fixture-build',words:await sealHandoff(f.key,'Build the pump',f.now(),7),...chainColumns(chain,'alice')});
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
+ return chain;
+}
+/** A job of the build session ends, after taking the mail given. */
+function endBuild(f:F,job:string,mail:readonly string[]=[]){
+ if(!f.db.select().from(s.jobs).where(eq(s.jobs.id,job)).get())
+  f.db.insert(s.jobs).values({...f.db.select().from(s.jobs).where(eq(s.jobs.id,'build-job')).get()!,id:job,queuedAt:f.now()}).run();
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,job)).run();
+ for(const id of mail)f.db.update(s.inbox).set({state:'done',job}).where(eq(s.inbox.id,id)).run();
+}
+const stallMail=(f:F)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.build),eq(s.inbox.source,'handoff'))).all().filter(row=>row.sourceId?.startsWith('wake-'));
+const stallNotices=(f:F)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().filter(row=>row.words?.includes('Review loop stalled'));
+
+it('continues a loop once when its build session ends after a push with no round at the new head (t-2456)',async()=>{
+ const f=await fixture(),chain=await briefed(f);
+ const one=await round(f,{},blocking(1),'stall-r1');
+ const head=f.push();
+ endBuild(f,'build-job',[mailed(f,one.receipt.conversation)[0].id]);
+ await reportAgain(f,'build-job');
+ const mail=stallMail(f);
+ expect(mail).toHaveLength(1);
+ expect(mail[0]).toMatchObject({sourceId:loopStallId(change,head),state:'waiting',job:null,onWordKind:'member',onWord:'alice',chain:JSON.stringify([...chain.chain,f.build])});
+ const words=await f.key.open(Buffer.from(handoffEnvelope(mail[0].words)!.cipher,'base64'));
+ expect(words).toContain(`Review loop stalled at ${head} on acme/app#3: no review round was asked at this head; the last round, step 1, reviewed ${heads[0].slice(0,12)} and ended BLOCKING.`);
+ expect(words).toContain(`Ask conversation.review at head ${head}`);
+ // The same end reported again, and the sweep, continue nothing more: the mail waits to start the next job.
+ await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(1);expect(stallNotices(f)).toHaveLength(0);
+ // The mail starts the session's next job, on alice's word.
+ f.clock.advance(60_000);
+ await vi.waitFor(()=>expect(f.db.select().from(s.jobs).where(and(eq(s.jobs.conversation,f.build),eq(s.jobs.state,'queued'))).all()).toHaveLength(1));
+ const woke=f.db.select().from(s.jobs).where(and(eq(s.jobs.conversation,f.build),eq(s.jobs.state,'queued'))).get()!;
+ expect(jobWord(f.db,woke).woke).toBe('owners');
+ // That job ends at the same head without asking either: no second continuation, and the member is told once.
+ endBuild(f,woke.id,[mail[0].id]);
+ await reportAgain(f,woke.id);await reportAgain(f,woke.id);
+ expect(stallMail(f)).toHaveLength(1);
+ expect(stallNotices(f)).toHaveLength(1);
+ expect(stallNotices(f)[0].words).toContain('woke the build session once at this head already');
+});
+
+it('continues nothing when the build session ends with a round pending at its head (t-2456)',async()=>{
+ const f=await fixture();await briefed(f);
+ expect((await f.ask({},'pending-round')).status).toBe(200);
+ endBuild(f,'build-job');
+ await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);expect(stallNotices(f)).toHaveLength(0);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,loopStallId(change,f.head()))).get()).toBeUndefined();
+});
+
+it('continues the loop when its verdict arrives after the build ended and the turn it woke ends without asking (t-2456)',async()=>{
+ const f=await fixture();await briefed(f);
+ const asked=await f.ask({},'late-verdict');
+ expect(asked.status).toBe(200);
+ const receipt=(await asked.json()).value as {conversation:string};
+ endBuild(f,'build-job');
+ await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);
+ f.clock.advance(60_000);
+ const assignment=await f.next('poll-late-verdict');
+ expect(assignment?.conversation).toBe(receipt.conversation);
+ await runBody(f,assignment,blocking(1));
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-late-verdict')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ // Waiting verdict mail will start the next turn: nothing is stalled yet.
+ await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);
+ // The turn the verdict woke reads it and ends with no round asked after it.
+ const verdict=mailed(f,receipt.conversation)[0];
+ endBuild(f,verdict.job??'verdict-build',[verdict.id]);
+ await reportAgain(f,verdict.job??'verdict-build');
+ const mail=stallMail(f);
+ expect(mail).toHaveLength(1);
+ expect(mail[0].sourceId).toBe(loopStallId(change,f.head()));
+ expect(await f.key.open(Buffer.from(handoffEnvelope(mail[0].words)!.cipher,'base64'))).toContain(`Review loop stalled at ${f.head()} on acme/app#3: step 1 reviewed this head and ended BLOCKING, and no review round was asked after it.`);
+ // The old notice is not sent beside the continuation.
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.source,'notice')).all().filter(row=>row.words?.includes('BLOCKING round'))).toHaveLength(0);
+});
+
+it('continues nothing when a member stopped the build job after its push (t-2456)',async()=>{
+ const f=await fixture();await briefed(f);
+ const one=await round(f,{},blocking(1),'stopped-r1');
+ const head=f.push();
+ endBuild(f,'build-job',[mailed(f,one.receipt.conversation)[0].id]);
+ // The member pressed Stop: the job ends stopped, by them, for a stop (runtime/jobs.ts, endIfStopAsked).
+ f.db.update(s.jobs).set({state:'stopped',endedBy:'alice',endedReason:'stop',exitCode:null}).where(eq(s.jobs.id,'build-job')).run();
+ await reportAgain(f,'build-job');await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);expect(stallNotices(f)).toHaveLength(0);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,loopStallId(change,head))).get()).toBeUndefined();
+});
+
+it('continues nothing for a pull request that has merged (t-2456)',async()=>{
+ const f=await fixture();await briefed(f);
+ const one=await round(f,{},blocking(1),'merged-r1');
+ const head=f.push();
+ f.put(fixtureChange({head:{id:head,ref:'art/t1781-fix'},files,state:'merged'}));
+ endBuild(f,'build-job',[mailed(f,one.receipt.conversation)[0].id]);
+ await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);expect(stallNotices(f)).toHaveLength(0);
 });
 
 // t-2483: a round is one reviewer from a family other than the author's, whatever the change touches. Loom no longer

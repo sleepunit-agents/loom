@@ -4,9 +4,10 @@ import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
-import { and, eq, gte, inArray, isNotNull, isNull, like } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, like, sql } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
-import { approvals, changes, changeReviewRounds, conversations, frozenReviewResults, inbox, jobs, messages, triggers, triggerLog } from '../data/schema.js';
+import { approvals, changes, changeReviewRounds, changeTasks, conversations, conversationTasks, frozenReviewResults, inbox, jobs, messages, triggers, triggerLog } from '../data/schema.js';
+import { jobUnended } from '../data/job-states.js';
 import type { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
 import { jobMatchesConversation,reviewRequest,reviewThread,reviewBriefExpired,REVIEW_ROLE_CHANGED } from './review-place.js';
@@ -14,17 +15,18 @@ import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
-import { blockingCitations, changePaths, citedLine, familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, RELEASED_REVIEW_STOP, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { blockingCitations, buildSession, changePaths, citedLine, familyOf, findingLines, heldFindings, listedFindings, ownChange, stoppedLoop, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, RELEASED_REVIEW_STOP, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { handoffDeadline, handoffEnvelope, sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
-import { loopStopCard } from '../../apps/approval-answer.js';
+import { lastChangeAnswer, loopStopCard } from '../../apps/approval-answer.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
-import { workPrincipal } from '../../policy.js';
+import { addressee, holds, rules, workPrincipal } from '../../policy.js';
+import { sharedSharing } from '../../shared-sharing.js';
 import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../../apps/change-reviews.js';
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, briefWord, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, setApprovalWatch, type Chain, type WakeFacts } from './wakes.js';
+import { briefChain, briefWord, cappedWords, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, setApprovalWatch, wakeHeld, type Chain, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -226,10 +228,73 @@ export function reviewEndReason(job:Pick<typeof jobs.$inferSelect,'state'|'exitC
   return job.state==='lost'?'worker contact was lost':job.state==='stopped'?'the job was stopped':stage?(why?stage+': '+why:stage):why??'the job ended without returning findings';
 }
 
+/** A loop that stalled when its build session ended (t-2456): the change, its head, and what is missing there. */
+export type LoopStall = { change: string; number: number; repository: string; head: string; missing: string };
+/** The once-only watch that continues a stalled loop: one per change and head, whichever session ends there. */
+export const loopStallId = (change: string, head: string): string =>
+  'wake-' + createHash('sha256').update(JSON.stringify(['loop-stall', change, head])).digest('hex').slice(0, 32);
+/** The loops `session` owns that nobody is left to drive, read once its last job has ended: an open pull request of its
+ * own (ownChange) with at least one step, no step pending, no stop card or owner denial, and a loop that asks for a
+ * review round or a referee at the head (nextStep), or a CLEAR/SHIP at an older head than the pull request's. Nothing
+ * while any job of the session is unended or mail waits in it to start the next one: that job drives the loop. */
+export function stalledLoops(db: CommsMessages['db'], session: typeof conversations.$inferSelect): LoopStall[] {
+  if (!session.member || !buildSession(session)) return [];
+  if (db.select({ state: jobs.state }).from(jobs).where(eq(jobs.conversation, session.id)).all().some(row => jobUnended(row.state))) return [];
+  // Only a session whose latest job ended its work (`done`), as for the merge continuation in reportReviewEnd. A Stop
+  // pressed by a person ends it `stopped`, and loom never starts that work again on its own (runtime/jobs.ts); a job
+  // that failed or was lost is the runtime's to retry, and its end already reaches the owner's thread.
+  const latest = db.select({ state: jobs.state }).from(jobs).where(eq(jobs.conversation, session.id)).orderBy(desc(jobs.queuedAt), desc(sql`jobs.rowid`)).limit(1).get();
+  if (latest?.state !== 'done') return [];
+  if (db.select({ id: inbox.id }).from(inbox).where(and(eq(inbox.conversation, session.id), eq(inbox.toKind, 'agent'), eq(inbox.state, 'waiting'), isNull(inbox.job))).limit(1).get()) return [];
+  const tickets = db.select({ task: conversationTasks.task }).from(conversationTasks).where(eq(conversationTasks.conversation, session.id)).all().map(row => row.task);
+  if (!tickets.length) return [];
+  const ids = [...new Set(db.select({ id: changes.id }).from(changes).innerJoin(changeTasks, eq(changeTasks.change, changes.id))
+    .where(and(inArray(changeTasks.task, tickets), eq(changes.agent, session.agent), eq(changes.state, 'open'))).all().map(row => row.id))].sort();
+  return ids.flatMap(id => {
+    const row = db.select().from(changes).where(eq(changes.id, id)).get();
+    if (!row || !ownChange(db, session, id) || stoppedLoop(db, id) || lastChangeAnswer(db, id)?.event === 'deny') return [];
+    const steps = loopSteps(db, id), last = steps.at(-1);
+    if (!last) return [];
+    const next = nextStep(steps), moved = row.headCommit !== last.head;
+    if (next.kind === 'done' ? !moved : next.kind !== 'review' && next.kind !== 'referee') return [];
+    // After new commits the next step is an ordinary round, whatever was due at the older head.
+    const ask = moved || next.kind === 'review' ? 'review round' : 'referee';
+    const ended = last.outcome ? ` and ended ${last.outcome}` : '';
+    const missing = moved ? `no ${ask} was asked at this head; the last round, step ${last.step}, reviewed ${last.head.slice(0, 12)}${ended}`
+      : `step ${last.step} reviewed this head${ended}, and no ${ask} was asked after it`;
+    return [{ change: id, number: row.number, repository: row.repository.replace(/^github:/, ''), head: row.headCommit, missing }];
+  });
+}
+const stallWords = (stall: LoopStall) => `Review loop stalled at ${stall.head} on ${stall.repository}#${stall.number}: ${stall.missing}.`;
+/** What the build session's continuation says: loom's words, sealed like a brief. */
+export const loopStallMail = (stall: LoopStall) =>
+  `[From loom, not a person speaking: ${stallWords(stall)} The build session that owned the loop ended without asking for it. Ask conversation.review at head ${stall.head} now, or say in your reply why the loop cannot continue.]`;
+/** Continue a stalled loop, once per change and head (loopStallId), in the write that handles the session's end: a
+ * once-only watch on the build session's own conversation, fired here, whose mail starts the session's next job on its
+ * brief's chain (deliverWake: the hourly cap and the chain hold as for every wake). A wake that is held, or a head whose
+ * continuation was spent and that is still stalled, tells the member once instead. */
+function continueStalledLoop(service: CommsMessages, session: typeof conversations.$inferSelect, stall: LoopStall, sealed: string) {
+  const { db } = service, at = service.now(), id = loopStallId(stall.change, stall.head), member = session.member!;
+  const notice = (why: string) => service.threads.conversations.send({ toKind: 'person', to: member, member, project: session.project, agent: session.agent,
+    source: 'notice', fromKind: 'unknown', sourceId: JSON.stringify(['review-loop-stalled', stall.change, stall.head]),
+    words: `${stallWords(stall)} ${why} Resume the build session to ask for it at the current head.`, refs: [session.id, stall.change] });
+  if (db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, id)).get())
+    return notice('Loom woke the build session once at this head already, and it ended again without asking.');
+  recordWatch(db, at, { id, ownerKind: 'agent', owner: session.agent, sourceKind: 'job', watches: id, lifespan: 'once', targetKind: 'inbox', toKind: 'agent',
+    to: session.agent, project: session.project, note: `Wake the build when its review loop stalls at ${stall.head.slice(0, 12)}`, conversation: session.id,
+    askedByKind: 'member', askedBy: member });
+  const brief = briefChain(db, session.id), held = wakeHeld(db, session.id, at, brief && onward(brief, session.id));
+  const item = deliverWake(db, at, { parent: session.id, child: session, watchId: id, event: JSON.stringify(['loop-stall', stall.change, stall.head]),
+    facts: { event: 'ended', change: stall.change, number: stall.number }, tell: () => {},
+    send: columns => service.threads.conversations.send({ conversation: session.id, toKind: 'agent', to: session.agent, source: 'handoff', sourceId: id,
+      fromKind: 'agent', fromId: session.agent, words: sealed, ...columns, project: session.project, member: session.member, agent: session.agent, refs: [session.id] }) });
+  if (!item) notice(held === 'capped' ? cappedWords(session.id, 'the stalled loop') : 'Loom could not wake the build session: its brief carries no member\'s chain.');
+}
+
 /** A build can finish its fix after the parent's once-only watch fired on an earlier turn.
  * Tell the member when this turn received the last blocking round and never requested its successor.
  * Read the admitted verdict mail, not the build's reply or an assumption that GitHub already saw its push. */
-function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: typeof jobs.$inferSelect) {
+function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: typeof jobs.$inferSelect, continued: ReadonlySet<string> = new Set()) {
   if (!cv.member || reviewRequest(cv)?.role?.id !== BUILD_ROLE) return;
   const { db } = service;
   const attempts = buildAttempts(db,cv.id,job);
@@ -240,7 +305,7 @@ function flagMissingRound(service: CommsMessages, cv: typeof conversations.$infe
     const request = child && reviewRequest(child);
     if (!request?.loop || !request.target?.change || reviewSession(db, child!)?.id !== cv.id) continue;
     const pull = db.select().from(changes).where(eq(changes.id, request.target.change)).get();
-    if (pull?.state !== 'open' || pull.project !== cv.project || pull.agent !== cv.agent) continue;
+    if (pull?.state !== 'open' || pull.project !== cv.project || pull.agent !== cv.agent || continued.has(pull.id)) continue;
     const steps = loopSteps(db, pull.id), last = steps.at(-1);
     if (last?.step !== request.loop.step || last.outcome !== 'BLOCKING') continue;
     const next = nextStep(steps);
@@ -331,6 +396,9 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
     const send=await prepareSessionEnd(service,cv,thread,job,action.words,{...facts,change:action.change,number:action.number,mergeTargets:[action.target]},id);
     continuations.push({id,action,send});
   }
+  // A loop this session owned and left with nobody to drive it (t-2456): prepared here, as its words are sealed, and
+  // continued in the write only if the record still says so.
+  const stalls=await Promise.all(stalledLoops(db,cv).map(async stall=>({stall,sealed:await sealHandoff(service.key,loopStallMail(stall),service.now(),commsKeepDays(db))})));
   commit(()=>{
     if(pending() || !allowed(cv.member!,cv.agent,cv.project) || reviewThread(db,cv)?.id!==thread.id)return;
     // Encryption above is async. A push, a new round or a denial during that time must not grant a stale wake.
@@ -347,7 +415,10 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
         send();
       }
     }
-    flagMissingRound(service,cv,job);
+    const still=new Set(stalledLoops(db,cv).map(stall=>JSON.stringify(stall)));
+    const continued=new Set<string>();
+    for(const {stall,sealed} of stalls)if(still.has(JSON.stringify(stall))){continueStalledLoop(service,cv,stall,sealed);continued.add(stall.change);}
+    flagMissingRound(service,cv,job,continued);
   });
 }
 
@@ -539,9 +610,19 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
     return existing;
   }
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
+  // A session handed off from a member's project-less conversation (their Boards) has no project. Its card carries the
+  // change's project, as a card that conversation files itself does on the chain (shared-work-body.ts, `merge`), when the
+  // member reaches that project: an owner's Allow is held to the change's project (changes-answers.ts), and the session
+  // acts on a merge card in a project its member reaches (`isMine`). With none, no Allow could ever match it (t-2479).
+  const reached=(member:string|null,id:string|null):id is string=>{
+    if(!member||!id)return false;
+    const sharing=sharedSharing(db);
+    return Object.hasOwn(sharing.projects,id)&&holds(rules.project,addressee(member),{id},sharing);
+  };
+  const project=asker.project??(reached(asker.member,change.project)?change.project:null);
   return db.transaction(()=>{
     const card=approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
-      project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
+      project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
       details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; CI is ${change.checks} on this commit.`},undefined,false,a.why.startsWith(LOOP_STOPPED),loop.step);
     return watch(card);
   });

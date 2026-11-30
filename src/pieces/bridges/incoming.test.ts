@@ -1,6 +1,7 @@
 import { graphql } from 'graphql/index.js';
 import { dataQueries } from '../../core/data/queries.js';
-import { workVisibility } from '../../core/data/work-visibility.js';
+import { rules } from '../../policy.js';
+import { sqlRule } from '../../policy-sql.js';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -372,7 +373,7 @@ it('ordinary members read only their own DM generation after a person-link reass
  f.db.update(bridgePeople).set({member:'bob'}).run();
  const second=f.ingress.receive({...f.message,id:'bob-private',isDm:true,channel:'direct'});
  for(const [member,id] of [['alice',first.conversation],['bob',second.conversation]]){
-  const schema=dataQueries(f.client,{tables:['conversations'],visibility:{conversations:workVisibility({kind:'member',id:member!}).approvals}});
+  const schema=dataQueries(f.client,{tables:['conversations'],visibility:{conversations:fields=>sqlRule(rules.labelled,{kind:'member',id:member!},fields)}});
   const result=await graphql({schema,source:'{ conversations { id member } }'});expect(result.errors).toBeUndefined();
   expect(result.data?.conversations).toEqual([{id,member}]);
  }

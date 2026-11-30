@@ -4,7 +4,8 @@ import { GraphQLString } from 'graphql/index.js';
 import { eq } from 'drizzle-orm';
 import { FakeClock } from '../clock.js';
 import { createDataSchema } from '../data/database.js';
-import { workVisibility } from '../data/work-visibility.js';
+import { rules, type Viewer } from '../../policy.js';
+import { sqlRule, type RuleFields } from '../../policy-sql.js';
 import { agents, household, members, messages } from '../data/schema.js';
 import { nextData } from '../../next-data.js';
 import { CommsMessages } from './messages.js';
@@ -22,7 +23,8 @@ function fixture(fields: Parameters<typeof nextData>[4]={}, person='alice') {
  db.insert(agents).values({id:'art',about:'',markBg:'#000',markFg:'#fff',faceShape:'pebble',faceEyes:'dot'}).run();
  const key={seal:async(s:string)=>Buffer.from(s),hash:(s:string)=>s,open:async(b:Uint8Array)=>Buffer.from(b).toString()};
  const service=new CommsMessages(db,key,now),thread=service.threads.open({member:'alice',agent:'art',title:'PRIVATE LABEL'});
- const policy=(viewer: Parameters<typeof workVisibility>[0], f: Parameters<NonNullable<ReturnType<typeof workVisibility>['approvals']>>[0])=>workVisibility(viewer).approvals!(f);
+ // The labelled-record rule (policy.ts, `labelled`) as a stand-in policy for these readers.
+ const policy=(viewer: Viewer, f: RuleFields)=>sqlRule(rules.labelled,viewer,f);
  const queries=new CommsQueries(db,key,policy,now),inbox=new InboxQueries(db,key,policy,now),summaries=new ConversationSummaries(db,key,now);
  const data=nextData(db,clock,()=>true,undefined,{...commsQueryFields(queries),...inboxQueryFields(inbox),...conversationSummaryFields(summaries),...fields},()=>true,()=>({viewer:{kind:'member',id:person},valid:()=>true}));
  clean.push(()=>data.close());
