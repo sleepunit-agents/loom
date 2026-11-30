@@ -37,8 +37,8 @@ async function checkoutTarget(repository,target,checkout,before){
 }
 
 export async function validateTargetProgram(checkout,home,databasePath){
-  const {readSharedProgram}=await import(pathToFileURL(join(checkout,'dist/shared-startup.js')).href);
-  const candidate=readSharedProgram(join(home,'program.json'));
+  const {validateSharedHome}=await import(pathToFileURL(join(checkout,'dist/shared-startup.js')).href);
+  const {program:candidate}=await validateSharedHome({home});
   if(candidate.database!==databasePath)throw Error('Configured household database changed during preparation');
 }
 
@@ -70,6 +70,7 @@ function hostPorts(adapter,databasePath){
       }
       return state;
     },
+    quiesce:target=>call('stop','household',target),
     stage:(host,target,checkout)=>call('stage',host,target,checkout),
     activate:(host,target)=>call('activate',host,target),
     rollback:(host,target)=>call('switch-code',host,target),
@@ -109,25 +110,38 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
   for(const name of hosts){
     if(before[name]!==target)await host.stage(name,target,checkout);
   }
-  return drain(async()=>{
+  return drain(async lease=>{
     if(!matches(before,await host.inspect(true)))throw Error('Installed build changed while preparing');
     await validate();
     if(stillAuthorized()!==true)return finish('stopped',before);
+    lease.checkDeadline();
     if(migrating && await migration.authorize({target,before,evidence,spend:true})!=='allowed')throw Error('Migration approval could not be spent');
     const attempted=[];
     await mark();
     if(stillAuthorized()!==true)return finish('stopped',before);
+    lease.beginMutation();
     try{
+      if(migrating){
+        await host.quiesce(before.household);
+        await migration.apply({target,checkout,before,evidence});
+      }
       for(const name of hosts){
-        if(before[name]===target)continue;
+        if(before[name]===target && !(migrating && name==='household'))continue;
         attempted.push(name);
         await host.activate(name,target);
       }
       const after=await host.inspect(true);
       if(!matches(after,{schema,household:target,one:target}))throw Error('Installed build or schema differs from target');
+      lease.verified();
       return finish('installed',after);
     }catch(error){
       if(migrating){
+        // If the live transaction never committed and neither pointer moved, the
+        // old household service can start again. Admission stays closed for review.
+        const observed=await host.inspect(false).catch(()=>null);
+        if(before.household!==target && observed && matches(before,observed)){
+          try{await host.rollback('household',before.household);await host.inspect(true);}catch{/* Recovery card covers an unavailable service. */}
+        }
         await migration.failed({target,before,evidence});
         return finish('owner-required',await host.inspect(false).catch(()=>null));
       }
@@ -138,6 +152,7 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       }
       const after=await host.inspect(true);
       if(failures.length || !matches(before,after))throw Error('Code rollback could not be verified',{cause:error});
+      lease.verified();
       return finish('rolled-back',after);
     }
   });

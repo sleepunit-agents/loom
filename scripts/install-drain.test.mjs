@@ -53,3 +53,26 @@ it('leaves an active worker alone on timeout', () => fixture(async ({file, db, p
   expect(db.prepare('SELECT state FROM jobs').get().state).toBe('running');
   expect(poll()).toBe(false);
 }));
+
+it('retains the gate on uncertain activation until an operator verifies recovery',()=>fixture(async({file,poll})=>{
+  const work=withInstallDrain(file,{timeoutMs:3000},async lease=>{
+    lease.beginMutation();
+    throw Error('Could not verify both services');
+  });
+  const failed=expect(work).rejects.toThrow('Could not verify both services');
+  await expect.poll(poll).toBe(true);await failed;
+  expect(poll()).toBe(true);
+  await expect(withInstallDrain(file,{timeoutMs:20},()=>{})).rejects.toMatchObject({code:'EEXIST'});
+}));
+
+it('refuses to start a mutation after a lengthy final preflight exceeds the drain deadline',()=>fixture(async({file,poll})=>{
+  let activated=false;
+  const work=withInstallDrain(file,{timeoutMs:700},async lease=>{
+    await delay(750);
+    lease.beginMutation();
+    activated=true;
+  });
+  const failed=expect(work).rejects.toThrow('Timed out before install activation');
+  await expect.poll(poll).toBe(true);await failed;
+  expect(activated).toBe(false);expect(poll()).toBe(false);
+}));

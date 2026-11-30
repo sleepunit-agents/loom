@@ -10,7 +10,9 @@ function example(schema=1) {
   type Host='household'|'one';
   const events:string[]=[];
   let gated=false;
+  const lease={checkDeadline:vi.fn(),beginMutation:vi.fn(),verified:vi.fn()};
   const host={
+    quiesce:vi.fn(),
     inspect:vi.fn(async()=>({...state})),
     backup:vi.fn(async()=>{events.push('backup');}),
     stage:vi.fn(async(name:Host)=>{expect(gated).toBe(false);events.push('stage '+name);}),
@@ -19,6 +21,7 @@ function example(schema=1) {
   };
   const migration={
     cached:()=>null,
+    apply:vi.fn(),
     rehearse:vi.fn(async()=>({from:1,to:schema})),
     authorize:vi.fn(async()=>'allowed'),
     failed:vi.fn(async()=>{}),
@@ -26,10 +29,10 @@ function example(schema=1) {
   const stillAuthorized=vi.fn(()=>true),validate=vi.fn(async()=>{});
   const run=()=>performInstall({target,checkout,host,migration,validate,stillAuthorized,
     prepare:async()=>{events.push('prepare');return schema;},
-    drain:async(install:()=>Promise<unknown>)=>{gated=true;try{return await install();}finally{gated=false;}},
+    drain:async(install:(l:typeof lease)=>Promise<unknown>)=>{gated=true;try{return await install(lease);}finally{gated=false;}},
     mark:async()=>{events.push('record');},
   });
-  return {old,target,before,state,host,migration,events,run,stillAuthorized,validate};
+  return {old,target,before,state,host,migration,events,run,stillAuthorized,validate,lease};
 }
 it('backs up, installs and verifies both hosts inside the drain',async()=>{
   const x=example();expect(await x.run()).toEqual({status:'installed',before:x.before,after:{schema:1,household:target,one:target}});
@@ -53,9 +56,9 @@ it.each(['pending','denied'])('leaves both builds alone when migration approval 
   expect(await x.run()).toEqual({status:decision,before:x.before,after:x.before});
   expect(x.host.activate).not.toHaveBeenCalled();
 });
-it('refers a failed migration install to the owner without restoring any code or data',async()=>{
+it('restarts an unchanged household after a failed migration and refers recovery to the owner',async()=>{
   const x=example(2);x.host.activate.mockRejectedValueOnce(Error('install'));
-  expect((await x.run()).status).toBe('owner-required');expect(x.migration.failed).toHaveBeenCalledOnce();expect(x.host.rollback).not.toHaveBeenCalled();
+  expect((await x.run()).status).toBe('owner-required');expect(x.migration.failed).toHaveBeenCalledOnce();expect(x.host.rollback).toHaveBeenCalledExactlyOnceWith('household',old);
 });
 it('refuses changed installed state after acquiring the gate',async()=>{
   const x=example();x.host.inspect.mockResolvedValueOnce(x.before).mockResolvedValueOnce(x.before).mockResolvedValueOnce({...x.before,one:'c'.repeat(40)});
@@ -84,10 +87,10 @@ it('validates the installed program file with the selected build and rejects a d
   try {
     mkdirSync(join(home,'dist'));
     writeFileSync(join(home,'dist','shared-startup.js'), `import {readFileSync} from 'node:fs';
-      export function readSharedProgram(path){
-        const config=JSON.parse(readFileSync(path));
+      export function validateSharedHome({home}){
+        const config=JSON.parse(readFileSync(home+'/program.json'));
         if(config.format!==2)throw Error('Unsupported candidate setting');
-        return config;
+        return {program:config};
       }`);
     const config=join(home,'program.json');
     writeFileSync(config,JSON.stringify({database:'/db',format:1}));
@@ -103,4 +106,17 @@ it('keeps both hosts running their previous builds when worker staging fails',as
   const x=example();x.host.stage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('stage'));
   await expect(x.run()).rejects.toThrow('stage');
   expect(x.host.activate).not.toHaveBeenCalled();expect(x.host.rollback).not.toHaveBeenCalled();
+});
+
+it('keeps admission closed if a migration fails or code rollback cannot be verified',async()=>{
+  const migrated=example(2);
+  migrated.host.activate.mockRejectedValueOnce(Error('failure'));
+  expect((await migrated.run()).status).toBe('owner-required');
+  expect(migrated.lease.beginMutation).toHaveBeenCalledOnce();
+  expect(migrated.lease.verified).not.toHaveBeenCalled();
+  const code=example();code.host.activate.mockRejectedValueOnce(Error('failure'));
+  code.host.rollback.mockRejectedValueOnce(Error('rollback failed'));
+  await expect(code.run()).rejects.toThrow('rollback');
+  expect(code.lease.beginMutation).toHaveBeenCalledOnce();
+  expect(code.lease.verified).not.toHaveBeenCalled();
 });

@@ -8,6 +8,7 @@ import { notificationKey } from './core/signin/notification-key.js';
  * No importer, discovery, or legacy database fallback. A household database this
  * program recognises is brought up to its schema number; any other is refused. */
 import Database from 'better-sqlite3';
+import {identityToRecipient} from 'age-encryption';
 import {initializeSharedHome} from './shared-initialize.js';
 import {createHash} from 'node:crypto';
 import {dirname,isAbsolute,join,resolve,relative,sep} from 'node:path';
@@ -75,9 +76,8 @@ function recogniseDatabase(file:string){
  const current=new Database(file,{readonly:true,fileMustExist:true});
  try{recogniseDataSchema(current);}finally{current.close();}
 }
-export async function startSharedHome(options:{home:string;program?:string;host?:string;port?:number;webRoot?:string;clock?:Clock;stdout?(text:string):void;reportError?(error:unknown):void}){
- const home=resolve(options.home),clock=options.clock??systemClock;
- if(!options.program)await initializeSharedHome(home,clock);
+export async function validateSharedHome(options:{home:string;program?:string;webRoot?:string}){
+ const home=resolve(options.home);
  const config=options.program??join(home,'program.json');
  const program=readSharedProgram(config);
  const webRoot=resolve(options.webRoot??program.webRoot??resolve(import.meta.dirname,'../dist/web'));
@@ -93,7 +93,15 @@ export async function startSharedHome(options:{home:string;program?:string;host?
  const files=[config,program.database,program.commsKey,program.adapters,commons.knowledge,commons.people];
  if(directories.some(directory=>inside(webRoot,directory)||inside(directory,webRoot))||files.some(file=>file&&inside(webRoot,file)))throw Error('Public assets overlap private household files');
  recogniseDatabase(program.database);
- readKey(program.commsKey);
+ const key=readKey(program.commsKey);
+ try{await identityToRecipient(key);}catch{throw Error('Comms requires a valid X25519 key');}
+ if(program.adapters)privateBytes(program.adapters).fill(0);
+ return {program,webRoot,commons,agentFiles};
+}
+export async function startSharedHome(options:{home:string;program?:string;host?:string;port?:number;webRoot?:string;clock?:Clock;stdout?(text:string):void;reportError?(error:unknown):void}){
+ const home=resolve(options.home),clock=options.clock??systemClock;
+ if(!options.program)await initializeSharedHome(home,clock);
+ const {program,webRoot,commons,agentFiles}=await validateSharedHome(options);
  const commsKey:WordsKey={seal:value=>wordsKey(readKey(program.commsKey)).seal(value),open:value=>wordsKey(readKey(program.commsKey)).open(value),hash:value=>wordsKey(readKey(program.commsKey)).hash(value)};
  prepareOperatorHome(home);
  const release=await ownHome(home);

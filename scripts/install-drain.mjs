@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, realpath, symlink, unlink } from 'node:fs/promises';
+import { lstat, open, realpath, symlink, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -12,8 +13,15 @@ export async function withInstallDrain(databasePath, { timeoutMs }, install) {
   const marker = file + '.install-drain';
   const token = randomUUID(), acknowledgement = marker + '.' + token;
   const deadline = performance.now() + timeoutMs;
+  let retain=false;
+  function checkDeadline(){
+    if(performance.now()>=deadline)throw Error('Timed out before install activation');
+  }
   await symlink(token, marker);
   try {
+    // The marker must survive a machine crash once code or data starts changing.
+    const parent=await open(dirname(file),'r');
+    try{await parent.sync();}finally{await parent.close();}
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       const active = db.prepare("SELECT count(*) AS count FROM jobs WHERE state IN ('starting','running') AND started_by_kind <> 'terminal'");
@@ -26,9 +34,21 @@ export async function withInstallDrain(databasePath, { timeoutMs }, install) {
         await delay(Math.min(250, Math.max(1, deadline - performance.now())));
       }
     } finally { db.close(); }
-    return await install();
+    let timer;
+    const expired=new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('Timed out before install activation')),Math.max(0,Math.ceil(deadline-performance.now())));
+    });
+    try{
+      return await Promise.race([expired,install({
+        checkDeadline,
+        beginMutation(){checkDeadline();clearTimeout(timer);retain=true;},
+        verified(){retain=false;},
+      })]);
+    }finally{clearTimeout(timer);}
   } finally {
-    await unlink(marker);
-    await unlink(acknowledgement).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if(!retain){
+      await unlink(marker);
+      await unlink(acknowledgement).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
   }
 }
