@@ -7,8 +7,10 @@
  *
  * The desktop's time is "since your last visit on this desktop", kept in the browser's storage. A board keeps nothing
  * there (docs/specs/boards.md, rule 3), so the time is the brick's parameter: the start of today, or of the day two
- * or six days before it, in the member's device zone, as the trend brick counts its days. The time is worked out
- * when the brick is drawn, and again when its parameter changes.
+ * or six days before it, in the member's device zone, as the trend brick counts its days; or overnight, since the
+ * latest 6:00 PM on the household's clock at or before an hour ago (overnightFrom), the household's zone read for it
+ * (`tempoTimezone`) before anything else is asked. The time is worked out when the brick is drawn, and again when its
+ * parameter changes.
  *
  * Who may read what is the tasks and projects rules' alone: `tasksByProject` is read under them, and
  * `projectActivityHighlights` lists updates only on tickets the member may read in projects they may read, from
@@ -60,23 +62,48 @@ export const catchupNumbersQuery = `query BrickCatchUpNumbers($since:String!){
     sessions sessionsDone sessionsFailed sessionsStopped sessionsRunning ticketsClosed approvalsAnswered approvalsPending}
 }`;
 
-const days: Record<Since, number> = { today: 1, '3-days': 3, '7-days': 7 };
+const days: Record<Exclude<Since, 'overnight'>, number> = { today: 1, '3-days': 3, '7-days': 7 };
 const sinceWords: Record<Since, { label: string; lead: string }> = {
-  today: { label: 'Today', lead: 'today' }, '3-days': { label: '3 days', lead: 'in 3 days' }, '7-days': { label: '7 days', lead: 'in 7 days' },
+  today: { label: 'Today', lead: 'today' }, overnight: { label: 'Overnight', lead: 'overnight' },
+  '3-days': { label: '3 days', lead: 'in 3 days' }, '7-days': { label: '7 days', lead: 'in 7 days' },
 };
-/** The first moment of the day `days - 1` days before the day `now` is in, in the reader's own time. */
-export function catchupFrom(now: number, since: Since): string {
+/** The wall clock in `zone` (the reader's own when none) at `ms`. */
+function wall(ms: number, zone?: string) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+  return { y: +parts.year, m: +parts.month, d: +parts.day, h: +parts.hour % 24, mi: +parts.minute, s: +parts.second };
+}
+/** The instant a wall time in `zone` is: the zone's offset taken at a first guess, then again at the answer, so a
+ * change of clocks between them is allowed for. */
+function instantOf(y: number, m: number, d: number, h: number, zone?: string): number {
+  const asUtc = Date.UTC(y, m - 1, d, h);
+  const offset = (ms: number) => { const w = wall(ms, zone); return Date.UTC(w.y, w.m - 1, w.d, w.h, w.mi, w.s) - Math.floor(ms / 1000) * 1000; };
+  const guess = asUtc - offset(asUtc);
+  return asUtc - offset(guess);
+}
+/** `overnight`: the latest 6:00 PM on the household's clock (`zone`) that is at or before an hour ago. So at 7 AM, or
+ * at 6:30 PM, it is 6 PM yesterday; from 7 PM on it is 6 PM today. The hour keeps a catch-up opened at 6:05 PM from
+ * covering five minutes. */
+export function overnightFrom(now: number, zone?: string): string {
+  const w = wall(now - 3_600_000, zone);
+  return new Date(instantOf(w.y, w.m, w.d - (w.h >= 18 ? 0 : 1), 18, zone)).toISOString();
+}
+/** The first moment of the day `days - 1` days before the day `now` is in, in the reader's own time; for `overnight`,
+ * overnightFrom on the household's clock (`zone`). */
+export function catchupFrom(now: number, since: Since, zone?: string): string {
+  if (since === 'overnight') return overnightFrom(now, zone);
   const d = new Date(now);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (days[since] - 1)).toISOString();
 }
+export const catchupZoneQuery = `query BrickCatchUpZone { tempoTimezone }`;
 
-/** The period in words, from the reader's clock: "since 12:00 AM today", "since 6:00 PM yesterday", "since 12:00 AM Mon, Nov 24". */
-export function catchupPeriod(from: string, now: number): string {
-  const start = new Date(from), time = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const today = new Date(now); today.setHours(0, 0, 0, 0);
-  const day = new Date(start); day.setHours(0, 0, 0, 0);
-  const back = Math.round((today.getTime() - day.getTime()) / 86400000);
-  return `since ${time} ${back === 0 ? 'today' : back === 1 ? 'yesterday' : start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}`;
+/** The period in words, on the clock of `zone` (the reader's own when none): "since 12:00 AM today", "since 6:00 PM
+ * yesterday", "since 12:00 AM Mon, Nov 24". */
+export function catchupPeriod(from: string, now: number, zone?: string): string {
+  const start = new Date(from), time = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: zone });
+  const dayOf = (ms: number) => { const w = wall(ms, zone); return Date.UTC(w.y, w.m - 1, w.d) / 86400000; };
+  const back = dayOf(now) - dayOf(start.getTime());
+  return `since ${time} ${back === 0 ? 'today' : back === 1 ? 'yesterday' : start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: zone })}`;
 }
 /** `still`: a figure of what is so now as well as what happened (a session still running, a card still waiting), shown on a quiet night too. */
 type Tile = { n: number; label: string; detail?: string; place?: { brick: string; params: Params }; still?: boolean };
@@ -110,7 +137,7 @@ function Numbers({ read, period, since }: { read: { status: string; data?: { cat
       <p className="board-numbers-period">{period[0].toUpperCase() + period.slice(1)}</p>
       {quiet(c) ? (
         <>
-          <Note>{since === 'today' ? 'Quiet night — nothing happened' : `Quiet — nothing happened ${sinceWords[since].lead}`}</Note>
+          <Note>{since === 'today' || since === 'overnight' ? 'Quiet night — nothing happened' : `Quiet — nothing happened ${sinceWords[since].lead}`}</Note>
           {still.length > 0 && <ul className="board-tiles">{still.map(tile)}</ul>}
         </>
       ) : <ul className="board-tiles">{tiles.map(tile)}</ul>}
@@ -164,15 +191,21 @@ const line = (t: CatchupItem, project?: string) => (
 export function Catchup({ params, form }: { params: Params; form: Form }) {
   const since: Since = (catchupSince as readonly string[]).includes(words(params.since)) ? (words(params.since) as Since) : 'today';
   const [now] = useState(Date.now);
-  const from = catchupFrom(now, since);
-  const changed = useDataQuery<{ projects: CatchupProject[] | null }>(catchupQuery, { since: from }, { keep: true });
-  const posted = useDataQuery<{ projectActivityHighlights: CatchupPost[] | null }>(catchupPostsQuery, { since: from }, { keep: true });
+  // Overnight is on the household's clock, read only for it; until it is known nothing else is asked. If it cannot be
+  // read, the reader's own clock is used, as for the other times.
+  const overnight = since === 'overnight';
+  const zoned = useDataQuery<{ tempoTimezone: string | null }>(catchupZoneQuery, {}, { keep: true, pause: !overnight });
+  const waiting = overnight && zoned.status === 'loading';
+  const zone = overnight && zoned.status === 'live' ? zoned.data?.tempoTimezone ?? undefined : undefined;
+  const from = waiting ? '' : catchupFrom(now, since, zone);
+  const changed = useDataQuery<{ projects: CatchupProject[] | null }>(catchupQuery, { since: from }, { keep: true, pause: waiting });
+  const posted = useDataQuery<{ projectActivityHighlights: CatchupPost[] | null }>(catchupPostsQuery, { since: from }, { keep: true, pause: waiting });
   const big = form === 'primary', head = sinceWords[since];
   // The numbers are drawn in the big form only, so only it reads them.
-  const numbers = useDataQuery<{ catchupNumbers: CatchupNumbers | null }>(catchupNumbersQuery, { since: from }, { keep: true, pause: !big });
+  const numbers = useDataQuery<{ catchupNumbers: CatchupNumbers | null }>(catchupNumbersQuery, { since: from }, { keep: true, pause: !big || waiting });
   const others = big && (
     <div className="board-meta">
-      <span>Since {new Date(from).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+      {!waiting && <span>Since {new Date(from).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: zone })}</span>}
       {catchupSince.filter((s) => s !== since).map((s) => <Chip key={s} place={{ brick: 'catchup', params: { since: s } }}>{sinceWords[s].label}</Chip>)}
     </div>
   );
@@ -196,7 +229,7 @@ export function Catchup({ params, form }: { params: Params; form: Form }) {
     <>
       <Lead>{total}</Lead>
       {others}
-      <Numbers read={numbers} period={catchupPeriod(from, now)} since={since} />
+      <Numbers read={numbers} period={catchupPeriod(from, now, zone)} since={since} />
       {noPosts}
       {groups.length ? groups.map(({ project, items }) => (
         <Section key={project.id} title={project.name}>

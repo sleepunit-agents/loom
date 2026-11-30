@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const feed = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed }));
 import { bricks, loadBricks } from './bricks';
-import { catchupFrom, catchupPeriod } from './bricks-catchup';
+import { catchupFrom, catchupPeriod, overnightFrom } from './bricks-catchup';
 import { bench } from './bricks-work.test.helper';
 
 await loadBricks();
@@ -55,7 +55,7 @@ it('lists every project\'s moved tickets newest first as chips, with what moved 
   b.answer(data());
   await b.draw('catchup', { since: 'today' }, 'primary');
   expect(b.placed()).toEqual([
-    { brick: 'catchup', params: { since: '3-days' } }, { brick: 'catchup', params: { since: '7-days' } },
+    { brick: 'catchup', params: { since: 'overnight' } }, { brick: 'catchup', params: { since: '3-days' } }, { brick: 'catchup', params: { since: '7-days' } },
     chip('t-1'), chip('t-2'), chip('t-3'), { brick: 'project', params: { project: 'garden' } },
     chip('t-5'), { brick: 'agent', params: { agent: 'fern' } }, { brick: 'project', params: { project: 'pond' } },
   ]);
@@ -78,7 +78,7 @@ it('says each choice of time in its own words, and offers the other two as chips
   expect(b.all()).toBe('5 tickets moved in 3 days in 2 projects');
   await b.draw('catchup', { since: '7-days' }, 'primary');
   expect(b.all()).toContain('5 tickets moved in 7 days');
-  expect(b.placed().filter((p) => p.brick === 'catchup')).toEqual([{ brick: 'catchup', params: { since: 'today' } }, { brick: 'catchup', params: { since: '3-days' } }]);
+  expect(b.placed().filter((p) => p.brick === 'catchup')).toEqual([{ brick: 'catchup', params: { since: 'today' } }, { brick: 'catchup', params: { since: 'overnight' } }, { brick: 'catchup', params: { since: '3-days' } }]);
 });
 
 it('says so when nothing moved, while it loads, when it is unavailable, and shows the tickets when only the updates fail', async () => {
@@ -162,4 +162,55 @@ it('says the period from the reader\'s clock: today, yesterday, or the day', () 
   expect(catchupPeriod(at(27, 0), now)).toBe(`since ${midnight} today`);
   expect(catchupPeriod(at(26, 18), now)).toBe(`since ${six} yesterday`);
   expect(catchupPeriod(at(21, 0), now)).toBe(`since ${midnight} ${new Date(2026, 10, 21).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}`);
+});
+
+it('overnight is from the latest 6:00 PM on the household\'s clock at or before an hour ago', () => {
+  const from = (now: string, zone: string) => overnightFrom(Date.parse(now), zone);
+  // UTC: 7 AM and 6:30 PM are 6 PM yesterday; 7 PM sharp and 8 PM are 6 PM today; a millisecond before 7 PM is yesterday's.
+  expect(from('2026-11-30T07:00:00.000Z', 'UTC')).toBe('2026-11-29T18:00:00.000Z');
+  expect(from('2026-11-30T18:30:00.000Z', 'UTC')).toBe('2026-11-29T18:00:00.000Z');
+  expect(from('2026-11-30T18:59:59.999Z', 'UTC')).toBe('2026-11-29T18:00:00.000Z');
+  expect(from('2026-11-30T19:00:00.000Z', 'UTC')).toBe('2026-11-30T18:00:00.000Z');
+  expect(from('2026-11-30T20:00:00.000Z', 'UTC')).toBe('2026-11-30T18:00:00.000Z');
+  // Just after midnight it is still yesterday's 6 PM.
+  expect(from('2026-12-01T00:30:00.000Z', 'UTC')).toBe('2026-11-30T18:00:00.000Z');
+  // New York: 7 AM local (EST) is 6 PM yesterday local, over a month's end too.
+  expect(from('2026-11-30T12:00:00.000Z', 'America/New_York')).toBe('2026-11-29T23:00:00.000Z');
+  expect(from('2026-12-01T12:00:00.000Z', 'America/New_York')).toBe('2026-11-30T23:00:00.000Z');
+  // 8 PM local is 6 PM today local, though it is the next day in UTC.
+  expect(from('2026-12-01T01:00:00.000Z', 'America/New_York')).toBe('2026-11-30T23:00:00.000Z');
+  // Across the clocks changing: 6 PM before the change is on the old offset.
+  expect(from('2026-03-09T11:00:00.000Z', 'America/New_York')).toBe('2026-03-08T22:00:00.000Z');
+  expect(from('2026-11-02T12:00:00.000Z', 'America/New_York')).toBe('2026-11-01T23:00:00.000Z');
+  // A half-hour zone: 7 AM in Kolkata is 6 PM yesterday there.
+  expect(from('2026-11-30T01:30:00.000Z', 'Asia/Kolkata')).toBe('2026-11-29T12:30:00.000Z');
+  expect(catchupPeriod('2026-11-29T23:00:00.000Z', Date.parse('2026-11-30T12:00:00.000Z'), 'America/New_York'))
+    .toBe(`since ${new Date('2026-11-29T23:00:00.000Z').toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })} yesterday`);
+});
+
+it('reads the household\'s zone for overnight first, asks nothing until it is known, and falls back to the reader\'s clock', async () => {
+  b.answer(data({ BrickCatchUpNumbers: numbers(), BrickCatchUpZone: { tempoTimezone: 'America/New_York' } }));
+  await b.draw('catchup', { since: 'overnight' }, 'primary');
+  const from = overnightFrom(now, 'America/New_York');
+  for (const read of ['BrickCatchUp', 'BrickCatchUpPosts', 'BrickCatchUpNumbers']) expect(b.asked(read), read).toEqual({ since: from });
+  expect(b.all()).toContain('5 tickets moved overnight');
+  expect(b.all()).toContain(catchupPeriod(from, now, 'America/New_York').replace(/^s/, 'S'));
+  expect(bricks.catchup.sub({ since: 'overnight' })).toBe('overnight');
+  b.answer(data({ BrickCatchUpNumbers: zeros, BrickCatchUpZone: { tempoTimezone: 'UTC' } }));
+  await b.draw('catchup', { since: 'overnight' }, 'primary');
+  expect(b.all()).toContain('Quiet night — nothing happened');
+  // While the zone is read, the other reads wait, paused.
+  b.answer(data({ BrickCatchUpZone: undefined }));
+  feed.mockClear();
+  await b.draw('catchup', { since: 'overnight' }, 'side');
+  expect(b.all()).toBe('Loading…');
+  expect(feed.mock.calls.filter(([q]) => /^query BrickCatchUp(Posts|Numbers)?\(/.test(q)).every(([, , o]) => o?.pause === true)).toBe(true);
+  // No zone: the reader's own clock.
+  b.answer(data({ BrickCatchUpZone: { tempoTimezone: null } }));
+  await b.draw('catchup', { since: 'overnight' }, 'side');
+  expect(b.asked('BrickCatchUp')).toEqual({ since: overnightFrom(now) });
+  // The other times never ask for the zone.
+  feed.mockClear();
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(feed.mock.calls.filter(([q]) => /^query BrickCatchUpZone/.test(q)).every(([, , o]) => o?.pause === true)).toBe(true);
 });

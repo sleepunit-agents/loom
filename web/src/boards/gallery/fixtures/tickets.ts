@@ -69,6 +69,7 @@ export const scenes: BrickScenes[] = [
   { brick: 'catchup', scenes: [
     { name: 'default', params: { since: 'today' }, data: catchup() },
     { name: 'week', params: { since: '7-days' }, data: catchup() },
+    { name: 'overnight', params: { since: 'overnight' }, only: ['primary'], data: catchup({ BrickCatchUpZone: { tempoTimezone: 'America/New_York' } }) },
     { name: 'three-days', params: { since: '3-days' }, only: ['side', 'compact'], data: catchup() },
     { name: 'empty', params: { since: 'today' }, data: catchup({ BrickCatchUp: { projects: [] }, BrickCatchUpPosts: { projectActivityHighlights: [] }, BrickCatchUpNumbers: { catchupNumbers: quietNumbers } }) },
     { name: 'no-updates', params: { since: 'today' }, only: ['primary', 'side'], data: catchup({ BrickCatchUpPosts: 'offline' }) },
