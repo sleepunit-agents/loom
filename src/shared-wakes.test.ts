@@ -228,6 +228,11 @@ it('sends no mail past the hourly cap: the session\'s end is drawn as not woken,
  // The held wake is no wake: the count stays at the cap.
  expect(wakesInHour(f.db,cv.id,new Date(f.clock.now()).toISOString())).toBe(WAKES_PER_HOUR);
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,handoffWatchId(child))).get()).toMatchObject({state:'fired'});
+ // The hold is logged, so it stands past the hour until the member writes there (t-2459).
+ f.clock.advance(61*60_000);
+ const later=new Date(f.clock.now()).toISOString();
+ expect(wakesInHour(f.db,cv.id,later)).toBe(0);
+ expect(wakeHeld(f.db,cv.id,later,{chain:[cv.id],startedAt:later})).toBe('capped');
 });
 
 it('wakes once for a session whatever its exit, with loom\'s end words and its reply, and only after its end',async()=>{
