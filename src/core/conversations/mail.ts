@@ -9,12 +9,15 @@ import {prepareHistoryContext,type HistoryLine} from './history-context.js';
 import {prepareBridgeHistory} from './bridge-history.js';
 import {prepareAnswerContext,type AnswerContext} from './answer-context.js';
 import { and, asc, eq, inArray } from 'drizzle-orm';
-import { inbox, inboxRefs, messages, threads, triggerAcceptances } from '../data/schema.js';
+import { changes, conversations as conversationRows, inbox, inboxRefs, messages, threads, triggerAcceptances } from '../data/schema.js';
+import { frozenReview } from './review-place.js';
 import { mailWords } from './volume.js';
 import { CommsMessages } from './messages.js';
 import { commsKeepDays } from '../data/comms-days.js';
 
 type Item = typeof inbox.$inferSelect;
+/** loom's note on a private item whose message is not where the item says it is: no body can ever be handed it. */
+export const MAIL_UNREADABLE = 'Loom could not find the message this mail carries, so it was set aside; the rest of the conversation\'s mail went on.';
 export type Delivery = { item: Item; words: string | null; answerContext?:AnswerContext; history?:HistoryLine[] };
 // Taking a prepared batch changes only its lease bookkeeping. Changes to any
 // content, reference, recipient or label require a fresh preparation.
@@ -23,12 +26,30 @@ const content = (item: Item) => JSON.stringify({ ...item, state: null, job: null
 export class ConversationMail {
   constructor(readonly comms: CommsMessages) {}
 
+  /** The message each private item carries: the one at the item's own place in its thread. Other lines may name the
+   * same item (a wake's marker does: wakes.ts, drawWake), and are not what it carries. */
   private privateMessages(items: Item[]): Map<string, { message: typeof messages.$inferSelect; conversation: string }> {
     const ids = items.filter(item => item.thread !== null).map(item => item.id);
     if (!ids.length) return new Map();
     const rows = this.comms.db.select({ message: messages, conversation: threads.conversation }).from(messages)
-      .innerJoin(threads, eq(threads.id, messages.thread)).where(inArray(messages.inboxItem, ids)).all();
+      .innerJoin(threads, eq(threads.id, messages.thread))
+      .innerJoin(inbox, and(eq(inbox.id, messages.inboxItem), eq(inbox.thread, messages.thread), eq(inbox.messageSeq, messages.seq)))
+      .where(inArray(messages.inboxItem, ids)).all();
     return new Map(rows.map(row => [row.message.inboxItem!, row]));
+  }
+
+  /** Why a body is not handed this item, in loom's own words, or nothing. A frozen review's verdict for a pull request
+   * that has since merged asks nothing of anybody: it is settled with this note rather than handed over. */
+  private lateVerdict(item: Item): string | undefined {
+    if (item.source !== 'handoff' || !item.sourceId?.startsWith('review:')) return undefined;
+    const { db } = this.comms;
+    const child = db.select({ venue: conversationRows.venue, place: conversationRows.place }).from(conversationRows)
+      .where(eq(conversationRows.id, item.sourceId.slice('review:'.length).split(':')[0])).get();
+    const target = child && frozenReview(child);
+    if (!target?.change) return undefined;
+    const pull = db.select({ state: changes.state, repository: changes.repository, number: changes.number }).from(changes).where(eq(changes.id, target.change)).get();
+    if (pull?.state !== 'merged') return undefined;
+    return `The review of ${pull.repository.replace(/^github:/, '')}#${pull.number} at ${target.head.slice(0, 12)} arrived after it merged; nothing to act on.`;
   }
 
   /** Preparation has no durable effects. The returned commit is synchronous
@@ -48,7 +69,12 @@ export class ConversationMail {
       .orderBy(asc(inboxRefs.item), asc(inboxRefs.ref)).all() : [];
     const beforeRefs = refs();
     const prepared = new Map<string, string | null>();
+    // Mail no body can be handed, with loom's note on why: it is settled with the note, in the take's own write, and
+    // the rest of the conversation's mail goes on without it. One item must never stop every turn that follows (t-2473).
+    const aside = new Map<string, string>();
     for (const item of items) {
+      const late = this.lateVerdict(item);
+      if (late) { aside.set(item.id, late); continue; }
       if (!item.thread) {
         if(hasPrivateInboxPayload(db,item)){
           const envelope=privateInboxEnvelope(item.words)!;
@@ -58,19 +84,21 @@ export class ConversationMail {
         prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await key.open(Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);continue;
       }
       const row = privateRows.get(item.id);
-      if (!row || row.conversation !== conversation || row.message.thread !== item.thread || row.message.seq !== item.messageSeq) throw new Error('Private mail reference differs');
+      // A private item whose message is not where it says can never be read: it is set aside, not retried forever.
+      if (!row || row.conversation !== conversation || row.message.thread !== item.thread || row.message.seq !== item.messageSeq) { aside.set(item.id, MAIL_UNREADABLE); continue; }
       prepared.set(item.id, retained(row.message) && row.message.words ? await key.open(row.message.words) : null);
     }
+    const usable = items.filter(item => !aside.has(item.id));
     const contexts=new Map<string,()=>AnswerContext|null>();
-    for(const item of items)if(item.volume==='full'&&prepared.get(item.id)!==null)contexts.set(item.id,await prepareAnswerContext(this.comms,item));
+    for(const item of usable)if(item.volume==='full'&&prepared.get(item.id)!==null)contexts.set(item.id,await prepareAnswerContext(this.comms,item));
     const ordinary=(item:Item,words:string|null|undefined)=>(item.source==='thread'||item.source==='handoff')&&!!item.thread&&item.volume==='full'&&words!==null&&words!==undefined;
-    const cutoff=Math.min(Number.MAX_SAFE_INTEGER,...items.filter(item=>item.thread&&item.messageSeq!==null).map(item=>item.messageSeq!));
-    const history=items.some(item=>ordinary(item,prepared.get(item.id)))?await prepareHistoryContext(this.comms,conversation,cutoff,historyKeys):()=>[];
+    const cutoff=Math.min(Number.MAX_SAFE_INTEGER,...usable.filter(item=>item.thread&&item.messageSeq!==null).map(item=>item.messageSeq!));
+    const history=usable.some(item=>ordinary(item,prepared.get(item.id)))?await prepareHistoryContext(this.comms,conversation,cutoff,historyKeys):()=>[];
     // A bridge conversation has no thread; what was said earlier in it is its own kept words (bridge-history.ts).
     // A firing or a note in a bridge's conversation starts a job there like any message, and that body is told what was said there too.
     const venue=conversations.conversation(conversation).venue,inBridge=venue==='discord'||venue==='slack';
     const bridged=(item:Item,words:string|null|undefined)=>(item.source==='discord'||item.source==='slack'||inBridge&&(item.source==='trigger'||item.source==='handoff'))&&!item.thread&&item.volume==='full'&&words!==null&&words!==undefined;
-    const earlier=items.some(item=>bridged(item,prepared.get(item.id)))?prepareBridgeHistory(db,now,conversation,historyKeys):()=>[];
+    const earlier=usable.some(item=>bridged(item,prepared.get(item.id)))?prepareBridgeHistory(db,now,conversation,historyKeys):()=>[];
     return () => db.transaction(() => {
       if (JSON.stringify(refs()) !== JSON.stringify(beforeRefs)) throw new Error('Mail references changed; prepare again');
       const current = new Map(conversations.pending(conversation, job).map(item => [item.id, item]));
@@ -79,6 +107,7 @@ export class ConversationMail {
       for (const item of items) {
         const live = current.get(item.id);
         if (!live || content(live) !== content(item)) throw new Error('Mail changed; prepare again');
+        if (aside.has(item.id)) continue;
         if (!item.thread) {if(item.source==='handoff'&&handoffDeadline(live,keepDays())<=Date.parse(now())||hasPrivateInboxPayload(db,item)&&privateInboxDeadline(live,keepDays())<=Date.parse(now()))words.set(item.id,null);continue;}
         const before = privateRows.get(item.id)!, after = currentRows.get(item.id);
         if (!after || after.conversation !== conversation || after.message.thread !== item.thread || after.message.seq !== item.messageSeq) throw new Error('Private mail reference differs');
@@ -89,9 +118,10 @@ export class ConversationMail {
           || JSON.stringify({ ...after.message, words: null }) !== JSON.stringify({ ...before.message, words: null }))
           throw new Error('Private message changed; prepare again');
       }
-      const answerContexts=new Map(items.map(item=>[item.id,contexts.get(item.id)?.()]));
+      const answerContexts=new Map(usable.map(item=>[item.id,contexts.get(item.id)?.()]));
       const dialogue=history(),said=earlier();
-      const taken=conversations.take(conversation, job, items.map(item => item.id));
+      for (const [id, note] of aside) conversations.setAside(id, job, note);
+      const taken=conversations.take(conversation, job, usable.map(item => item.id));
       if(taken.length)db.update(messages).set({delivery:'sending'}).where(and(eq(messages.kind,'message'),inArray(messages.inboxItem,taken.map(item=>item.id)))).run();
       let historyAttached=false;
       return taken.map(item => {const visible=mailWords(item.volume,words.get(item.id)??null),answerContext=visible!==null?answerContexts.get(item.id):null,includeHistory=!historyAttached&&ordinary(item,visible)&&dialogue.length>0,includeSaid=!historyAttached&&!includeHistory&&bridged(item,visible)&&said.length>0;if(includeHistory||includeSaid)historyAttached=true;return {item,words:visible,...(answerContext?{answerContext}:{}),...(includeHistory?{history:dialogue}:includeSaid?{history:said}:{})};});

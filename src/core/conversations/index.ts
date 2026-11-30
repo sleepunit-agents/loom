@@ -252,6 +252,20 @@ export class Conversations {
     return this.close(eq(inbox.id, id), reason)[0];
   }
 
+  /** Mail no body can be handed (mail.ts, prepareTake): closed with loom's note, whether it waits or this job already
+   * holds it from an earlier attempt, and the conversation's member is told the same note, so it is settled where they
+   * can see it and never stops the conversation's later turns. The note is loom's own words, never the mail's. */
+  setAside(id: string, jobId: string, note: string): Item | undefined {
+    return this.db.transaction(() => {
+      const item = this.item(id);
+      if (item.state === 'taken' && item.job === jobId) this.db.update(inbox).set({ state: 'waiting' }).where(eq(inbox.id, id)).run();
+      const closed = this.close(eq(inbox.id, id), note)[0];
+      if (closed?.member && closed.conversation) this.send({ toKind: 'person', to: closed.member, member: closed.member, project: closed.project, agent: closed.agent,
+        source: 'notice', sourceId: 'mail-set-aside:' + closed.id, fromKind: 'unknown', words: note, refs: [closed.conversation] });
+      return closed;
+    });
+  }
+
   /** The reverse of take: mail a job took and never confirmed waits again, still bound to that job,
    * so whoever ends the job decides whether a next attempt gets it. */
   returnTaken(jobId: string): void {
