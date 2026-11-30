@@ -76,8 +76,13 @@ it('takes its folder from the desktop\'s fixed list, and the one that holds what
     world.items = [];
     await draw({ folder }, 'side');
     expect(asked()).toMatchObject({ folder: sentAs, onlyErrors: false });
+    // An empty folder is the kit's Empty, which the board folds away: no count, no frame.
+    expect(text(), folder).toBe('No items here.');
+    // One item each folder's own rule holds (pieces/inbox-view/model.ts): its count is said.
+    const shapes: Record<string, object> = { needs: {}, alerts: { source: 'notice', answers: null }, answered: { state: 'answered' }, fyi: { answers: null }, all: {} };
+    world.items = [row('in-' + folder, shapes[folder])];
+    await draw({ folder }, 'primary');
     expect(text(), folder).toContain(label);
-    expect(text(), folder).toContain('No items here.');
   }
   await draw({}, 'side');
   expect(asked()).toMatchObject({ folder: 'needs' });

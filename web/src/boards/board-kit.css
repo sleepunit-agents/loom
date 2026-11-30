@@ -136,6 +136,8 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-rows { display: block; }
 .board-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-3); padding: var(--bk-2) 0; border-top: 1px solid var(--surface-edge); }
 .board-row:first-child { border-top: 0; padding-top: var(--bk-0); }
+/* A row that left its list while what took it away is under way (the `approvals` brick's answered request). */
+.board-row[hidden] { display: none; }
 .board-section > h3 + .board-rows > .board-row:first-child, .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row:first-child { border-top: 1px solid var(--surface-edge); padding-top: var(--bk-2); }
 /* A row's title shares its first line with what stands at the row's end; the quiet line under it has the row's whole width. */
 .board-row-main { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: subgrid; min-width: 0; text-align: left; color: inherit; }
@@ -246,15 +248,37 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-steps { display: block; font-size: var(--bk-sm); line-height: 1.5; }
 /* A session's big form reads as a conversation (session-trace.tsx): the chat's own messages and folds, in a log that
    scrolls on its own and keeps the newest in view. */
-.board-session-talk { display: flex; flex-direction: column; gap: var(--bk-3); font-size: var(--bk-sm); line-height: 1.5; }
-.board-session-talk[data-scroll] { max-height: 32rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; padding-right: var(--bk-1); }
+/* It is read as the thread's own pane is (pair/screen.css, .pair-chat-body): its own surface, the asker's bubbles
+   filled and edged, the agent's words in the foreground colour at the chat's size, each speaker's turn apart from the
+   next, and tool steps quiet between them. Both looks come from the page's colours. */
+.board-session-talk { --secondary: light-dark(#dfe3e1, #3b4048); --border: light-dark(#c3c8c6, #555c66); --input: var(--border);
+  display: flex; flex-direction: column; gap: var(--bk-5); font-size: var(--bk-md); line-height: 1.55; color: var(--foreground); }
+.board-session-talk[data-scroll] { max-height: 36rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent;
+  padding: var(--bk-4); border: 1px solid var(--surface-edge); border-radius: var(--radius-frame);
+  background: light-dark(color-mix(in srgb, var(--foreground) 2.5%, transparent), var(--wash)); }
+.board-session-turn { display: flex; flex-direction: column; gap: var(--bk-3); min-width: 0; }
+.board-session-talk [data-slot='message'] { font-size: inherit; }
+.board-session-talk [data-slot='message-header'] { font-size: var(--bk-xs); letter-spacing: .01em; color: var(--muted-foreground); }
+.board-session-talk [data-slot='bubble-content'] { font-size: inherit; line-height: 1.55; }
+.board-session-talk [data-variant='ghost'] > [data-slot='bubble-content'] { color: var(--foreground); }
+.board-session-talk [data-variant='secondary'] > [data-slot='bubble-content'] { border-color: var(--border); color: var(--foreground); }
+.board-session-talk [data-variant='destructive'] > [data-slot='bubble-content'] { color: var(--tone-bad); }
+.board-session-talk .pair-prose :is(code):not(pre code) { font-family: var(--font-mono); font-size: .9em; padding: 0 .3em; border-radius: var(--radius-bar); background: var(--wash); }
+.board-session-talk [data-slot='trace-line'] { font-size: var(--bk-sm); }
 .board-session-talk [data-slot='trace-collapsible-content-inner'] > .board-steps { margin-top: 0; }
+.board-session-run[data-folded='false'] > .board-steps { margin-inline-start: calc(-1 * var(--bk-0)); }
+.board-step-code { min-width: 0; }
+.board-step-code [data-slot='code-block'] { background: var(--card); }
+.board-step-code [data-slot='code-block-content'] { font-size: var(--bk-xs); line-height: 1.5; }
+.board-step-code[data-failed] [data-slot='code-block-content'] { color: var(--tone-bad); }
 .board-steps[data-scroll] { max-height: 26rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
-.board-step-line { display: grid; grid-template-columns: .9rem minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-2); width: 100%; padding: var(--bk-1) var(--bk-15) var(--bk-1) var(--bk-0); margin-inline: calc(-1 * var(--bk-0)); border-radius: var(--radius-small); text-align: left; color: var(--muted-foreground); }
+.board-step-line { display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-2); width: 100%; padding: var(--bk-1) var(--bk-15) var(--bk-1) var(--bk-0); margin-inline: calc(-1 * var(--bk-0)); border-radius: var(--radius-small); text-align: left; color: var(--muted-foreground); }
 button.board-step-line:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
-.board-step-line > i { align-self: center; justify-self: center; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); opacity: .7; }
-.board-step[data-state='running'] > .board-step-line > i { background: var(--tone-working); opacity: 1; }
-.board-step[data-state='failed'] > .board-step-line > i { background: var(--tone-bad); opacity: 1; }
+/* A step's mark: the chat's icon for its kind (terminal, subagent, tool), in the colour of where it stands. */
+.board-step-line > i { align-self: center; justify-self: center; display: flex; color: var(--faint); opacity: .85; }
+.board-step-line > i > svg { width: .875rem; height: .875rem; }
+.board-step[data-state='running'] > .board-step-line > i { color: var(--tone-working); opacity: 1; }
+.board-step[data-state='failed'] > .board-step-line > i { color: var(--tone-bad); opacity: 1; }
 @media (prefers-reduced-motion: no-preference) { .board-step[data-state='running'] > .board-step-line > i { animation: board-breathe 2.4s ease-in-out infinite; } }
 .board-step [data-slot='trace-title'] { color: var(--foreground); overflow-wrap: anywhere; }
 .board-step [data-slot='trace-title'][data-command] { font-family: var(--font-mono); font-size: .92em; }
@@ -484,6 +508,19 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-opens:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
 .board-opened { display: grid; gap: var(--bk-4); margin: var(--bk-1) 0 var(--bk-2) var(--bk-0); padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); min-width: 0; }
 .board-number { font-variant-numeric: tabular-nums; color: var(--foreground); }
+/* The catch-up's numbers: the period in small capitals, then a row of figures, each a number over its label, set apart
+   by a hairline at its start, not boxed. A figure that places a brick is quiet until pointed at, as a chip is. */
+.board-numbers-period { font-size: var(--bk-xs); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; line-height: 1.5; color: var(--faint); }
+.board-numbers > * + * { margin-top: var(--bk-2); }
+.board-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: var(--bk-2) var(--bk-3); }
+.board-tile { display: grid; align-content: start; gap: var(--bk-0); width: 100%; height: 100%; padding: var(--bk-1) var(--bk-2) var(--bk-1) var(--bk-25);
+  border-left: 1px solid var(--surface-edge); text-align: left; font: inherit; color: inherit; }
+button.board-tile { border-radius: 0 var(--radius-small) var(--radius-small) 0; }
+button.board-tile:is(:hover, :focus-visible) { background: var(--wash); border-left-color: var(--board-accent); outline: 0; }
+.board-tile-n { font-size: var(--bk-xl); font-weight: 450; line-height: 1.15; letter-spacing: -.012em; }
+.board-tile-label { font-size: var(--bk-sm); line-height: 1.35; color: var(--muted-foreground); }
+.board-tile-detail { font-size: var(--bk-xs); line-height: 1.4; color: var(--faint); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) { button.board-tile { transition: background-color .2s, border-color .2s; } }
 /* Usage windows: a name, a bar, how full, and when it resets, on one line each. */
 .board-windows { display: grid; grid-template-columns: max-content minmax(3rem, 1fr) max-content; align-items: center; gap: var(--bk-15) var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); }
 .board-windows > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
@@ -605,3 +642,5 @@ button.boards-notice-words { text-decoration: underline dotted; text-underline-o
   .boards-head { gap: var(--bk-2); }
   .boards-head-chips[data-some='true'] { min-width: 6.5rem; }
 }
+/* Every brick on the board has nothing to show (docs/specs/boards.md, "The page"): one quiet line in place of empty frames. */
+.boards-empty { margin: 0; padding: 1rem 0; color: var(--muted-foreground); }

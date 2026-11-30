@@ -12,7 +12,11 @@ import { handoffDeadline, handoffEnvelope } from './handoff-words.js';
 import { contractDeadline, openReviewContract } from './review-contract.js';
 import type { WordsKey } from './words.js';
 
-export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>/^\s*(?:[-*]\s+)?(?:(?:F\d+|\*\*F\d+\*\*)(?:\s*[:—–-]\s*|\s+))?(?:MUST-FIX|POLISH|WRONG)(?=[\s,:]|$)/.test(line));
+/** A referee's ruling lines: one finding (`F2: POLISH`, `**F2** MUST-FIX`), or findings that share a ruling named as a run
+ * or a list, as its brief allows (`F3 to F9, F12: POLISH`, review-brief.ts), or a ruling with no finding named. */
+const FINDING=String.raw`\*{0,2}F\d+\*{0,2}`,RUN=String.raw`${FINDING}(?:\s*(?:to|-|–|—)\s*${FINDING})?`;
+const RULING=new RegExp(String.raw`^\s*(?:[-*]\s+)?(?:${RUN}(?:\s*(?:,\s*and|,|and)\s*${RUN})*(?:\s*[:—–-]\s*|\s+))?(?:MUST-FIX|POLISH|WRONG)(?=[\s,:]|$)`);
+export const refereeLines=(answer:string)=>answer.split(/\r?\n/).filter(line=>RULING.test(line));
 
 /** Each seat keeps only its own lines. Old referee rounds can still have their answer in the sealed result mail. */
 export async function reviewEvidence(db:DataDatabase,key:WordsKey,now:()=>string,change:string,through:number,latestOnly:boolean,retain?:(at:number)=>void,scope?:{member:string|null;agent:string;project:string|null}){

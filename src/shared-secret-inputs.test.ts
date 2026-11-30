@@ -388,3 +388,78 @@ it('a frozen review\'s worker, through its real secret client and this door, is 
  expect((await f.post('confirm',{use:secretUseId('art','build','startup:API_TOKEN'),job:'build'},raw.runner)).status).toBe(403);
  expect(f.client.serialize().includes(Buffer.from('FORGE_FETCH_VALUE'))).toBe(false);
 });
+
+/** t-2465: a source that failed, or outlived its deadline, never kept the engine failed; each failed use says why
+ * in the log, without the value; and a run of jobs failing at that stage tells the owners (runtime/input-notice.ts). */
+function flakySource(f:ReturnType<typeof fixture>){
+ const plan:('fail'|'hang'|'ok')[]=[];
+ const read=vi.fn(async(_name:string):Promise<Uint8Array>=>{const next=plan.shift()??'ok';if(next==='fail')throw Error('holder stalled');if(next==='hang')return new Promise<Uint8Array>(()=>{});return Buffer.from('PRIVATE_SOURCE_VALUE');});
+ const lines:string[]=[];
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read},write=>f.root.writes.run(write).value,{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ let n=0;
+ const use=async()=>{const attempt='flaky:'+(++n);const pending=engine.dispatch({job:'body',secret:'TOKEN',attempt,standing:()=>true},()=>true,(_id,bytes)=>Buffer.from(bytes).toString());
+  // Let the read start, then pass its deadline: a hanging read fails there and nowhere later.
+  for(let i=0;i<20;i++)await Promise.resolve();f.clock.advance(5000);
+  return pending.then(value=>({ok:true as const,value}),()=>({ok:false as const}));};
+ return {plan,read,lines,use};
+}
+it('reads come back after a source fails once and after one outlives its deadline, without a new engine',async()=>{
+ const f=fixture();f.grant();const s=flakySource(f);
+ s.plan.push('fail');expect(await s.use()).toEqual({ok:false});
+ s.plan.push('hang');expect(await s.use()).toEqual({ok:false});
+ expect(await s.use()).toEqual({ok:true,value:'PRIVATE_SOURCE_VALUE'});
+ expect(s.read).toHaveBeenCalledTimes(3);
+ expect(f.db.select({state:secretUses.state}).from(secretUses).all().map(row=>row.state).sort()).toEqual(['failed','failed','started']);
+});
+it('logs why each use failed, never the value',async()=>{
+ const f=fixture();f.grant();const s=flakySource(f);
+ s.plan.push('fail','hang');await s.use();await s.use();await s.use();
+ expect(s.lines.filter(line=>line.includes('failed:')).map(line=>line.replace(/use-input-[a-f0-9]+/,'USE'))).toEqual([
+  'loom: secret use USE of TOKEN for job body failed: source-failed',
+  'loom: secret use USE of TOKEN for job body failed: deadline',
+ ]);
+ expect(s.lines.join('\n')).not.toContain('PRIVATE_SOURCE_VALUE');
+ // A refusal before any read says why too.
+ const none=new SecretPrivateInputs(f.db,f.clock,undefined,write=>f.root.writes.run(write).value,{note:line=>s.lines.push(line)});clean.push(()=>none.close());
+ await expect(none.dispatch({job:'body',secret:'TOKEN',attempt:'none',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow('unavailable');
+ expect(s.lines.at(-1)).toBe('loom: secret use (none) of TOKEN for job body failed: no-source');
+});
+it('logs why a use failed even when its audit row cannot be marked failed',async()=>{
+ const f=fixture();f.grant();
+ const read=vi.fn(async():Promise<Uint8Array>=>{throw Error('holder stalled');});
+ const lines:string[]=[];let refuseMark=false,refused=0;
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read},<T,>(write:()=>T)=>{if(refuseMark&&/state:\s*["']failed/.test(write.toString())){refused++;throw Error('database stalled');}return f.root.writes.run(write).value;},{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ refuseMark=true;
+ await expect(engine.dispatch({job:'body',secret:'TOKEN',attempt:'audit',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow();
+ expect(refused).toBe(1);expect(lines.some(line=>/failed: source-failed$/.test(line))).toBe(true);
+});
+it('says why a use was refused before any read: busy inside a transaction, closed after close',async()=>{
+ const f=fixture();f.grant();const lines:string[]=[];
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read:vi.fn(async()=>Buffer.from('PRIVATE_SOURCE_VALUE'))},write=>f.root.writes.run(write).value,{note:line=>lines.push(line)});
+ const use=(attempt:string)=>engine.dispatch({job:'body',secret:'TOKEN',attempt,standing:()=>true},()=>true,()=>undefined).catch(()=>{});
+ let busy!:Promise<void>;f.db.transaction(()=>{busy=use('busy');});await busy;
+ expect(lines.at(-1)).toMatch(/failed: busy$/);
+ await engine.close();await use('closed');
+ expect(lines.at(-1)).toMatch(/failed: closed$/);
+});
+it('says storage, not denied, when the database fails before a read, and never writes an unreadable name into the log',async()=>{
+ const f=fixture();f.grant();const lines:string[]=[];let stall=false;
+ const read=vi.fn(async()=>Buffer.from('PRIVATE_SOURCE_VALUE'));
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read},<T,>(write:()=>T)=>{if(stall)throw Error('database stalled');return f.root.writes.run(write).value;},{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ stall=true;
+ await expect(engine.dispatch({job:'body',secret:'TOKEN',attempt:'stalled',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow('unavailable');
+ expect(lines.at(-1)).toMatch(/of TOKEN for job body failed: storage$/);
+ stall=false;
+ await expect(engine.dispatch({job:'body\nloom: forged',secret:'TOKEN\nloom: forged',attempt:'forged',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow();
+ expect(lines.at(-1)).toBe('loom: secret use (none) of (unreadable) for job (unreadable) failed: malformed');
+ expect(lines.join('\n').split('\n').filter(line=>line.startsWith('loom: forged'))).toEqual([]);
+ expect(read).not.toHaveBeenCalled();
+});
+it('says storage when the grant check cannot be answered by the database during the read',async()=>{
+ const f=fixture();f.grant();const lines:string[]=[];
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read:vi.fn(async()=>Buffer.from('PRIVATE_SOURCE_VALUE'))},write=>f.root.writes.run(write).value,{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ const grantFor=engine.requests.grantFor.bind(engine.requests);let calls=0;
+ vi.spyOn(engine.requests,'grantFor').mockImplementation((...args)=>{if(++calls>1)throw Error('database stalled');return grantFor(...args);});
+ await expect(engine.dispatch({job:'body',secret:'TOKEN',attempt:'grant-stall',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow();
+ expect(lines.at(-1)).toMatch(/failed: storage$/);
+});

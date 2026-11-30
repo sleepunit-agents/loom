@@ -1,3 +1,4 @@
+import { REFEREE_FINDINGS_BYTES } from '../core/conversations/review-brief.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import { signInFailureLine, workerSignIn, httpWorkerControl, reportWorkerAccountUsage, reportWorkerHealth } from './worker-http.js';
@@ -333,13 +334,49 @@ it('keeps review-result capability when only coldReviews is unknown to the serve
 });
 
 it('says it gives frozen reviews their copy, and asks again without it of a loom from before frozen reviews', async () => {
+  const refused = () => new Response(JSON.stringify({ ok: false, code: 'invalid', message: 'Input does not match operation schema' }), { status: 400 });
   const fetcher = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, code: 'invalid', message: 'Input does not match operation schema' }), { status: 400 }))
+    .mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused())
     .mockResolvedValueOnce(response({ ...assignment, frozenReview: { repository: 'acme/app', head: '1'.repeat(40), base: '2'.repeat(40) } }));
   const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, frozenReviews: true });
   expect(await control.next()).toMatchObject({ frozenReview: { repository: 'acme/app', head: '1'.repeat(40), base: '2'.repeat(40) } });
+  // A loom from before a referee's findings file refuses that too: asked again without it, then without frozen reviews.
   expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input)).toEqual([
+    { execution: 'container', reviewResults: true, frozenReviews: true, reviewFindings: true },
     { execution: 'container', reviewResults: true, frozenReviews: true }, { execution: 'container', reviewResults: true },
+  ]);
+});
+
+it('takes a referee\'s assignment and fetches its findings file as bytes, refusing one over the bound (t-2462)', async () => {
+  const frozenReview = { repository: 'acme/app', head: '1'.repeat(40), base: '2'.repeat(40), findings: true };
+  const file = '| F1 (step 1, codex): MAJOR src/pump.ts:3 wrong\n';
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(response({ ...assignment, frozenReview }))
+    .mockResolvedValueOnce(response({ findings: Buffer.from(file).toString('base64') }))
+    .mockResolvedValueOnce(response({ findings: Buffer.alloc(REFEREE_FINDINGS_BYTES + 1).toString('base64') }));
+  const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, frozenReviews: true });
+  expect(await control.next()).toMatchObject({ frozenReview });
+  expect(Buffer.from(await control.reviewFindings!('job-1', new AbortController().signal)).toString()).toBe(file);
+  const [url, init] = fetcher.mock.calls[1];
+  expect(String(url)).toBe('https://loom.example/api/runtime/reviewFindings');expect(JSON.parse(String(init?.body)).input).toEqual({ job: 'job-1' });
+  await expect(control.reviewFindings!('job-1', new AbortController().signal)).rejects.toThrow('Referee findings exceed their bound');
+});
+
+it('reads no findings file for a referee loom queued before the file (t-2462)', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response({ findings: null }));
+  const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, frozenReviews: true });
+  expect(await control.reviewFindings!('job-1', new AbortController().signal)).toBeUndefined();
+});
+
+it('keeps pair events when a loom refuses only the referee findings file', async () => {
+  const refused = () => new Response(JSON.stringify({ ok: false, code: 'invalid', message: 'Input does not match operation schema' }), { status: 400 });
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused()).mockResolvedValueOnce(response(assignment));
+  const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, frozenReviews: true, pairEvents: true });
+  expect(await control.next()).toEqual(assignment);
+  expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input)).toEqual([
+    { execution: 'container', reviewResults: true, frozenReviews: true, reviewFindings: true, pairEvents: true },
+    { execution: 'container', reviewResults: true, frozenReviews: true, reviewFindings: true },
+    { execution: 'container', reviewResults: true, frozenReviews: true, pairEvents: true },
   ]);
 });
 

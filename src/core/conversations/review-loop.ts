@@ -1,19 +1,22 @@
 import {lastChangeAnswer,loopStopCard,loopStopRecord,movedLoopCard} from '../../apps/approval-answer.js';
 import {mergeTargetFor} from '../../apps/merge-target.js';
 /** Loom's own review loop for a pull request (docs/runtime/worker.md, "Frozen reviews", "The review loop"): the build
- * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge.
- * When they stop converging, or after the third round without CLEAR, loom calls a referee in a model family that has
- * not reviewed the change yet. A CLEAR or a referee SHIP on the head being merged, with CI green, is the session's
+ * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge:
+ * the same problems whittled down, or new ones each round (`trend`). When a round churns, or the rounds stop converging
+ * from the third, or after REVIEW_ROUNDS_MAX rounds, loom calls a referee in a model family that has not reviewed the
+ * change yet. A CLEAR or a referee SHIP on the head being merged, with CI green, is the session's
  * allowance to merge; a change with a schema migration, or a second referee FIX, is an approval for an owner instead.
  *
  * Everything here reads loom's own records (the rounds, the change, its files and jobs) and decides nothing from the
- * reviewer's words but the counts loom took from them when the round was filed and the verdict line. */
+ * reviewer's words but the counts loom took from them when the round was filed, the change's files they cite
+ * (CITED_FILES) and the verdict line. */
 import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { approvals, approvalRecord, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
 import { BUILD_ROLE, NO_SECOND_FAMILY, reviewThread, reviewRequest } from './review-place.js';
 import { sessionPulls, wakeFacts } from './wakes.js';
 import { handoffEnvelope } from './handoff-words.js';
+import { REFEREE_FINDINGS_BYTES } from './review-brief.js';
 import type { WordsKey } from './words.js';
 
 export { BUILD_ROLE };
@@ -39,7 +42,8 @@ const SEVERITY = /^(critical|major|minor|nit)(?!_*[\p{L}\p{N}-])/iu;
 const NONE = /^(?:(?:issues?|findings?)\s*:\s*)?\(?(?:none(?:\s+(?:found|identified))?|no\s+(?:issues?|findings?|problems?)(?:\s+(?:found|identified))?|nothing(?:\s+(?:found|identified|to\s+report))?|n\/a|0)\)?[.!]?\s*$/iu;
 /** The longest finding line loom keeps for a referee; a longer one is cut, saying so, and never dropped. */
 export const FINDING_LINE_MAX = 400;
-export interface Finding { severity: keyof Severity; line: string }
+/** `full`: the whole line, when `line` was cut at FINDING_LINE_MAX (the churn measure reads its citations from all of it). */
+export interface Finding { severity: keyof Severity; line: string; full?: string }
 /** An answer's findings: a finding is a line whose first word, past a list mark, a heading mark or emphasis, is a
  * severity word (combinations of those marks are allowed; SEVERITY: `**Major**` and `major:` are, `MAJOR-ish` is not).
  * Lines inside a fenced block, quoted lines
@@ -60,7 +64,7 @@ export function findingLines(answer: string): Finding[] {
     const rest = severity ? word.slice(severity.length).replace(/^[*_`\])\s:–—-]+/u, '') : '';
     const none = NONE.test(rest.replace(/[*_`]+$/u, '').trimEnd());
     if (severity && !none) found.push({ severity: severity.toLowerCase() as keyof Severity,
-      line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
+      ...(line.length > FINDING_LINE_MAX ? { line: line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]', full: line } : { line }) });
   }
   return found;
 }
@@ -71,11 +75,55 @@ export function severityCounts(answer: string): Severity {
   return counts;
 }
 
-/** A round converges when its CRITICAL+MAJOR count is lower than the last round's and no new CRITICAL appears. Loom
- * cannot tell one finding from another across rounds (the reviewers' words are sealed, and phrased freely), so "a new
- * CRITICAL" is a CRITICAL count higher than the last round's. */
-export function converging(previous: Severity, current: Severity): boolean {
-  return current.critical + current.major < previous.critical + previous.major && current.critical <= previous.critical;
+
+/** Loom's churn measure (t-2483): what each CRITICAL or MAJOR finding of a round cites, as the change's own files, so
+ * the next round can be told apart as the same problems whittled down or new ones each time. It is kept as a line of the
+ * round's `findings` (loom's own words on the round, never the reviewer's), after the counts, one list a finding in the
+ * order the reviewer gave them. Only paths of the change's own files are kept (`changeFiles`, which loom already holds
+ * unsealed), so the line says nothing of the reviewer's words. A round with no CRITICAL or MAJOR finding has no line. */
+export const CITED_FILES = 'Files of the change its CRITICAL and MAJOR findings cite, one list a finding (loom\'s churn measure): ';
+/** The change's files a finding line cites. Each path-like word of it (a run of letters, digits, `.`, `_`, `/` and
+ * `-`; a frozen-copy prefix `/review/tree/` and a leading `./` dropped, a trailing `.` too) cites the file whose path in
+ * the repository it is exactly; a word that is no such path, and has no directory, cites the one file of the change
+ * with that name, when exactly one has it and the name has an extension. An exact path always wins: `index.ts:12`, with
+ * both `index.ts` and `src/index.ts` changed, cites `index.ts`; a name several files share and none is exactly cites
+ * none of them. A word ending another directory's path (`lib/x.ts` for `src/x.ts`) cites nothing. */
+export function citedFiles(line: string, paths: readonly string[]): string[] {
+  const exact = new Set(paths), byName = new Map<string, string[]>();
+  for (const path of paths) { const name = path.slice(path.lastIndexOf('/') + 1); byName.set(name, [...byName.get(name) ?? [], path]); }
+  const cited = new Set<string>();
+  for (const raw of line.replaceAll('/review/tree/', ' ').match(/[\p{L}\p{N}._\/-]+/gu) ?? []) {
+    const word = raw.replace(/^\.\//, '').replace(/\.+$/, '');
+    if (exact.has(word)) cited.add(word);
+    else if (!word.includes('/') && word.includes('.') && byName.get(word)?.length === 1) cited.add(byName.get(word)![0]);
+  }
+  return [...cited].sort();
+}
+/** The cited files of each CRITICAL and MAJOR finding of an answer's finding lines, in order (citedFiles). */
+export function blockingCitations(found: readonly Finding[], paths: readonly string[]): string[][] {
+  return found.filter(finding => finding.severity === 'critical' || finding.severity === 'major').map(finding => citedFiles(finding.full ?? finding.line, paths));
+}
+/** The line loom adds to a round's `findings` (CITED_FILES), or nothing for a round with no CRITICAL or MAJOR finding. */
+export const citedLine = (cited: readonly (readonly string[])[]) => cited.length ? '\n' + CITED_FILES + JSON.stringify(cited) : '';
+/** A round's citations read back from its `findings`: undefined when it has no line (a round filed before the measure). */
+export function readCited(findings: string | null | undefined): string[][] | undefined {
+  const at = findings?.lastIndexOf('\n' + CITED_FILES) ?? -1;
+  if (at < 0) return;
+  try {
+    const parsed: unknown = JSON.parse(findings!.slice(at + 1 + CITED_FILES.length).split('\n')[0]);
+    return Array.isArray(parsed) && parsed.every(one => Array.isArray(one) && one.every(path => typeof path === 'string')) ? parsed as string[][] : undefined;
+  } catch { return; }
+}
+/** The paths of a change's files at `head`, as loom read them; undefined when loom cannot show the list is `head`'s.
+ * Loom keeps one file list a change, and only ever the current head's (apps/changes.ts drops it when a read moves the
+ * head without files), so it is `head`'s exactly when the change's head is still `head` and the list is not empty.
+ * A review of a head the change has moved from, or whose files loom has not read, has unknown citations: never matched
+ * against another head's files. */
+export function changePaths(db: DataDatabase, change: string, head: string): string[] | undefined {
+  const current = db.select({ head: changes.headCommit }).from(changes).where(eq(changes.id, change)).get()?.head;
+  if (current !== head) return;
+  const paths = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all().map(row => row.path);
+  return paths.length ? paths : undefined;
 }
 
 /** A referee's ruling, by the same rule as a reviewer's verdict: the last line alone, exactly `VERDICT: SHIP` or
@@ -87,7 +135,7 @@ export function replyRuling(reply: string): 'SHIP' | 'FIX' | undefined {
 
 // This first line belongs to the frozen-result writer. Read it only with that job's filed frozen receipt.
 export const RELEASED_REVIEW_STOP = 'Loom released this review stop because its commit was no longer the open pull request head.';
-type Round = { skipped: boolean; released: boolean } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
+type Round = { skipped: boolean; released: boolean; cited?: string[][] } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
 /** One step of the loop: a request, with its one round (two for a high tier). */
 export interface Step {
   step: number; kind: 'review' | 'referee'; head: string; requestedAt: string; pending: boolean;
@@ -97,6 +145,9 @@ export interface Step {
   severity: Severity;
   /** The families of the seats that gave a verdict (a referee: a ruling). A seat that gave none did not review it. */
   families: string[];
+  /** What each of its CRITICAL and MAJOR findings cites of the change's files, its seats' lists together (CITED_FILES).
+   * Undefined when loom cannot tell: a seat with such findings was filed before the measure. */
+  cited?: string[][];
   /** A stop on this stretch was withdrawn when the pull moved on. */
   released?: boolean;
 }
@@ -117,16 +168,17 @@ function reservedSteps(db: DataDatabase, change: string): { step: number; kind: 
 }
 /** `filing`: a round being filed now, read as it will be once filed (review-result.ts tells the asker of the loop in the
  * words it seals before the write that files the round). */
-export type Filing = Pick<Round, 'job' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family'>;
+export type Filing = Pick<Round, 'job' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'cited'>;
 export function loopSteps(db: DataDatabase, change: string, filing?: Filing): Step[] {
-  const read: Round[] = db.select({ job: rounds.job, kind: rounds.kind, step: rounds.step, seat: rounds.seat, verdict: rounds.verdict, ruling: rounds.ruling,
+  const read: Round[] = db.select({ findings: rounds.findings, job: rounds.job, kind: rounds.kind, step: rounds.step, seat: rounds.seat, verdict: rounds.verdict, ruling: rounds.ruling,
     critical: rounds.critical, major: rounds.major, minor: rounds.minor, nit: rounds.nit, family: rounds.family, headCommit: rounds.headCommit,
     requestedAt: rounds.requestedAt, completedAt: rounds.completedAt,
     released: sql<boolean>`coalesce(${frozenReviewResults.filedAt} is not null and ${frozenReviewResults.verdict} = ${rounds.verdict}
       and instr(${rounds.findings}, ${RELEASED_REVIEW_STOP + '\n'}) = 1, 0)`.mapWith(Boolean),
     skipped: sql<boolean>`coalesce(${rounds.seat}=2 and ${jobs.exitBy}='loom' and instr(${jobs.endedNote}, ${NO_SECOND_FAMILY})=1, 0)`.mapWith(Boolean) }).from(rounds).leftJoin(jobs, eq(jobs.id, rounds.job))
     .leftJoin(frozenReviewResults, eq(frozenReviewResults.job, rounds.job))
-    .where(eq(rounds.change, change)).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
+    .where(eq(rounds.change, change)).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all()
+    .map(({ findings, ...row }) => { const cited = readCited(findings); return cited ? { ...row, cited } : row; });
   const rows = filing ? read.map(row => row.job === filing.job && row.completedAt === null ? { ...row, ...filing, completedAt: row.requestedAt } : row) : read;
   const steps = new Map<number, Round[]>();
   for (const row of rows) if (row.step !== null) steps.set(row.step, [...steps.get(row.step) ?? [], row]);
@@ -141,7 +193,7 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
     const most = (key: keyof Severity) => Math.max(0, ...seats.map(seat => seat[key] ?? 0));
     return { step, kind, ...(seats.some(seat => seat.released) ? {released: true} : {}), head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
       severity: { critical: most('critical'), major: most('major'), minor: most('minor'), nit: most('nit') },
-      families: seats.flatMap(seat => seat.family && gave(seat) ? [seat.family] : []) };
+      families: seats.flatMap(seat => seat.family && gave(seat) ? [seat.family] : []), ...citedOf(counted) };
   });
   const byStep = new Map(made.map(step => [step.step, step]));
   for (const reserved of reservedSteps(db, change)) {
@@ -170,13 +222,28 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   return ordered;
 }
 
+/** A review step's citations, its seats' together: a seat with no CRITICAL or MAJOR finding cites nothing, and one with
+ * some but no line (filed before the measure) leaves the step's unknown. */
+function citedOf(seats: readonly Round[]): { cited?: string[][] } {
+  const lists: string[][] = [];
+  for (const seat of seats) {
+    if (seat.completedAt === null || seat.verdict === 'NONE') continue;
+    if (seat.cited) lists.push(...seat.cited);
+    else if ((seat.critical ?? 0) + (seat.major ?? 0) > 0) return {};
+  }
+  return { cited: lists };
+}
+
 const cardsForChange = (change: string) => sql`substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1) = ${change}`;
 
 /** What the loop asks for next, decided from its steps alone:
  * - `pending`: a step has not ended yet; nothing more is asked until it has.
  * - `review`: an ordinary round. After a referee's FIX, it is the one round on the MUST-FIX list.
- * - `referee`: after the third review round without CLEAR, or from round 2 at the first round that does not converge,
- *   and at once when the round after a referee's FIX is not CLEAR.
+ * - `referee` (t-2483; `trend`): from round 2, at once when a round churns (its CRITICAL and MAJOR findings are mostly
+ *   in files no earlier round's findings cited, and their count did not drop); from round REFEREE_AFTER_ROUND, at the
+ *   first round that does not converge (its count dropped, or most of its findings are in files the round before it
+ *   cited: the same problems, whittled down); after REVIEW_ROUNDS_MAX review rounds whatever they did; and at once when
+ *   the round after a referee's FIX is not CLEAR.
  * - `done`: the latest step was CLEAR or a referee's SHIP, at `head`. This alone lets a merge go ahead (loopMergeAllowance).
  * - `approval`: a second referee FIX, or rounds that gave no verdict NONE_IN_A_ROW times in a row or NONE_IN_ALL times
  *   in all, or ORDINARY_ROUNDS_MAX review rounds since the last CLEAR or SHIP without finishing. Never another round: an owner decides.
@@ -186,9 +253,14 @@ const cardsForChange = (change: string) => sql`substr(${approvals.target}, 1, in
 export type Next = { kind: 'pending' } | { kind: 'review'; mustFix: boolean; retry: boolean } | { kind: 'referee'; why: string; retry: boolean }
   | { kind: 'done'; outcome: 'CLEAR' | 'SHIP'; head: string } | { kind: 'approval'; why: string };
 export const REFEREE_AFTER_ROUND = 3;
+/** The most review rounds of one stretch before a referee, however they converge. */
+export const REVIEW_ROUNDS_MAX = 6;
 export const NONE_IN_A_ROW = 2;
 export const NONE_IN_ALL = 3;
-export const ORDINARY_ROUNDS_MAX = 5;
+/** The bound on all review steps of a stretch, those that gave no verdict included, past any run the rules above reach:
+ * REVIEW_ROUNDS_MAX rounds, the round on a referee's MUST-FIX list and the NONE_IN_ALL - 1 failed rounds a change may
+ * have are nine, and the second referee after them is still called. A safety net, never the loop's ordinary end. */
+export const ORDINARY_ROUNDS_MAX = REVIEW_ROUNDS_MAX + 1 + NONE_IN_ALL;
 export function nextStep(steps: readonly Step[]): Next {
   if (steps.some(step => step.pending)) return { kind: 'pending' };
   const last = steps.at(-1);
@@ -231,29 +303,63 @@ function counted(all: readonly Step[]): Next {
   if (last.kind === 'referee')
     return referees.length >= 2 ? { kind: 'approval', why: 'A second referee ruled FIX.' } : { kind: 'review', mustFix: true, retry: false };
   if (referees.length) return { kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.', retry: false };
-  const reviews = steps.filter(step => step.kind === 'review');
-  if (reviews.length >= REFEREE_AFTER_ROUND) return { kind: 'referee', why: `Round ${reviews.length} ended without CLEAR.`, retry: false };
+  const reviews = steps.filter(step => step.kind === 'review'), n = reviews.length;
+  if (n >= REVIEW_ROUNDS_MAX) return { kind: 'referee', why: `Round ${n} ended without CLEAR, and ${REVIEW_ROUNDS_MAX} review rounds are the most loom runs before a referee.`, retry: false };
   const previous = reviews.at(-2);
-  if (previous && !converging(previous.severity, last.severity))
-    return { kind: 'referee', retry: false, why: `Round ${reviews.length} did not converge: CRITICAL+MAJOR went from ${previous.severity.critical + previous.severity.major} to ${last.severity.critical + last.severity.major}` +
-      (last.severity.critical > previous.severity.critical ? ', with a new CRITICAL.' : '.') };
-  return { kind: 'review', mustFix: false, retry: false };
+  if (!previous) return { kind: 'review', mustFix: false, retry: false };
+  const went = `CRITICAL+MAJOR went from ${previous.severity.critical + previous.severity.major} to ${last.severity.critical + last.severity.major}`;
+  const how = trend(reviews.slice(0, -1), last);
+  if (how === 'churn')
+    return { kind: 'referee', retry: false, why: `Round ${n} churned: ${went}, and most of its CRITICAL and MAJOR findings are in files no earlier round's findings cited. A reviewer finding different problems each round is churn, not convergence.` };
+  if (how === 'dropping' || how === 'whittling' || n < REFEREE_AFTER_ROUND) return { kind: 'review', mustFix: false, retry: false };
+  return { kind: 'referee', retry: false, why: `Round ${n} did not converge: ${went}` + (last.severity.critical > previous.severity.critical ? ', with a new CRITICAL' : '') +
+    ', and its findings are not mostly in the files the round before it cited.' };
 }
 
-/** The family order a referee is placed by: families that have not reviewed this change yet, then those that have,
- * the least recent first, and the author's own family last (a referee of the author's family is the last resort).
- * A family whose round gave no verdict has not reviewed it (Step.families). Placement takes the first family that could
- * run it at all, and waits for one that is only busy (runtime/review-families.ts). */
-export function refereeFamilies(author: string | null, steps: readonly Step[]): string[] {
+/** How a review round moved from the rounds before it in its stretch (`earlier`, oldest first), by Jonathan's ruling
+ * (2026-11-30, t-2483): rounds that keep finding the same problems and whittle them down are the loop working; rounds
+ * that each find completely different problems are a reviewer primed to always find something.
+ * - `dropping`: CRITICAL+MAJOR is lower than the round before's, whatever its CRITICAL count did: fewer blocking
+ *   findings is the loop working, even when one of them is newly CRITICAL.
+ * - `whittling`: not dropping, but at least half of its CRITICAL and MAJOR findings cite a file that the round before's
+ *   findings cited (CITED_FILES).
+ * - `churn`: not dropping, and more than half of them cite files only, none of which any earlier round's findings cited.
+ * - `stalled`: none of these, or loom cannot tell (a round filed before the measure, or no CRITICAL or MAJOR finding). */
+export type Trend = 'dropping' | 'whittling' | 'churn' | 'stalled';
+export function trend(earlier: readonly Pick<Step, 'severity' | 'cited'>[], current: Pick<Step, 'severity' | 'cited'>): Trend {
+  const previous = earlier.at(-1);
+  if (!previous) return 'stalled';
+  const total = (severity: Severity) => severity.critical + severity.major;
+  if (total(current.severity) < total(previous.severity)) return 'dropping';
+  const found = current.cited;
+  if (!found?.length || !previous.cited) return 'stalled';
+  const before = new Set(previous.cited.flat());
+  if (found.filter(files => files.some(file => before.has(file))).length * 2 >= found.length) return 'whittling';
+  if (earlier.some(step => !step.cited)) return 'stalled';
+  const ever = new Set(earlier.flatMap(step => step.cited!.flat()));
+  return found.filter(files => files.length && files.every(file => !ever.has(file))).length * 2 > found.length ? 'churn' : 'stalled';
+}
+
+/** The order a family is tried in for one seat of a change, from its steps: families that have not reviewed this change
+ * yet, then those that have, the least recent first, and the author's own family last. A family whose round gave no
+ * verdict has not reviewed it (Step.families). Placement takes the first family that could run it at all, and waits for
+ * one that is only busy (runtime/review-families.ts). */
+function familyOrder(author: string | null, steps: readonly Step[]): string[] {
   const last = new Map<string, string>();
   for (const step of steps) for (const family of step.families) if ((last.get(family) ?? '') < step.requestedAt) last.set(family, step.requestedAt);
   const fresh = FAMILIES.filter(family => family !== author && !last.has(family));
   const reviewed = [...last.entries()].filter(([family]) => family !== author).sort(([, a], [, b]) => a.localeCompare(b)).map(([family]) => family);
   return [...new Set([...fresh, ...reviewed, ...(author ? [author] : [])])];
 }
-/** The family order a review's first seat is placed by: any family but the author's, then the author's. */
-export function reviewFamilies(author: string | null): string[] {
-  return [...FAMILIES.filter(family => family !== author), ...(author ? [author] : [])];
+/** The family order a referee is placed by (familyOrder): a referee of the author's family is the last resort. */
+export function refereeFamilies(author: string | null, steps: readonly Step[]): string[] {
+  return familyOrder(author, steps);
+}
+/** The family order a review round's one seat is placed by (familyOrder; t-2483): never the author's family while another
+ * can take it, a family that has not reviewed this change before one that has (so a third family, once signed in, gets
+ * the next round), and the author's own only when no other family can run it at all, rather than waiting for one. */
+export function reviewFamilies(author: string | null, steps: readonly Step[] = []): string[] {
+  return familyOrder(author, steps);
 }
 /** The order for a high tier's second seat, once its first seat's job is formed and placed: a family that is neither the
  * author's nor the first seat's, else a fresh body of the author's family (when only two families are signed in). Never
@@ -275,15 +381,6 @@ const FILES_LISTED = 100;
 export function carriesMigration(db: DataDatabase, change: string): boolean {
   const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
   return !files.length || files.length >= FILES_LISTED || files.some(file => migrationPath(file.path));
-}
-
-/** Paths where a single family cannot clear an ordinary loop round. */
-export function needsTwoFamilies(db: DataDatabase, change: string): boolean {
-  const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
-  return !files.length || files.length >= FILES_LISTED || files.some(({ path }) =>
-    migrationPath(path) || /(?:approval|permission|credential|sign[-_]?in|(?:^|[/_-])auth(?:[./_-]|$)|authenticat|secret|policy|review[-_](?:loop|families))/i.test(path)
-      || /^src\/shared-work-(?:access|body)\.ts$/.test(path)
-      || /^src\/core\/conversations\/(?:review-|handoff\.)/.test(path));
 }
 
 /** What the loop allows for merging `change` at `head`, in this order, the first that holds deciding:
@@ -402,7 +499,9 @@ export function authorOf(db: DataDatabase, change: string, asker: { job: Pick<ty
 
 /** One finding loom holds for a referee: its number in the list loom gives (F1, F2, …), the step and family whose answer
  * it came from, and the line as the reviewer wrote it. */
-export interface HeldFinding { n: number; step: number; family: string | null; line: string }
+/** A held finding. `blocking`: its severity word is CRITICAL or MAJOR (findingLines), so a referee's file gives it room
+ * before any MINOR or NIT (review-brief.ts, refereeFindings). */
+export interface HeldFinding { n: number; step: number; family: string | null; line: string; blocking?: boolean }
 /** Why a round's findings are not in the list: they outlived the household's keep time for words. */
 export const FINDINGS_EXPIRED = (step: number) => `Loom no longer holds the findings of step ${step}: they outlived the household's keep time for words.`;
 /** The findings loom gives a referee (docs/runtime/worker.md, "The review loop"): every finding line (findingLines) of the
@@ -427,11 +526,16 @@ export async function heldFindings(db: DataDatabase, key: WordsKey, change: stri
       const parsed: unknown = JSON.parse(await key.open(Buffer.from(sealed.cipher, 'base64')));
       lines = Array.isArray(parsed) ? parsed.filter((line): line is string => typeof line === 'string') : [];
     }
-    for (const line of lines) findings.push({ n: findings.length + 1, step: row.step, family, line });
+    for (const line of lines) {
+      const severity = findingLines(line)[0]?.severity;
+      findings.push({ n: findings.length + 1, step: row.step, family, line, ...(severity === 'critical' || severity === 'major' ? { blocking: true } : {}) });
+    }
   }
   return { findings, expired };
 }
-/** The most of the held findings a session's mail lists; the referee is given every one of them all the same. */
+/** What a session's mail says of the referee's file: every finding, up to the file's bound, and what happens past it. */
+export const REFEREE_FILE_TOLD = `The referee is given every one of these in its findings file, up to ${REFEREE_FINDINGS_BYTES / 1024} KiB. Past that, CRITICAL and MAJOR findings get the room first, the file names those left out, and a SHIP from a file that left out a CRITICAL or MAJOR finding is filed as FIX.`;
+/** The most of the held findings a session's mail lists; the referee's file holds them up to its bound (REFEREE_FILE_TOLD). */
 export const FINDINGS_LISTED_MAX = 6000;
 /** How a session is shown the findings loom will give the referee, numbered, so a note can name the one it is about. */
 export function listedFindings(held: { findings: readonly HeldFinding[]; expired: readonly string[] }): string {
@@ -442,6 +546,8 @@ export function listedFindings(held: { findings: readonly HeldFinding[]; expired
     if (size + line.length > FINDINGS_LISTED_MAX) break;
     lines.push(line); size += line.length + 1; shown++;
   }
-  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}: the referee is given every one.`);
+  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}.`);
+  // The referee's file holds every one up to its bound (review-brief.ts, REFEREE_FINDINGS_BYTES); the mail says so plainly.
+  if (held.findings.length) lines.push(REFEREE_FILE_TOLD);
   return [...lines, ...held.expired].join('\n');
 }

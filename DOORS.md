@@ -8,6 +8,7 @@
 | `tempoProgram(id: String!)` | The owner or the agent on permitted work reads program configuration and retained state. |
 | `runtime.next` | An enrolled worker declares `execution: "container"` on every claim and can advertise program support. The server refuses older or host workers before claiming work and returns the frozen assignment to an eligible worker. |
 | Private secret read and confirmation | The assigned starting worker receives each declared and granted house alias through the existing private binary channel. |
+| `runtime.reviewFindings` | The worker that claimed a referee's frozen review, while the job is starting, reads the referee's findings file (at most 640 KiB, base64) and writes it read-only into the review copy; `null` for a referee queued before the file, whose findings are inline in its brief. Any other caller, job or state is refused. |
 | `runtime.started`, `runtime.heartbeat`, `runtime.finish` | The assigned worker reports the attempt. Successful completion commits its state, wake mail and ruled bridge post with the operation receipt. |
 
 ## Machine inspection

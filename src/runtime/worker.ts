@@ -42,7 +42,8 @@ export interface WorkerAssignment {
   coldReview?: { change: string; headCommit: string };
   /** A frozen review (conversation.review): the repository on GitHub (`owner/name`), the commit under review and
    * the commit its diff is taken against. The worker gives the body a read-only copy of them (review-snapshot.ts). */
-  frozenReview?: { repository: string; head: string; base: string };
+  /** `findings`: the review is a referee's, whose findings file the worker writes into the copy (review-snapshot.ts). */
+  frozenReview?: { repository: string; head: string; base: string; findings?: true };
   model: string;
   account: string;
   /** How many accounts of this job's provider are signed in on this machine, the placed one included.
@@ -76,7 +77,7 @@ export interface WorkerBody {
 export interface WorkerExecutor {
   /** `reviewInput`: for a frozen review, the forge credential bound to the reviewed repository's owner, which the
    * executor gives to the fetch of the reviewed commits and nothing else (never `repositoryInput`, the house's). */
-  build(job: WorkerAssignment, signal: AbortSignal, repositoryInput?: Uint8Array, reviewInput?: Uint8Array): Promise<string>;
+  build(job: WorkerAssignment, signal: AbortSignal, repositoryInput?: Uint8Array, reviewInput?: Uint8Array, findings?: Uint8Array): Promise<string>;
   start(job: WorkerAssignment, build: string, signal: AbortSignal): WorkerBody;
   /** Told of a build this job was given and will never start a body from: the job was stopped, cancelled
    * or abandoned after `build` and before `start`. An executor that keeps something for a built job (an
@@ -99,6 +100,8 @@ export interface WorkerControl {
   repositoryInput?(id:string,signal:AbortSignal):Promise<Uint8Array|undefined>;
   /** A frozen review's fetch credential: the one loom's forge bindings hold for the reviewed repository's owner. */
   reviewInput?(id:string,signal:AbortSignal):Promise<Uint8Array|undefined>;
+  /** A referee's findings file (runtime.reviewFindings), for its copy: asked only of an assignment whose frozenReview says `findings`. */
+  reviewFindings?(id:string,signal:AbortSignal):Promise<Uint8Array|undefined>;
   /** Parent generates raw bytes locally; the server receives only a fingerprint. */
   programInputs?(id: string, aliases: readonly string[], signal: AbortSignal): Promise<Map<string, Buffer>>;
   enrollBody?(id: string, signal: AbortSignal): Promise<BodyBootstrap>;
@@ -257,16 +260,25 @@ export async function workOnce(input: {
       const repositoryInput=assignment.coldReview ? undefined : await control.repositoryInput?.(assignment.id,abort.signal);
       // A frozen review's copy is fetched with the credential bound to its repository's owner, never the house's.
       // None: no copy, so no review (the build is not tried).
-      let reviewInput: Uint8Array | undefined;
-      try { reviewInput = assignment.frozenReview ? await control.reviewInput?.(assignment.id,abort.signal) : undefined; }
-      catch (error) { repositoryInput?.fill(0); throw error; }
+      let reviewInput: Uint8Array | undefined, findings: Uint8Array | undefined;
+      try {
+        reviewInput = assignment.frozenReview ? await control.reviewInput?.(assignment.id,abort.signal) : undefined;
+        // A referee's findings are a file of its copy (t-2462): refused, no copy, so no ruling (the build is not tried).
+        // None: a referee queued before the file has its findings inline in its brief, so its copy has no file.
+        if (assignment.frozenReview?.findings) {
+          if (!control.reviewFindings) throw new Error('This worker cannot fetch a referee\'s findings');
+          findings = await control.reviewFindings(assignment.id,abort.signal);
+        }
+      }
+      catch (error) { repositoryInput?.fill(0); reviewInput?.fill(0); throw error; }
       stage = 'build';
       try {
         if(abort.signal.aborted)return 'abandoned';
         if(assignment.frozenReview && !reviewInput?.length)throw new Error('Review fetch credential unavailable');
-        build = reviewInput?await executor.build(assignment,abort.signal,repositoryInput,reviewInput)
+        build = findings?await executor.build(assignment,abort.signal,repositoryInput,reviewInput,findings)
+          :reviewInput?await executor.build(assignment,abort.signal,repositoryInput,reviewInput)
           :repositoryInput?await executor.build(assignment,abort.signal,repositoryInput):await executor.build(assignment,abort.signal);
-      } finally { repositoryInput?.fill(0); reviewInput?.fill(0); }
+      } finally { repositoryInput?.fill(0); reviewInput?.fill(0); findings?.fill(0); }
       // The executor's to hear of from here, whatever comes next: a cancel can land as the build is handed over.
       unused = build.trim() ? build : undefined;
       if (abort.signal.aborted) return 'abandoned';

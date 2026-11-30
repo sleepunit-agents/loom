@@ -4,12 +4,12 @@ import type { Scene } from '../scenes';
 import type { Attention } from '../../board-head';
 import type { TokenNotice } from '../../token-notices';
 import { open, thread, threadsData } from './attention';
-import { ago } from './time';
+import { ago, ahead } from './time';
 
 /** The board's header row as a scene draws it (../../board-head.tsx): how many chips, and which notices. */
 export interface HeadScene { /** A list the scene opens once drawn: the chips' +N or count, or the notices. */ open?: 'more' | 'notices'; chips: number; tokens?: TokenNotice[]; stale?: boolean; lost?: number; getting?: boolean; heading?: string; closed?: boolean; /** The board's width on a desktop, if not 880. */ width?: number; /** Chips of the scene's own, in place of the first `chips` of `attention`. */ items?: Attention[] }
 /** What a page scene draws: the conversation's header, the board's header row, or a placement that lost its body. */
-export interface PageScene extends Scene { part: 'header' | 'board-head' | 'fetching' | 'lost'; /** The header's room, tall enough for what opens under it. */ height?: number; head?: HeadScene }
+export interface PageScene extends Scene { part: 'header' | 'board-head' | 'fetching' | 'lost' | 'chat-only'; /** The header's room, tall enough for what opens under it. */ height?: number; head?: HeadScene }
 const id = 'th:beds';
 const head = (over: object = {}) => ({ thread: thread(id, 'Watering the raised beds', 'fern', ago(2), { working: true, ...over }) });
 const header = (name: string, over: object = {}, more: Partial<PageScene> = {}): PageScene => ({ name, part: 'header', params: { thread: id }, data: { ...threadsData(open), BoardsThreadHead: head(over) }, ...more });
@@ -26,6 +26,23 @@ export const pageScenes: PageScene[] = [
   { ...header('header-receipt-waiting', { venue: 'discord' }), data: { ...threadsData(open), BoardsThreadHead: head({ venue: 'discord' }), ConversationBridgeReceipt: receipt(null, false) } },
   { name: 'brick-fetching', part: 'fetching', params: {}, data: {} },
   { name: 'brick-lost', part: 'lost', params: {}, data: {} },
+];
+
+/** The page with no board open (../../board.css, "No board open"): the conversation alone, in its card. */
+const said = (seq: number, kind: 'message' | 'reply', words: string, minutes: number) => ({ thread: id, seq, kind, sender: kind === 'message' ? 'alex' : 'fern', at: ago(minutes), words,
+  hasFiles: false, clientId: null, run: null, wordsKeepUntil: ahead(1440), inboxItem: null, tool: null, cardState: null, delivery: kind === 'message' ? 'delivered' : null, verdict: null, notice: null, stepInfo: null, stepDetails: null, wake: null });
+const log = (rows: object[]) => ({ thread: { id, member: 'alex', agent: 'fern', project: 'garden', conversation: 'cv-beds', working: false, readSeq: rows.length }, rows });
+const chat = [
+  said(1, 'message', 'Did the beds get water this morning? It was warm overnight.', 48),
+  said(2, 'reply', 'Yes: the drip line ran 06:10 to 06:35 on all three beds. The soil probe in the east bed read 31% afterwards, which is about where it should be.', 47),
+  said(3, 'message', 'And the pump? It tripped twice last week.', 30),
+  said(4, 'reply', 'It held this time. I have been watching its current draw since Tuesday: no spikes above 2.1 A, and the breaker has not opened again. If it trips once more I will open a ticket and put the last week of readings on a board for you.', 29),
+  said(5, 'message', 'Good. Skip tomorrow if it rains more than 5 mm.', 6),
+  said(6, 'reply', 'Done. The forecast says 8 mm after midnight, so tomorrow\'s run is off unless that changes by 05:00.', 5),
+];
+export const chatScenes: PageScene[] = [
+  { name: 'chat-only', part: 'chat-only', params: { thread: id }, data: { ...threadsData(open), BoardsThreadHead: head({ working: false }), PairLog: log(chat) } },
+  { name: 'chat-only-empty', part: 'chat-only', params: { thread: id }, data: { ...threadsData(open), BoardsThreadHead: head({ working: false }), PairLog: log([]) } },
 ];
 
 /** What a board's flagged placements say in its header row, first to last. */

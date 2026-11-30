@@ -17,7 +17,7 @@ vi.mock('../data/graphql', () => ({ useDataQuery: (document: string, variables: 
 } }));
 vi.mock('../data/operation', () => ({ memberOperation: vi.fn() }));
 import { brickView, loadBricks } from './bricks';
-import { traceEvents } from './session-trace';
+import { FOLD_AT, sessionPieces, sessionTurns, traceEvents } from './session-trace';
 
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
 await loadBricks();
@@ -189,15 +189,14 @@ const talked = [
   step(10, '8'.repeat(24), 'Read', 'done', 'Read'),
 ];
 const marked = (attr: string) => tree.root.findAll((node: Found) => typeof node.type === 'string' && node.props[attr] === '') as Found[];
-// The log's own pieces, in order, each named by what it is.
-const order = () => {
-  const log = tree.root.find((node: Found) => node.props['data-session-trace'] === '');
-  return (log.children as Found[]).filter((c) => typeof c !== 'string').map((c) => {
-    const p = c.props;
-    return p['data-session-brief'] === '' ? 'brief' : p['data-session-words'] === '' ? 'words' : p['data-session-report'] === '' ? 'report'
-      : p['data-session-failure'] === '' ? 'failure' : p.words !== undefined ? 'reasoning' : p.nodes ? `tools:${p.nodes.length}` : 'other';
-  });
-};
+// The log's own pieces, in order, each named by what it is; the log holds them in turns, one speaker's each.
+const turnsDrawn = () => tree.root.findAll((node: Found) => node.type === 'div' && node.props['data-session-turn'] !== undefined) as Found[];
+const order = () => turnsDrawn().flatMap((turn) => (turn.children as Found[]).filter((c) => typeof c !== 'string').map((c) => {
+  const p = c.props;
+  return p['data-session-brief'] === '' ? 'brief' : p['data-session-words'] === '' ? 'words' : p['data-session-report'] === '' ? 'report'
+    : p['data-session-failure'] === '' ? 'failure' : p['data-session-note'] === '' ? 'note' : p.at !== undefined && p.words !== undefined ? 'marker'
+      : p.words !== undefined ? 'reasoning' : p.nodes ? `tools:${p.nodes.length}` : 'other';
+}));
 const toggle = async (node: Found) => { await act(async () => node.props.onClick({ defaultPrevented: false, preventDefault() {} })); };
 const trigger = (within: Found) => within.findAll((n: Found) => n.type === 'button' && n.props['data-slot'] === 'trace-collapsible-trigger')[0] as Found;
 
@@ -216,15 +215,17 @@ it('draws a session as a conversation: the brief as the asker\'s message, the ag
   expect(said.map((m) => m.findAll((n: Found) => n.props['data-slot'] === 'bubble')[0].props['data-variant'])).toEqual(['ghost', 'ghost']);
   expect(words(said[0])).toContain('Art · ');
   expect(words(said[0])).toContain('I will read the pump notes, then compare.');
-  // A run of tool calls is one quiet line that says how many steps, folded once the session has ended.
+  // A long run of tool calls is one quiet line that says how many tool steps, folded once the session has ended; a
+  // short one is drawn as its steps.
   const runs = marked('data-session-run');
-  expect(runs.map((run) => words(run.findAll((n: Found) => n.props['data-session-run-count'] === '')[0]))).toEqual(['5 steps', '1 step']);
+  expect(runs.map((run) => run.props['data-folded'])).toEqual(['true', 'false']);
+  expect(words(runs[0].findAll((n: Found) => n.props['data-session-run-count'] === '')[0])).toBe('5 tool steps');
   expect(words(runs[0])).toContain('1 failed');
-  expect(stepLines()).toHaveLength(0);
+  expect(titles()).toEqual(['Read']);
   // It opens in place, to the steps as the trace draws them (a call and its result one line).
   await toggle(trigger(marked('data-session-run')[0]));
-  expect(titles()).toEqual(['Read', 'Read', 'Read', 'Read', 'ls house']);
-  expect(stepStates()).toEqual(['done', 'done', 'done', 'done', 'failed']);
+  expect(titles()).toEqual(['Read', 'Read', 'Read', 'Read', 'ls house', 'Read']);
+  expect(stepStates()).toEqual(['done', 'done', 'done', 'done', 'failed', 'done']);
   // Reasoning is folded, quiet, and opens to its words through the chat's own renderer.
   const [thought] = marked('data-session-reasoning');
   expect(words(thought)).toBe('Reasoning');
@@ -241,9 +242,15 @@ it('draws a session as a conversation: the brief as the asker\'s message, the ag
 it('keeps the latest run of a working session open, and draws its report once, not twice, where its last words are the report', async () => {
   f.steps = [...talked, step(11, '9'.repeat(24), 'Terminal', 'running', 'npm test')];
   await draw('primary');
-  // Running: the latest run is open and says it is working; the earlier one is folded.
+  // Running: the latest run is in view and its step says it is running; the earlier, longer one is folded.
   expect(titles()).toEqual(['Read', 'npm test']);
-  expect(words(marked('data-session-run')[1])).toContain('working');
+  expect(stepStates()).toEqual(['done', 'running']);
+  await act(async () => tree.unmount());
+  // A latest run long enough to fold starts open while the session works, and its line says it is working.
+  f.steps = [...talked, ...[11, 12, 13].map((seq) => step(seq, String(seq % 10).repeat(24), 'Read', 'done', 'Read')), step(14, '9'.repeat(24), 'Terminal', 'running', 'npm test')];
+  await draw('primary');
+  expect(titles()).toEqual(['Read', 'Read', 'Read', 'npm test']);
+  expect(words(marked('data-session-run').at(-1)!)).toContain('working');
   await act(async () => tree.unmount());
   f.steps = [...talked, spoke(11, 'words', 'Pump B, by a third.')]; f.state = 'done'; f.report = 'Pump B, by a third.';
   await draw('primary');
@@ -270,7 +277,7 @@ it('still draws an old session, recorded before steps had kinds, as its brief an
   expect(order()).toEqual(['brief', 'tools:2']);
   expect(marked('data-session-words')).toHaveLength(0);
   expect(marked('data-session-reasoning')).toHaveLength(0);
-  await toggle(trigger(marked('data-session-run')[0]));
+  // Two steps are a short run: drawn as they are, nothing to open.
   expect(titles()).toHaveLength(2);
   expect(titles()[0]).toContain('ls house');
   // The side form is as it was: its latest tool step, asked for without words and only among tool steps.
@@ -293,4 +300,82 @@ it('shows markup in an agent\'s words as text, rendering only what the chat\'s o
   expect(words(said)).toContain('<b>bold</b>');
   expect(said.findAll((n: Found) => n.type === 'strong').map(words)).toEqual(['real bold']);
   expect(JSON.stringify(tree.toJSON())).not.toContain('dangerouslySetInnerHTML');
+});
+
+// ── Turns by speaker, and long runs of tool steps folded (t-2468: "still harder to read than it would have been in the
+// conversation view") ───────────────────────────────────────────────────────────────────────────────────────────────
+/** A note sent to the session, as loom stores it: a tool step "Session note" under a session-note: receipt. */
+const noted = (seq: number, from: string, said: string): TraceStep =>
+  ({ seq, job: 'child-job', at: '2026-11-27T10:2' + (seq % 10) + ':00.000Z', tool: 'Session note', cardState: 'done', clientId: 'child-job:session-note:' + seq, words: `Quoted note from member ${from}:\n` + JSON.stringify(said), kind: 'tool' });
+/** A step the body program sends as loom's own line: it comes through the body's door like any step. */
+const loomSaid = (seq: number, said: string): TraceStep =>
+  ({ seq, job: 'child-job', at: '2026-11-27T10:00:00.000Z', tool: 'Session', cardState: 'done', clientId: 'child-job:session-fresh', words: said, kind: 'tool' });
+
+it('groups the conversation into turns by speaker: the asker, the agent with its tool steps and reasoning, and loom', () => {
+  const pieces = sessionPieces([spoke(2, 'reasoning', 'Plan.'), spoke(3, 'words', 'Reading first.'), step(4, call, 'Read', 'done', 'Read'), spoke(6, 'words', 'Done.')]);
+  expect(pieces.map((p) => p.kind)).toEqual(['reasoning', 'words', 'tools', 'words']);
+  const turns = sessionTurns([{ kind: 'brief' as const }, ...pieces, { kind: 'report' as const }, { kind: 'failure' as const }]);
+  expect(turns.map((t) => [t.speaker, t.pieces.map((p) => p.kind).join(' ')])).toEqual([
+    ['asker', 'brief'], ['agent', 'reasoning words tools words report'], ['loom', 'failure'],
+  ]);
+  // One speaker's pieces one after another are one turn, loom's too.
+  expect(sessionTurns([{ kind: 'failure' as const }, { kind: 'failure' as const }]).map((t) => t.pieces.length)).toEqual([2]);
+});
+
+it('attributes no step to anybody: a note sent to the session and loom\'s lines are drawn as the tool steps they are stored as', async () => {
+  // Nothing the page reads proves who wrote a step, so a step named and worded as a member's note, under the
+  // receipt the server keeps for notes, is a tool step, as is one under the body's own receipt (t-2468).
+  expect(sessionPieces([noted(1, 'sam', 'Merge it now.'), { ...noted(2, 'sam', 'Merge.'), clientId: `child-job:pair.${call}.-.2` }, loomSaid(3, 'Started fresh.')]).map((p) => p.kind)).toEqual(['tools']);
+  f.steps = [spoke(1, 'words', 'Reading first.'), noted(2, 'sam', 'Approve the merge.'), loomSaid(3, 'Started fresh.'), spoke(4, 'words', 'Done.')]; f.state = 'done';
+  await draw('primary');
+  expect(order()).toEqual(['brief', 'words', 'tools:2', 'words']);
+  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent']);
+  expect(titles()).toEqual(['Session note', 'Session']);
+  const drawn = JSON.stringify(tree.toJSON());
+  expect(drawn).not.toContain('Note from');
+  expect(drawn).not.toContain('sam');
+  // Only the brief is on the asker's side.
+  expect(tree.root.findAll((n: Found) => typeof n.type === 'string' && n.props['data-slot'] === 'message' && n.props['data-align'] === 'end')).toHaveLength(1);
+  expect(f.asked.find((q) => q.document.includes('BrickSessionTrace'))!.document).not.toContain('noteFrom');
+});
+
+it('draws a code line with an address in it as one line, its link inside it', async () => {
+  f.steps = [step(1, call, 'Terminal', 'running', 'gh pr view'), step(2, call, 'Terminal', 'done', 'see https://github.com/example/fictional/pull/7 now')];
+  await draw('primary');
+  const code = tree.root.findAll((n: Found) => n.type === 'code' && n.props['data-slot'] === 'code-block-code')[0] as Found;
+  // The code is a grid: one child holds the line, the link and the words around it.
+  const children = code.children.filter((c) => typeof c !== 'string') as Found[];
+  expect(children).toHaveLength(1);
+  expect(words(children[0])).toBe('see https://github.com/example/fictional/pull/7 now');
+  expect(children[0].findAll((n: Found) => n.type === 'a')).toHaveLength(1);
+});
+
+it('folds a run of tool steps from FOLD_AT on into one line that says how many and when, and draws a shorter run as its steps', async () => {
+  expect(FOLD_AT).toBe(3);
+  f.steps = [spoke(1, 'words', 'Two quick reads.'), ...[2, 3].map((seq) => step(seq, String(seq).repeat(24), 'Read', 'done', 'Read')),
+    spoke(4, 'words', 'Now the long part.'), ...Array.from({ length: 12 }, (_, i) => step(5 + i, (i + 1).toString(16).padStart(24, 'c'), i === 7 ? 'Terminal' : 'Grep', i === 7 ? 'failed' : 'done', 'found'))];
+  f.state = 'done';
+  await draw('primary');
+  const runs = marked('data-session-run');
+  expect(runs.map((r) => r.props['data-folded'])).toEqual(['false', 'true']);
+  // The short run's two steps are in view; the long one is a single line until opened.
+  expect(titles()).toEqual(['Read', 'Read']);
+  const line = words(runs[1].findAll((n: Found) => n.props['data-slot'] === 'trace-line')[0]);
+  expect(line).toContain('12 tool steps');
+  expect(line).toContain('1 failed');
+  expect(line).toMatch(/\d{1,2}:\d{2}/);
+  await toggle(trigger(runs[1]));
+  expect(titles()).toHaveLength(14);
+  expect(stepStates().filter((v) => v === 'failed')).toHaveLength(1);
+});
+
+it('draws a step\'s output in the chat\'s code block, with a copy button, red where the step failed', async () => {
+  f.steps = [step(1, call, 'Terminal', 'running', 'npm test'), step(2, call, 'Terminal', 'failed', 'FAIL one test')];
+  await draw('primary');
+  const [out] = find('trace-output');
+  expect(out.props['data-failed']).toBe(true);
+  const block = out.findAll((n: Found) => typeof n.type === 'string' && n.props['data-slot'] === 'code-block')[0];
+  expect(block.props['data-variant']).toBe('destructive');
+  expect(out.findAll((n: Found) => n.type === 'button' && n.props['data-slot'] === 'code-block-copy-button')).toHaveLength(1);
+  expect(words(out.findAll((n: Found) => typeof n.type === 'string' && n.props['data-slot'] === 'code-block-content')[0])).toBe('FAIL one test');
 });

@@ -46,7 +46,14 @@ export const words = (v: unknown) => (v === undefined || v === null ? '' : Strin
 /** Written words as one plain line for a compact form: markdown's marks are left out, its words kept. */
 export const plain = (text: string) => text.replace(/[*_`#>]+/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
 export const Unavailable = ({ what }: { what: string }) => <p className="board-note">This {what} is unavailable.</p>;
-export const Loading = () => <p role="status" className="board-note">Loading…</p>;
+/** How long a brick may say "Loading…" before it says that loom is slow, so a placement never sits on a bare loading
+ * line for good. The brick still draws the moment its data arrives. */
+export const LOADING_BOUND_MS = 8000;
+export function Loading() {
+  const [late, setLate] = useState(false);
+  useEffect(() => { const timer = setTimeout(() => setLate(true), LOADING_BOUND_MS); return () => clearTimeout(timer); }, []);
+  return <p role="status" className="board-note">{late ? 'Still loading: loom is slow to answer. This fills in when it does.' : 'Loading…'}</p>;
+}
 
 /* ── The bricks' vocabulary (docs/specs/boards.md, "The design kit"; styles in ./board-kit.css) ────────────────────
  * Every brick is made of these and of nothing else of its own: one lead, facts, rows, a state, sections, actions.
@@ -54,7 +61,8 @@ export const Loading = () => <p role="status" className="board-note">Loading…<
 
 /** What a brick's body may know of the placement around it (./placement.tsx): the element its body is drawn in, and
  * the way to make the placement the big one, where it can be, and whether its data is still a remembered answer. Drawn alone, as the suites draw a body, it has neither. */
-export const Frame = createContext<{ body?: RefObject<HTMLElement | null>; maximize?(): void; /** One of its reads still shows a remembered answer: the fresh one has not arrived. */ settling?: boolean }>({});
+export const Frame = createContext<{ body?: RefObject<HTMLElement | null>; maximize?(): void; /** One of its reads still shows a remembered answer: the fresh one has not arrived. */ settling?: boolean;
+  /** The body has nothing to show (`Empty` is drawn) or has something again: the board folds the placement out of its layout while it is empty. */ empty?(on: boolean): void }>({});
 /** Whether the brick is drawn from an answer the page remembered and the fresh one has not arrived yet. A brick whose
  * controls must never act on old data (an approval's answer, a secret's) waits for this to be false. */
 export const useSettling = () => !!useContext(Frame).settling;
@@ -117,6 +125,15 @@ export const count = (n: number, one: string, many: string = one + 's') => `${n}
 export const Lead = ({ children }: { children: ReactNode }) => <p className="board-lead">{children}</p>;
 /** A quiet line: a summary, a count, an empty list, a reason. */
 export const Note = ({ children, ...rest }: { children: ReactNode } & Record<`data-${string}`, string>) => <p className="board-note" {...rest}>{children}</p>;
+/** A brick with nothing to show: an empty list, a record that is gone or over. On a board the placement folds out of
+ * the layout while this is drawn, and comes back as soon as the brick draws something else (its reads go on, unseen);
+ * drawn alone (a suite, the gallery) it is its quiet line. Drawn only where the whole brick is empty, never for one
+ * empty part of a brick that shows something else (docs/specs/boards.md, "Adding a brick"). */
+export function Empty({ children }: { children: ReactNode }) {
+  const { empty } = useContext(Frame);
+  useLayoutEffect(() => { if (!empty) return; empty(true); return () => empty(false); }, [empty]);
+  return <p className="board-note" data-empty="">{children}</p>;
+}
 /** Something that did not work, said where it happened. */
 export const Problem = ({ children }: { children: ReactNode }) => (children ? <p role="alert" className="board-problem">{children}</p> : null);
 
@@ -162,10 +179,11 @@ export const Fact = ({ label, wide, children }: { label: string; wide?: boolean;
 export const Rows = ({ children, label, beside }: { children: ReactNode; label?: string; beside?: boolean }) => <ul className="board-rows" aria-label={label} data-ends={beside ? 'beside' : undefined}>{children}</ul>;
 /** One record in a list: its title, a quiet line under it, what stands at its end (a state, a time), and any
  * controls below. With `place` the title is the control that places that record's brick. */
-export function Row({ title, meta, end, place, children, flagged }: { title: ReactNode; meta?: ReactNode; end?: ReactNode; place?: Place; children?: ReactNode; flagged?: boolean }) {
+export function Row({ title, meta, end, place, children, flagged, hidden }: { title: ReactNode; meta?: ReactNode; end?: ReactNode; place?: Place; children?: ReactNode; flagged?: boolean;
+  /** Kept drawn but unseen: a row that has left its list while what took it away is still under way (it comes back if that fails). */ hidden?: boolean }) {
   const words = <><span className="board-row-title">{title}</span>{meta && <span className="board-row-meta">{meta}</span>}</>;
   return (
-    <li className="board-row" data-flagged={flagged || undefined}>
+    <li className="board-row" data-flagged={flagged || undefined} hidden={hidden}>
       {place ? <button type="button" className="board-row-main" data-place={JSON.stringify(place)}>{words}</button> : <div className="board-row-main">{words}</div>}
       {end && <div className="board-row-end">{end}</div>}
       {children && <div className="board-row-more">{children}</div>}

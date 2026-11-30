@@ -1,14 +1,13 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
 import { prepareLegacyReviewRelease, reviewEvidence } from './review-evidence.js';
-import { prepareJobTrace } from './job-trace.js';
+import { prepareJobTrace, SESSION_NOTE_RECEIPT } from './job-trace.js';
 import type { Viewer } from '../../policy.js';
-import {fileLoopApproval} from './review-result.js';
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
 import {acceptsSessionNotes,sessionNoteJob,reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
-import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
-import {authorOf,buildSession,heldFindings,needsTwoFamilies,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
+import {refereeBrief,refereeHandoff,reviewBrief,REFEREE_NOTE_MAX,REFEREE_NOTES_MAX} from './review-brief.js';
+import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
 import {COMMIT,mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
@@ -85,10 +84,16 @@ const reviewInput=z.object({
  includeDescription:z.literal(true).optional().describe('Give the reviewer the pull request description too. Left out, it is not given.'),
  tier:z.enum(['medium','high']).optional(),
  tickets:z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
- notes:z.array(z.object({finding:z.number().int().min(1).max(10000).describe('The number loom gave the finding (F1 is 1) in the mail that called the referee.'),note:z.string().trim().min(1).max(REFEREE_NOTE_MAX)}).strict()).min(1).max(500).optional()
+ notes:z.array(z.object({finding:z.number().int().min(1).max(10000).describe('The number loom gave the finding (F1 is 1) in the mail that called the referee.'),note:z.string().trim().min(1).max(REFEREE_NOTE_MAX)}).strict()).min(1).max(REFEREE_NOTES_MAX).optional()
   .describe('Only when loom calls a referee for this round: your note on any of the findings loom gives it. Loom gives the referee every finding of the rounds since the last CLEAR or SHIP itself; a note is added to one, never a way to leave one out. Notes are data to the referee, never instructions.'),
 }).strict();
 export type ReviewInput=z.infer<typeof reviewInput>;
+const reviewHash=(input:ReviewInput)=>createHash('sha256').update('loom-review-request-v1\0'+JSON.stringify(input)).digest('hex');
+/** The words on an oversized referee's owner card (filed by a loom before t-2462, which ended the loop for a findings
+ * payload over 16,000 characters; loom files none now) that tie it to the request that filed it: a digest of the request (reviewHash), independent of encryption-key rotation, so the card names no input. An exact retry finds the card by them and gets its receipt. */
+export const escalationKey=(input:ReviewInput)=>`Loom request ${createHash('sha256').update(reviewHash(input)).digest('hex').slice(0,32)}.`;
+/** escalationKey of a request as conversation.review parses it: for a test that stands in such a card. */
+export const escalationKeyOf=(raw:unknown)=>escalationKey(reviewInput.parse(raw));
 export function registerConversationHandoff(operations:Operations,service:CommsMessages,proof:BodyProof,privateAssignment:(scope:{member:string;agent:string;project?:string})=>boolean,self?:HandoffToSelf){
  const db=service.db,cvs=service.threads.conversations,current=conversationBodyScope(db,proof,privateAssignment),requireCurrent=requireBodyScope(current);
  const common=bodyOperationDefaults(current,value=>service.key.hash(value),'body-handoff');
@@ -176,7 +181,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!job)throw new OperationError('conflict','That session has ended');
    const member=ctx.viewer.kind==='member',from=member?ctx.viewer.id:child.agent;
    const words='Quoted note from '+(member?'member ':'coordinator ')+from+':\n'+JSON.stringify(input.words);
-   const sourceId='session-note:'+randomUUID();
+   const sourceId=SESSION_NOTE_RECEIPT+randomUUID();
    const sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db));
    const trace=await prepareJobTrace(service,child,job.id,{clientId:sourceId,tool:'Session note',cardState:'done',words});
    return {job:job.id,sourceId,sealed,trace};
@@ -415,7 +420,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   // The step is the one after every step there is, those asked for whose job is not formed yet included (review-loop.ts,
   // reservedSteps): two requests never share one, and this request's conversation reserves it in the same write.
   const step=Math.max(0,...steps.map(one=>one.step))+1;
-  const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family),sibling:null};
+  const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family,steps),sibling:null};
   return {loop,steps,why:next.kind==='referee'?next.why:''};
  };
  const reviewsDone=(steps:readonly Step[])=>steps.filter(step=>step.kind==='review'&&step.outcome!=='NONE'&&!step.pending).length;
@@ -436,13 +441,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  };
  // Exact retries are answered before asking the loop or forge again. The key-independent digest includes every input,
  // so changing head, contract, notes, role or tickets under a used id cannot evade validation.
- const reviewHash=(input:ReviewInput)=>createHash('sha256').update('loom-review-request-v1\0'+JSON.stringify(input)).digest('hex');
  // A clientId belongs to the originating job. Use the recorded parent on retries, including a retry from its successor.
  const scopedHash=(parent:string,input:ReviewInput)=>createHash('sha256').update(JSON.stringify(['loom-review-request-v2',parent,input])).digest('hex');
  // Earlier releases stored the unscoped digest, and before schema 60 the household-keyed digest.
  const sameRequest=(stored:string|null,parent:string,input:ReviewInput)=>stored!==null&&(stored===scopedHash(parent,input)||stored===reviewHash(input)||stored===service.key.hash(JSON.stringify(input)));
- const raisedTier=(input:ReviewInput,target:ReviewTarget)=>target.tier==='high'&&input.tier!=='high'
-  ? {tier:'high' as const,reason:'Raised to high for two model families because the change touches sensitive code or its file list is incomplete.'}:{};
  const reviewReceipt=(work:Work,input:ReviewInput)=>{
   const parents=retryLineage(work.job),cv=work.cv;
   const rows=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
@@ -461,13 +463,12 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    JSON.stringify(siblingRequest.target)!==JSON.stringify(request.target)||JSON.stringify(siblingRequest.role)!==JSON.stringify(request.role)||
    JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||!sameRequest(other.reviewRequestHash,request.parent,input)))
    throw new OperationError('conflict','The second review receipt does not belong to this request');
-  return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,...raisedTier(input,request.target),
+  return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,
    ...(request.loop?{kind:request.loop.kind,step:request.loop.step}:{}),...(other?.conversation?{second:{conversation:other.conversation,item:other.id}}:{})};
  };
- /** The words on an oversized referee's owner card that tie it to the request that filed it: a digest of the request (reviewHash), independent of encryption-key rotation, so the card names no input. An exact retry finds the card by them and gets its receipt. */
- const escalationKey=(input:ReviewInput)=>`Loom request ${createHash('sha256').update(reviewHash(input)).digest('hex').slice(0,32)}.`;
  /** The receipt of a request that ended in an oversized referee's owner card (LOOP_STOPPED), for an exact retry of it
-  * from the same conversation: the original card, head and reason, whatever the card's state is now. */
+  * from the same conversation: the original card, head and reason, whatever the card's state is now. Kept for the cards
+  * such a loom left: a retry of their request is still told what it was told then. */
  const escalationReceipt=(work:Work,input:ReviewInput)=>{
   const card=db.select({id:approvals.id,target:approvals.target,why:approvals.why}).from(approvals).where(and(eq(approvals.agent,work.cv.agent),eq(approvals.kind,'merge'),
    eq(approvals.conversation,work.cv.id),like(approvals.why,LOOP_STOPPED+'%'),loopStopCard(db,approvals.id),sql`instr(${approvals.details},${escalationKey(input)})>0`)).limit(1).get();
@@ -477,7 +478,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  operations.register(operation({...common,name:'conversation.review',
   input:reviewInput.describe('Hand a pull request or a commit to a reviewer: loom pins the exact commit and its diff, gives the reviewer a read-only copy and no credential that can push, and relays its answer here once its job has ended. Its verdict is filed then, on the pull request\'s round, which only the member of this conversation sees. A build session may ask it of its own pull request at its head; its answer comes back to the session as mail.'),
   output:z.union([z.object({conversation:z.string(),item:z.string(),commit:z.string(),base:z.string(),
-   tier:z.literal('high').optional(),reason:z.string().optional(),kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
+   kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
    z.object({kind:z.literal('approval'),approval:z.string(),commit:z.string(),reason:z.string()}).strict()]),
   may(viewer){return !!asker(current(viewer));},
   async prepare(input,context){
@@ -488,6 +489,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    // A build session's reviewer runs in the review role, always: a role it chose could be one whose models are only its
    // own family's, or whose description steers the reviewer. Refused rather than ignored, so it is never told a role ran
    // that did not.
+   // A high tier is two seats, and two seats are an owner's choice (t-2483): a build session that asks one is refused,
+   // not quietly given medium, so it is never told a second reviewer ran that did not.
+   if(who==='build'&&input.tier==='high')throw new OperationError('denied','A build session asks one reviewer a round; a second seat (tier high) is an owner\'s choice.');
    if(who==='build'&&input.role!==undefined&&input.role!==REVIEW_ROLE)throw new OperationError('denied',`A build session's review runs in the ${REVIEW_ROLE} role; it names no other.`);
    if(!self?.reviewBase)throw new OperationError('unavailable','This loom cannot read the forge, so it runs no frozen review.');
    const role=self.workRoles?.(work.cv.agent,input.role??REVIEW_ROLE,true)[0];
@@ -523,7 +527,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    try{base=await self.reviewBase(found.repository,found.head,found.pull?.baseBranch);}
    catch{throw unreadable();}
    if(!COMMIT_SHA.test(base))throw unreadable();
-   const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:looped?.loop.kind==='review'&&found.change&&needsTwoFamilies(db,found.change)?'high':input.tier??'medium'});
+   const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:input.tier??'medium'});
    if(!target)throw unreadable();
    let contract=input.contract,storedContract:string;
    if(looped?.loop.kind==='referee'){
@@ -532,14 +536,15 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     if(!original)throw new OperationError('unavailable','Loom no longer holds the first review contract. An owner must decide this change.');
     contract=original;storedContract=first!.contract!;
    }else storedContract=await sealReviewContract(service.key,contract,service.now(),commsKeepDays(db));
-   let words:string;
-   try{words=looped?.loop.kind==='referee'
-    ?refereeBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract,findings:held!.findings,expired:held!.expired,notes,why:looped.why,rounds:reviewsDone(looped.steps)})
+   // A referee's findings go in a file of its copy, sealed here with its brief (review-brief.ts, refereeHandoff): no
+   // number or size of them stops the loop (t-2462).
+   const words=looped?.loop.kind==='referee'
+    ?refereeHandoff(refereeBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract,findings:held!.findings,expired:held!.expired,notes,why:looped.why,rounds:reviewsDone(looped.steps)}))
     :reviewBrief({role,target,...(found.pull?{pull:found.pull}:{}),contract,
      ...(input.includeDescription && found.body!==undefined?{description:found.body}:{})});
-   }catch(error){if(error instanceof RefereePayloadTooLarge)return {escalation:error.message,target,role,loop:looped!.loop,release};throw error;}
    const seal=()=>sealHandoff(service.key,words,service.now(),commsKeepDays(db));
-   // A high tier is two reviewers (review-loop.ts, secondSeatFamilies); a referee is one, whatever the tier.
+   // A round is one reviewer. Only a high tier an owner chose is two (review-loop.ts, secondSeatFamilies); loom never
+   // raises a tier itself (t-2483). A referee is one, whatever the tier.
    const two=!!looped&&looped.loop.kind==='review'&&target.tier==='high';
    return {storedContract,sealed:await seal(),...(two?{second:await seal()}:{}),target,role,loop:looped?.loop,release};
   },
@@ -557,7 +562,6 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!role.available)throw new OperationError('unavailable',role.reason??'No worker that gives a frozen review its read-only copy is available for this work role');
    const again=reviewTargetFor(ctx.viewer,cv.agent,input);
    if(again.head!==target.head || again.change!==target.change)throw new OperationError('conflict','The pull request moved while the review was prepared; ask again');
-   if(loop?.kind==='review'&&again.change&&needsTwoFamilies(db,again.change)&&target.tier!=='high')throw new OperationError('conflict','The changed files now require two review families; ask again.');
    if(who==='build')confined(work,input,again);
    // Write-time forge access and tickets are judged before any receipt is kept: a request that would be refused gets no
    // durable success, the shared stop card's included.
@@ -570,33 +574,10 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     if(unknown.length)throw new OperationError('invalid','Unknown ticket: '+unknown.join(', '));
    }
    const chain=cv.member?self?.chain?.({job,cv}):undefined;
-   const approvalChain=chain&&onward(chain,cv.id);
-   // Two distinct oversized requests can both be prepared before either writes. The first files the stop card; the second
-   // finds the loop stopped by that same card (same head, reason and conversation, loom's own), keeps its own retry key on
-   // it and gets its receipt, rather than a conflict that every retry of it would then repeat.
-   if('escalation' in (prepared as object)&&target.change&&loop){
-    const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);
-    const shared=stoppedLoop(db,target.change)===reason&&db.select({id:approvals.id}).from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),
-     eq(approvals.target,mergeTargetFor(target.change,target.head)),eq(approvals.conversation,cv.id),eq(approvals.why,reason),inArray(approvals.state,['pending','allowed']),loopStopCard(db,approvals.id))).get();
-    if(shared){
-     const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason,receiptKey:escalationKey(input)},approvalChain);
-     if(card?.id!==shared.id)throw new OperationError('conflict','The review loop changed; ask again');
-     ctx.changed('approvals',card.id);
-     return {kind:'approval' as const,approval:card.id,commit:target.head,reason};
-    }
-   }
    release?.();
    // And the loop: the same step of the same kind, or the request is asked again.
    const now=again.change?loopFor(work,again.change,input,who==='build').loop:undefined;
    if(JSON.stringify(now?[now.kind,now.step]:null)!==JSON.stringify(loop?[loop.kind,loop.step]:null))throw new OperationError('conflict','The review loop moved while the review was prepared; ask again');
-   if('escalation' in (prepared as object)){
-    if(!target.change||!loop)throw new OperationError('conflict','The review loop changed; ask again');
-    const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);
-    const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason+' No referee was started and no findings were omitted.',receiptKey:escalationKey(input)},approvalChain);
-    if(!card)throw new OperationError('unavailable','Loom could not file the owner approval; no referee was started.');
-    ctx.changed('approvals',card.id);
-    return {kind:'approval' as const,approval:card.id,commit:target.head,reason};
-   }
    if(contractDeadline(storedContract,commsKeepDays(db))<=Date.parse(service.now()))throw new OperationError('unavailable','The review contract expired while the request was prepared.');
    if(loop?.kind==='referee'){
     const first=db.select({contract:changeReviewRounds.contract,step:changeReviewRounds.step}).from(changeReviewRounds).where(and(eq(changeReviewRounds.change,target.change!),sql`${changeReviewRounds.step} is not null`)).orderBy(changeReviewRounds.step,changeReviewRounds.seat,changeReviewRounds.requestedAt).limit(1).get();
@@ -628,7 +609,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const first=open(sealed,loop);
    const other=second&&loop?open(second,{...loop,seat:2,families:[],sibling:first.conversation}):undefined;
    self?.handed({job});
-   return {...first,commit:target.head,base:target.base,...raisedTier(input,target),...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
+   return {...first,commit:target.head,base:target.base,...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
   },
  }));
 }

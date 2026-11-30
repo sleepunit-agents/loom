@@ -232,6 +232,83 @@ describe('the board', () => {
   });
 });
 
+describe('no board open: the conversation alone, in a card (t-2491)', () => {
+  it('draws the page with no board and the conversation as its one part: header, history, then the field', async () => {
+    const root = await draw([]);
+    const main = root.findByType('main');
+    expect(main.props['data-board']).toBe(false);
+    expect(root.findAll((n) => n.props.className === 'boards-stage')).toEqual([]);
+    const talk = root.find((n) => n.props.className === 'boards-talk');
+    expect(talk.children.map((c: { props: { className?: string } } | string) => (typeof c === 'string' ? c : c.props.className)).filter((c: unknown) => c !== undefined))
+      .toEqual(['boards-top', 'boards-log', 'boards-ask']);
+  });
+  it('is a card as a placement is, centred and inside the window, its history scrolling and the field at its foot; a board open is untouched', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync(new URL('./board.css', import.meta.url), 'utf8');
+    const rule = (selector: string) => new RegExp(`^${selector.replace(/[.$[\]()]/g, '\\$&')} \\{([^}]*)\\}`, 'm').exec(css)?.[1] ?? '';
+    const decl = (body: string, name: string) => new RegExp(`(?:^|;)\\s*${name}: ([^;]+)`).exec(body)?.[1].trim();
+    const card = rule(".board-placement"), alone = rule(".boards-page[data-board='false'] .boards-talk");
+    // The same surface as every other pane: the placement's own ground, edge, radius and depth, no colour of its own.
+    for (const name of ['background', 'border', 'border-radius', 'box-shadow']) expect([name, decl(alone, name)]).toEqual([name, decl(card, name)]);
+    expect(decl(alone, 'max-width')).toBe('44rem');
+    expect(decl(alone, 'overflow')).toBe('hidden');
+    expect(decl(alone, 'margin')).toMatch(/ auto /);
+    // The card is the window less its margins, not the window: nothing gives it the page's own height.
+    expect(decl(alone, 'height')).toBe('auto');
+    // Its history fills what is left and scrolls inside it: no cap on the log, and nothing hides it while it is empty.
+    expect(decl(rule('.boards-log'), 'flex')).toBe('1');
+    expect(css).not.toMatch(/data-board='false'\][^{]*\.boards-log \{/);
+    // On a phone, small margins.
+    expect(css).toMatch(/@media \(max-width: 639px\) \{\n  \.boards-page\[data-board='false'\] \.boards-talk \{ margin: \.9rem; \}/);
+    // A board open: the conversation is the column beside it, as it was.
+    expect(rule(".boards-page[data-board='true'] .boards-talk")).toBe(' border-left: 1px solid var(--surface-edge); background: color-mix(in srgb, var(--card) 55%, transparent); ');
+  });
+});
+
+describe('a brick with nothing to show (docs/specs/boards.md, "The page")', () => {
+  const pending = { id: 'ap-4', kind: 'command', target: 'pond/pump', actingFor: 'sam', operation: null, what: 'Drain the pond', why: 'It leaks.', agent: 'art', project: 'pond', member: null,
+    conversation: null, state: 'pending', ask: '', ifYes: '', ifNo: '', details: '', changeSummary: null, askedAt: '2026-11-27T10:00:00Z', decidedBy: null, expiresAt: null };
+  const approval = (over?: Partial<Made>) => placed('approval', { approval: 'ap-4' }, { canBeBig: false, ...over });
+  const shown = () => articles().filter((a) => !a.props.hidden);
+  const gone = { status: 'live', data: { approvals: [], approvalRecord: [] } };
+  it('folds out of the layout, still drawn and unseen, and the rest are laid out as if it were not there', async () => {
+    f.answers.InlineApproval = gone;
+    await one([ticket({ big: true }), approval()]);
+    expect(shown().map((a) => a.props['data-form'])).toEqual(['primary']);
+    const blank = articles().filter((a) => a.props.hidden);
+    expect(blank).toHaveLength(1);
+    expect(text(blank[0])).toContain('This approval is gone.');
+    // Alone, the big one takes its ideal width, as a board of one does.
+    expect(shown()[0].props.style.width).toBeLessThan(1200);
+    expect(chips()).toEqual([]);
+  });
+  it('comes back by itself when it has something to show again, and folds again when it has not', async () => {
+    f.answers.InlineApproval = gone;
+    await one([ticket({ big: true }), approval()]);
+    await feed({ answers: { ...f.answers, InlineApproval: { status: 'live', data: { approvals: [pending], approvalRecord: [] } } } });
+    expect(shown().map((a) => a.props['data-form'])).toEqual(['primary', 'side']);
+    expect(text(shown()[1])).toContain('Drain the pond');
+    await feed({ answers: { ...f.answers, InlineApproval: { status: 'live', data: { approvals: [{ ...pending, state: 'expired' }], approvalRecord: [] } } } });
+    expect(shown().map((a) => a.props['data-form'])).toEqual(['primary']);
+  });
+  it('is no attention chip while it is folded away', async () => {
+    f.answers.InlineApproval = gone;
+    const root = await one([ticket({ big: true }), approval({ flagged: true })]);
+    expect(root.findAll((n) => n.props['data-ruler'] === 'chip')).toEqual([]);
+  });
+  it('says one short line when every brick on the board has nothing to show, and none while one has', async () => {
+    f.answers.InlineApproval = gone;
+    f.answers.BrickApprovals = { status: 'live', data: { approvals: [], approvalRecord: [] } };
+    const line = () => tree!.root.findAll((n) => n.props.className === 'boards-empty').map(text);
+    await one([approval(), placed('approvals', { state: 'pending' })]);
+    expect(shown()).toEqual([]);
+    expect(line()).toEqual(['Nothing to show here right now.']);
+    await feed({ answers: { ...f.answers, InlineApproval: { status: 'live', data: { approvals: [pending], approvalRecord: [] } } } });
+    expect(shown()).toHaveLength(1);
+    expect(line()).toEqual([]);
+  });
+});
+
 describe('maximize', () => {
   const control = (a: Node) => a.findAll((n) => n.props.className === 'board-maximize');
   it('a small placement whose brick can be big has the control, and it asks for that placement', async () => {

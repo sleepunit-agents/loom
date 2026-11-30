@@ -10,10 +10,19 @@ import { askedFrom, heldBuild, loopSteps, loopMergeAllowance, ownChange } from '
 import { sessionPulls } from './wakes.js';
 import { lastChangeAnswer, LOOP_ALLOWANCE } from '../../apps/approval-answer.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
-import { householdOwner } from '../../shared-sharing.js';
+import { householdOwner, sharedSharing } from '../../shared-sharing.js';
+import { addressee, holds, rules } from '../../policy.js';
 
 const repository = 'sleepunit-agents/loom';
 const requested = 'install-requested';
+/** The project a conversation acts in for a change: its own, or, when it has none (a member's Boards, or a build
+ * session handed off from them), the change's project when its member reaches that project (an owner, or a member
+ * of it), as a loop merge card from such a session takes it (review-result.ts, t-2479). Otherwise its own (none). */
+function actingProject(db: DataDatabase, cv: { project: string | null; member: string | null }, project: string | null) {
+  if (cv.project !== null || !cv.member || !project) return cv.project;
+  const sharing = sharedSharing(db);
+  return Object.hasOwn(sharing.projects, project) && holds(rules.project, addressee(cv.member), {id:project}, sharing) ? project : null;
+}
 export type InstallRequest = { id: string; number: number; head: string; conversation: string; agent: string; member: string; project: string | null; build: string; enrolledOpenAt: string | null };
 
 /** Enrollment on an open PR records its live allowance. After merge, require that enrollment
@@ -24,7 +33,7 @@ export function installReviewPresent(db: DataDatabase, r: InstallRequest, now: s
   const id = `github:${repository}#${r.number}`;
   const change = db.select().from(changes).where(eq(changes.id,id)).get();
   const build = db.select().from(conversations).where(eq(conversations.id,r.build)).get();
-  if (!change || !build || build.member !== r.member || build.agent !== r.agent || build.project !== r.project ||
+  if (!change || !build || build.member !== r.member || build.agent !== r.agent || actingProject(db,build,r.project) !== r.project ||
       change.agent !== r.agent || change.project !== r.project || change.baseBranch !== 'next' ||
       change.headCommit !== r.head || change.draft || change.checks !== 'passing' ||
       !ownChange(db,build,id,true) || !sessionPulls(db,build,r.head).some(pull=>pull.id===id)) return false;
@@ -45,6 +54,8 @@ export function installReviewPresent(db: DataDatabase, r: InstallRequest, now: s
     .innerJoin(approvalRecord,eq(approvalRecord.approval,approvals.id))
     .where(and(eq(approvals.kind,'merge'),eq(approvals.agent,r.agent),eq(approvals.target,mergeTargetFor(id,r.head)),
       inArray(approvals.state,['allowed','used']),eq(approvalRecord.event,'allow'))).all();
+  // A card is held to the request's project exactly, never by the requester's reach: a Boards session's card already
+  // files the change's project (review-result.ts), and an owner's Allow may come from another conversation.
   return cards.some(({card,at,note})=>{
     const when=Date.parse(at);
     if (when < reviewed || (merged ? when >= cutoff : when > cutoff) || card.project !== r.project || card.operation || card.overriddenBy ||
@@ -58,8 +69,10 @@ export function installReviewPresent(db: DataDatabase, r: InstallRequest, now: s
  * operation records install-requested. An ordinary user-editable watch never runs code. */
 export function requestInstall(db: DataDatabase, at: string, cv: typeof conversations.$inferSelect, job: string, chain: Chain, number: number, head: string) {
   const change = db.select().from(changes).where(eq(changes.id, `github:${repository}#${number}`)).get();
+  // A request from a conversation with no project (the owner's Boards) is held to the change's project from here on.
+  const project = change ? actingProject(db, cv, change.project) : cv.project;
   if (!change || change.baseBranch !== 'next' || change.headCommit !== head || change.state === 'closed' ||
-      change.agent !== cv.agent || change.project !== cv.project || !cv.member || !householdOwner(db, {kind:'member',id:cv.member}))
+      change.agent !== cv.agent || change.project !== project || !cv.member || !householdOwner(db, {kind:'member',id:cv.member}))
     throw new OperationError('denied', 'Installation requires a household owner and the current head of this project’s Loom pull request into next');
   const path = onward(chain, cv.id);
   const conversation = path.chain[0];
@@ -70,7 +83,7 @@ export function requestInstall(db: DataDatabase, at: string, cv: typeof conversa
   const build = cv.venue==='loom' ? heldBuild(db,cv.id,job,change.id,head,true) : cv;
   if (!build) throw new OperationError('denied','The install must come from the reviewing build or the parent holding its end wake');
   const previous = db.select({note:triggerLog.note}).from(triggerLog).where(and(eq(triggerLog.trigger,id),eq(triggerLog.event,requested))).get();
-  const request: InstallRequest = {id, number, head, conversation, agent:cv.agent, member:cv.member, project:cv.project, build:build.id,
+  const request: InstallRequest = {id, number, head, conversation, agent:cv.agent, member:cv.member, project, build:build.id,
     enrolledOpenAt:previous ? JSON.parse(previous.note).enrolledOpenAt : change.state==='open' ? at : null};
   if (!installReviewPresent(db,request,at)) throw new OperationError('denied','No current, exact-head review and merge allowance for this build');
 
@@ -108,8 +121,9 @@ export function reportInstall(db: DataDatabase, r: InstallRequest, status: strin
     firedOutside(db,at,r.id,status);
     if (!installOwnerPresent(db,r)) return;
     const change = `github:${repository}#${r.number}`;
+    // The wake is filed under the asking conversation's own project (none for Boards), not the change's.
     const item = held ? undefined : mail.send({conversation:r.conversation,toKind:'agent',to:r.agent,member:r.member,agent:r.agent,
-      project:r.project,fromKind:'schedule',fromId:r.id,source:'trigger',sourceId:r.id,words,...chainColumns(chain!,r.member),refs:[change]});
+      fromKind:'schedule',fromId:r.id,source:'trigger',sourceId:r.id,words,...chainColumns(chain!,r.member),refs:[change]});
     if (item) logWoke(db,at,r.id,item.id);
     if (held === 'capped') logCapped(db,at,r.id);
     if (held === 'capped') mail.send({toKind:'person',to:r.member,source:'notice',sourceId:r.id,fromKind:'unknown',words:cappedWords(r.conversation,'the install result')+' '+words});

@@ -7,7 +7,6 @@ import {canReadSharedConversation,sharedSharing} from './shared-sharing.js';
 import type {DataDatabase} from './core/data/database.js';
 import {tasks,approvals,inbox} from './core/data/schema.js';
 import {taskVisibility} from './core/data/visibility.js';
-import {workVisibility} from './core/data/work-visibility.js';
 import {talkVisibility} from './core/data/conversation-visibility.js';
 import type {BodyQuestionAuthority} from './core/conversations/body-operations.js';
 type Fields=Record<string,AnyColumn>;
@@ -15,7 +14,9 @@ type Kind='task'|'approval';
 export function conversationQuestionPolicy(db:DataDatabase){
  const visibleSource=(viewer:Viewer,kind:Kind,id:AnyColumn|string):SQL=>{
   const table=kind==='task'?tasks:approvals;
-  const allowed=kind==='task'?taskVisibility(viewer).tasks!(getTableColumns(tasks)):workVisibility(viewer).approvals!(getTableColumns(approvals));
+  // An approval card is linked by the labelled rule, not the read rule's wider reach for the agent on its member's word
+  // (policy.ts, `approval`): a body links a card of its own conversation only (below), never one from the member's registry.
+  const allowed=kind==='task'?taskVisibility(viewer).tasks!(getTableColumns(tasks)):sqlRule(rules.labelled,viewer,getTableColumns(approvals));
   return sql`exists(select 1 from ${table} where ${table.id}=${id} and ${allowed})`;
  };
  const canRead=(viewer:Viewer,kind:Kind,id:string)=>db.get<{allowed:number}>(sql`select ${visibleSource(viewer,kind,id)} as allowed`)?.allowed===1;

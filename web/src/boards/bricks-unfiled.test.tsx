@@ -43,8 +43,9 @@ it('says so when there are none, when there are more than a page, when it cannot
   b.answer(data([]));
   await b.draw('unfiled', {}, 'side');
   expect(b.all()).toBe('No unfiled tickets. Every ticket you can see belongs to a project.');
+  // Empty in every form: the board folds it away until a ticket is unfiled.
   await b.draw('unfiled', {}, 'compact');
-  expect(b.all()).toBe('No unfiled tickets');
+  expect(b.all()).toBe('No unfiled tickets. Every ticket you can see belongs to a project.');
   b.answer(data(Array.from({ length: unfiledPageSize + 1 }, (_, n) => row('t-' + (n + 100), 'Ticket ' + n))));
   await b.draw('unfiled', {}, 'compact');
   expect(b.all()).toBe(`More than ${unfiledPageSize} unfiled tickets`);

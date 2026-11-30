@@ -20,7 +20,7 @@ describe('the catch-up brick', () => {
   it('takes no reference: its one parameter is a fixed time to look back to, today unless another is asked for', () => {
     expect(bricks.find((b) => b.name === 'catchup')).toMatchObject({ references: {}, big: true, flags: [] });
     expect(live(place({}).board)[0].params).toEqual({ since: 'today' });
-    for (const since of ['3-days', '7-days']) expect(live(place({ since }).board)[0].params).toEqual({ since });
+    for (const since of ['overnight', '3-days', '7-days']) expect(live(place({ since }).board)[0].params).toEqual({ since });
   });
   it('refuses any other time, a date, a number of days, a project and a search: none is a choice from its list', () => {
     for (const params of [{ since: 'yesterday' }, { since: '30-days' }, { since: 'Today' }, { since: '2026-11-20T00:00:00.000Z' }, { since: 3 },
