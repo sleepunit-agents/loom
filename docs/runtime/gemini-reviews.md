@@ -40,7 +40,7 @@ Only then register the login mount, merging this into the existing `accountLogin
 }
 ```
 
-Keep the current quota reader active through all of this. Once the token is in place, probe loom-agy-usage separately with the dedicated HOME, file-storage setting and the usage group covering Neon. Switch the configured reader only after the probe returns a current weekly window and a valid reset time. A failed usage reading can hold placement. Configure each additional Google subscription with its own account-specific program and isolated directories, in the same order; once a provider has an account-specific program, unmatched requests are refused.
+Keep the current quota reader active through all of this. Once the token is in place, probe loom-agy-usage separately with the dedicated HOME, file-storage setting and the usage group covering Neon. Switch the configured reader only after the probe returns a current weekly window and a valid reset time. A failed usage reading can hold placement. Configure each additional Google subscription with its own account-specific program and isolated directories, in the same order; Google requests always require an exact account match. A provider-wide Google program cannot handle them.
 
 Append these rows beside the existing Gemini entries in the household model catalogue (adapters.mjs for the existing installation, or modelCatalogue in program.json). Review ranks are positive and unique across the catalogue. Reserve these two positions, or use the next two free positions if already assigned.
 

@@ -358,8 +358,8 @@ export async function workerProgram(input: {
       const request = await remoteSignIn.next();
       if (!request || abort.signal.aborted) return;
       const forProvider = signIn.programs.filter(entry => entry.provider === request.provider);
-      // A legacy provider-wide command remains usable until this provider has an account-specific entry.
-      const program = forProvider.some(entry => entry.account !== undefined)
+      // Google helpers use an account-specific credential directory.
+      const program = request.provider === 'google' || forProvider.some(entry => entry.account !== undefined)
         ? forProvider.find(entry => entry.account === request.account) : forProvider[0];
       if (!program) await remoteSignIn.done({ id: request.id, signedIn: false, why: 'no-program' });
       else await (input.relaySignIn ?? relaySignIn)(program.command, request, remoteSignIn, { signal: abort.signal, timeoutMs: signIn.timeoutMs });

@@ -99,3 +99,12 @@ it('ships a core house that meets the image contract and the layout by itself, a
   // Only what the Housefile copies is in the definition.
   expect(readdirSync(shipped, { recursive: true }).sort()).toEqual(['Housefile', 'body', 'body/agy.json', 'body/claude.json', 'body/codex.json', 'check-signoff.sh', 'git', 'pre-push', 'test-fix-push']);
 });
+
+it('keeps the agy mount out of the household setup until the owner has signed in', () => {
+  const guide = readFileSync(new URL('../../docs/runtime/gemini-reviews.md', import.meta.url), 'utf8');
+  const [before, after] = guide.split('Only then register the login mount');
+  const examples = (section: string) => [...section.matchAll(/```json\n([\s\S]*?)\n```/g)]
+    .map(match => JSON.parse(match[1]));
+  expect(examples(before)).toEqual([{ accountSignIn: expect.any(Object) }]);
+  expect(examples(after)[0]).toMatchObject({ accountLogins: { ACCOUNT: { agy: { source: expect.any(String) } } } });
+});
