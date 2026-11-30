@@ -18,3 +18,11 @@ The host adapter takes argument vectors:
 | Switch code | `switch-code HOST SHA` | Switch to that previously installed code release and restart only the affected services. Preserve every database. |
 
 The adapter's absolute path is selected by the host service. The shipped default is `scripts/install-host.mjs`. An adapter must honor the selected commit and report any failure with a nonzero exit status. Host tools that restore a database or drop tables cannot implement `switch-code`.
+
+## Connecting the household
+
+The user timer and oneshot service in `house/install/` run independently of the household and worker. One service activation processes pending requests serially. A subsequent timer tick rechecks GitHub and any pending migration card. The state directory comes from systemd and is private to the service account. A watch retains the PR number and head. The host reads the squash commit from GitHub, checks the base is still `next`, and refuses a changed head. Completion fires the watch back into the original owner conversation.
+
+Provision the user units and `~/.config/loom-install/environment` during the first host rollout. Set `LOOM_INSTALL_HOME` to the absolute household configuration directory and `LOOM_INSTALL_REPOSITORY` to a checkout whose origin is the household's Loom repository. The service account needs read access to that repository through Git and GitHub CLI. The default adapter ships in the release. Configure the remote worker's existing release root and user unit as described in [Host configuration](../install-host.md). The timer's first activation requires a running household that acknowledges the admission drain. A pre-drain dispatcher times out before activation.
+
+The implementation uses the existing backup unit and release layout. The build house had no copy of the deployed `install-build`, `install-on-one`, or migration-specific rollback scripts. The shipped adapter stages a release, activates it and checks it directly. Migration rehearsal tests a snapshot restore against a disposable database. Live database restoration requires a separate owner decision.
