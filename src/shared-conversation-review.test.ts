@@ -6,6 +6,7 @@ import {and,eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import {bodyProgram} from './runtime/body-program.js';
+import {ConversationMail} from './core/conversations/mail.js';
 import {BODY_EXIT} from './runtime/job-exit.js';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {frozenReview,reviewPlace,REVIEW_PLACE_UNREADABLE} from './core/conversations/review-place.js';
@@ -571,4 +572,23 @@ it.each(['open','merged'] as const)('the asking conversation\'s next turn takes 
  const after=await nextTurn(f);
  expect(after.code,after.errors.join(' ')).toBe(0);
  expect(after.told).toContain('And the next thing?');
+});
+
+it('settles a verdict whose pull request merges while the take is being prepared, in the take\'s own write (t-2473)',async()=>{
+ const f=await fixture();
+ const created=await launch(f,{clientId:'by-commit',label:'Review acme/app at its head',target:{repository:'acme/app',commit:head},contract:CONTRACT},'by-commit');
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ await runBody(f,assignment,'No findings.\nVERDICT: CLEAR');
+ await end(f,assignment.id,'clear');
+ await vi.waitFor(()=>expect(relays(f,created.conversation)).toHaveLength(1));
+ f.clock.advance(600_000);
+ const turn=await f.next('race',false);
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,turn.id)).run();
+ const verdict=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).get()!;
+ const commit=await new ConversationMail(f.root.services.comms!).prepareTake(f.thread.conversation,turn.id);
+ // Merged after the words were opened and before the take is written.
+ f.db.update(s.changes).set({state:'merged'}).where(eq(s.changes.id,change)).run();
+ expect(f.root.writes.run(commit).value).toEqual([]);
+ expect(f.root.services.conversations.item(verdict.id)).toMatchObject({state:'resolved',resolution:`The review of acme/app#3 at ${head.slice(0,12)} arrived after it merged; nothing to act on.`});
 });

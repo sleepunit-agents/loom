@@ -157,6 +157,17 @@ it('sets aside an item this job already holds from an earlier attempt the same w
   expect(comms.threads.conversations.item(message.inboxItem!)).toMatchObject({ state: 'resolved', resolution: MAIL_UNREADABLE });
 });
 
+it('sets aside an item whose words the working household key cannot open, and hands over the rest (t-2473)', async () => {
+  const { db, key, comms, thread, send, plain } = await fixture();
+  const corrupt = await send('Private'), after = await send('Later private words'), trigger = plain('Trigger');
+  db.update(messages).set({ words: Buffer.from('not age ciphertext') }).where(eq(messages.inboxItem, corrupt.inboxItem!)).run();
+  const mail = new ConversationMail(new CommsMessages(db, key, comms.now));
+  const result = db.transaction(await mail.prepareTake(thread.conversation, 'job-1'));
+  expect(result.map(row => [row.item.id, row.words])).toEqual([[after.inboxItem, 'Later private words'], [trigger.id, 'Trigger']]);
+  expect(comms.threads.conversations.item(corrupt.inboxItem!)).toMatchObject({ state: 'resolved', resolution: MAIL_UNREADABLE });
+  expect(db.select().from(inbox).where(eq(inbox.sourceId, 'mail-set-aside:' + corrupt.inboxItem)).get()).toMatchObject({ toKind: 'person', words: MAIL_UNREADABLE });
+});
+
 it('rejects failed decryption and a stale confirmation without taking mail', async () => {
   const { db, key, comms, thread, mail, send } = await fixture();
   const message = await send('Private');

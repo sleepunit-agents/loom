@@ -134,8 +134,8 @@ export function storedFailure(row: { failedReason: string | null; failedDetail: 
 }
 
 /** Why an ended job failed, for saying it: what its row holds; or, for a job that failed in its harness with no
- * reason kept (the body could read none, or the job ended before reasons were kept), `unknown`. Undefined for a
- * job that did not fail, or failed at another stage: its exit code names that stage (job-exit.ts). */
+ * reason kept (a job that ended before reasons were kept), `unknown`. A body's failed exit at any stage now keeps one
+ * (bodyExitFailure). Undefined for a job that did not fail, or for an older row of another stage that kept none. */
 export function failureOf(row: { state: string; exitCode: number | null; exitBy: string | null; failedReason: string | null; failedDetail: unknown }): JobFailure | undefined {
   if (row.state !== 'failed') return undefined;
   return storedFailure(row) ?? (row.exitBy === 'body' && row.exitCode === BODY_EXIT.harness ? { reason: 'unknown' } : undefined);

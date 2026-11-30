@@ -115,7 +115,8 @@ export async function bodyProgram(input: {
     try{
       const response=await (input.fetch??fetch)(url,init);
       loomFailures.delete(path);
-      if(!response.ok&&response.status>=100&&response.status<=599)loomFailures.set(path,{failure:{reason:'loom-refused',status:response.status},stage});
+      // Only a refusal or a failure: a 404 or a 409 is an answer some requests expect and go on from, never why a stage ended.
+      if(response.status===401||response.status===403||response.status===429||response.status>=500&&response.status<=599)loomFailures.set(path,{failure:{reason:'loom-refused',status:response.status},stage});
       return response;
     }catch(error){loomFailures.delete(path);loomFailures.set(path,{failure:{reason:'loom-unreachable'},stage});throw error;}
   };

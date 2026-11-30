@@ -72,21 +72,26 @@ export class ConversationMail {
     // Mail no body can be handed, with loom's note on why: it is settled with the note, in the take's own write, and
     // the rest of the conversation's mail goes on without it. One item must never stop every turn that follows (t-2473).
     const aside = new Map<string, string>();
+    // Whether the household key opens words at all: when it does, an item it cannot open is that item's own fault and is
+    // set aside; when it does not, nothing is set aside and the take fails as before, to be tried again.
+    let keyOpens: boolean | undefined;
+    const opens = async () => keyOpens ??= await key.seal('loom key probe').then(sealed => key.open(sealed)).then(words => words === 'loom key probe', () => false);
+    const open = async (item: Item, blob: Buffer) => { try { return await key.open(blob); } catch (error) { if (await opens()) { aside.set(item.id, MAIL_UNREADABLE); return null; } throw error; } };
     for (const item of items) {
       const late = this.lateVerdict(item);
       if (late) { aside.set(item.id, late); continue; }
       if (!item.thread) {
         if(hasPrivateInboxPayload(db,item)){
           const envelope=privateInboxEnvelope(item.words)!;
-          prepared.set(item.id,privateInboxDeadline(item,keepDays())>Date.parse(now())?await key.open(Buffer.from(envelope.cipher,'base64')):null);continue;
+          prepared.set(item.id,privateInboxDeadline(item,keepDays())>Date.parse(now())?await open(item,Buffer.from(envelope.cipher,'base64')):null);continue;
         }
         const envelope=item.source==='handoff'?handoffEnvelope(item.words):undefined;
-        prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await key.open(Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);continue;
+        prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await open(item,Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);continue;
       }
       const row = privateRows.get(item.id);
       // A private item whose message is not where it says can never be read: it is set aside, not retried forever.
       if (!row || row.conversation !== conversation || row.message.thread !== item.thread || row.message.seq !== item.messageSeq) { aside.set(item.id, MAIL_UNREADABLE); continue; }
-      prepared.set(item.id, retained(row.message) && row.message.words ? await key.open(row.message.words) : null);
+      prepared.set(item.id, retained(row.message) && row.message.words ? await open(item, row.message.words) : null);
     }
     const usable = items.filter(item => !aside.has(item.id));
     const contexts=new Map<string,()=>AnswerContext|null>();
@@ -108,6 +113,9 @@ export class ConversationMail {
         const live = current.get(item.id);
         if (!live || content(live) !== content(item)) throw new Error('Mail changed; prepare again');
         if (aside.has(item.id)) continue;
+        // A pull request can merge while the words were being opened: its verdict is settled now, not handed over.
+        const late = this.lateVerdict(live);
+        if (late) { aside.set(item.id, late); continue; }
         if (!item.thread) {if(item.source==='handoff'&&handoffDeadline(live,keepDays())<=Date.parse(now())||hasPrivateInboxPayload(db,item)&&privateInboxDeadline(live,keepDays())<=Date.parse(now()))words.set(item.id,null);continue;}
         const before = privateRows.get(item.id)!, after = currentRows.get(item.id);
         if (!after || after.conversation !== conversation || after.message.thread !== item.thread || after.message.seq !== item.messageSeq) throw new Error('Private mail reference differs');
@@ -121,7 +129,7 @@ export class ConversationMail {
       const answerContexts=new Map(usable.map(item=>[item.id,contexts.get(item.id)?.()]));
       const dialogue=history(),said=earlier();
       for (const [id, note] of aside) conversations.setAside(id, job, note);
-      const taken=conversations.take(conversation, job, usable.map(item => item.id));
+      const taken=conversations.take(conversation, job, usable.filter(item => !aside.has(item.id)).map(item => item.id));
       if(taken.length)db.update(messages).set({delivery:'sending'}).where(and(eq(messages.kind,'message'),inArray(messages.inboxItem,taken.map(item=>item.id)))).run();
       let historyAttached=false;
       return taken.map(item => {const visible=mailWords(item.volume,words.get(item.id)??null),answerContext=visible!==null?answerContexts.get(item.id):null,includeHistory=!historyAttached&&ordinary(item,visible)&&dialogue.length>0,includeSaid=!historyAttached&&!includeHistory&&bridged(item,visible)&&said.length>0;if(includeHistory||includeSaid)historyAttached=true;return {item,words:visible,...(answerContext?{answerContext}:{}),...(includeHistory?{history:dialogue}:includeSaid?{history:said}:{})};});

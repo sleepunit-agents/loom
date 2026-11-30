@@ -269,7 +269,7 @@ const job = new GraphQLObjectType({ name: 'JobRecord', fields: {
   placementDecision: { type: new GraphQLList(new GraphQLNonNull(placementCandidate)) },
   box: text, conversation: text, project: text, brief: text, model: text, startedByKind: text, startedBy: text, retryOf: text,
   exitCode: { type: GraphQLInt }, exitBy: text, exitStage: text, logTail: text,
-  failedReason: { ...text, description: 'Why a failed job failed, as one of a fixed set of reasons (runtime/job-failure.ts); `unknown` for a harness failure nothing could be read from.' },
+  failedReason: { ...text, description: 'Why a failed job failed, as one of a fixed set of reasons (runtime/job-failure.ts); `unknown` for a harness failure nothing could be read from; for a body that left at another of its stages, loom-refused, loom-unreachable or body-error.' },
   failedWhy: { ...text, description: 'The same in plain words, built from the reason and its numbers only. Times are in the household\'s time zone.' },
   failedResetsAt: { ...text, description: 'When the limit that failed it resets, where the harness said.' }, endedBy: text, endedReason: text, endedNote: text,
   queuedAt: { type: new GraphQLNonNull(GraphQLString) }, claimedAt: text, heardAt: text, endedAt: text,
