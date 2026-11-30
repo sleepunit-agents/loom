@@ -145,6 +145,12 @@ const conversation: Rule = first([[set('member'), any(self('member'), itsOwnPriv
  * question). In a conversation it is seen with it, so the direct label reaches it; either way a member label
  * keeps it that member's alone. */
 const inTalk: Rule = all(privateTalk(), any(equal('conversation', null), seenWith('conversations', 'conversation')));
+/** An approval card: a labelled record (above), and the agent that filed a member's card reads it where it can only be
+ * showing it to that member, as it reads that member's own talk (itsOwnPrivateTalk): a body doing that member's work, in
+ * any of their conversations or the sessions they handed off, or a session at that member's own terminal. Without it,
+ * a body on the member's word could not list the cards it filed for them, the review loop's merge cards included
+ * (t-2479). Another member's card stays theirs, and an agent working for nobody, or for anyone else, reads none of it. */
+const approval: Rule = any(householdOwner, first([[set('member'), any(self('member'), itsOwnPrivateTalk)]], any(inProject('project'), ownsAgent('agent'))));
 /** What an inbox item waits on must itself be readable. A question about a task, an approval card or a
  * secret request is seen only by someone who may read that record, by that record's own rule; an item
  * that waits on nothing names nothing. This is part of the inbox rule, so no reader of the Inbox can be
@@ -283,7 +289,7 @@ const ownNotice: Rule = all(currentMember, self('member'));
  * and the household owners' (ownedByMember('owner'), asked by the same read). */
 const accountSummary: Rule = currentViewer;
 
-export const rules = { labelled, conversation, inTalk, waitsOnReadable, reviewsReply, task, moveTask, asksToJoin, trigger, recipient, addressesRecipient, inboxVolume, answers, stopJob, agentItself, asksSignIn, currentMember, currentViewer, ownNotice, accountSummary,
+export const rules = { labelled, approval, conversation, inTalk, waitsOnReadable, reviewsReply, task, moveTask, asksToJoin, trigger, recipient, addressesRecipient, inboxVolume, answers, stopJob, agentItself, asksSignIn, currentMember, currentViewer, ownNotice, accountSummary,
   agentRoster, agentSetup, ownedByMember, householdOwner, project: any(householdOwner, inProject('id')) } as const;
 
 /** A household owner may read a private job’s machine facts and digest on a machine they own. */
@@ -311,7 +317,7 @@ export const tableRules: Readonly<Record<TableWithRule, Rule>> = {
   members: ownedByMember('id'),
   memberAgents: householdOwner,
   memberPreferences: self('member'),
-  approvals: labelled,
+  approvals: approval,
   approvalRecord: seenWith('approvals', 'approval'),
   // Notices carry no project or member label; never infer one from their target text.
   approvalNotices: any(householdOwner, ownsAgent('agent')),

@@ -19,7 +19,8 @@ import { handoffDeadline, handoffEnvelope, sealHandoff } from './handoff-words.j
 import { approvalService } from '../../apps/approvals.js';
 import { loopStopCard } from '../../apps/approval-answer.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
-import { workPrincipal } from '../../policy.js';
+import { addressee, holds, rules, workPrincipal } from '../../policy.js';
+import { sharedSharing } from '../../shared-sharing.js';
 import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../../apps/change-reviews.js';
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
@@ -534,9 +535,19 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
     return existing;
   }
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
+  // A session handed off from a member's project-less conversation (their Boards) has no project. Its card carries the
+  // change's project, as a card that conversation files itself does on the chain (shared-work-body.ts, `merge`), when the
+  // member reaches that project: an owner's Allow is held to the change's project (changes-answers.ts), and the session
+  // acts on a merge card in a project its member reaches (`isMine`). With none, no Allow could ever match it (t-2479).
+  const reached=(member:string|null,id:string|null):id is string=>{
+    if(!member||!id)return false;
+    const sharing=sharedSharing(db);
+    return Object.hasOwn(sharing.projects,id)&&holds(rules.project,addressee(member),{id},sharing);
+  };
+  const project=asker.project??(reached(asker.member,change.project)?change.project:null);
   return db.transaction(()=>{
     const card=approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
-      project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
+      project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
       details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; CI is ${change.checks} on this commit.`},undefined,false,a.why.startsWith(LOOP_STOPPED),loop.step);
     return watch(card);
   });
