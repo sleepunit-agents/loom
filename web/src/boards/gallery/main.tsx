@@ -19,7 +19,11 @@ import { BridgeReceipt, ThreadHead, ThreadStop, ThreadSwitch } from '../threads'
 import { SceneContext } from './fake-graphql';
 import { KitSheet } from './kit';
 import { all, groups } from './fixtures';
-import { attention, headScenes, pageScenes, type PageScene } from './fixtures/page';
+import { attention, chatScenes, headScenes, pageScenes, type PageScene } from './fixtures/page';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '../../pair/ui/input-group';
+import { MessageScroller, MessageScrollerContent, MessageScrollerProvider, MessageScrollerViewport } from '../../pair/ui/message-scroller';
+import { TranscriptPage } from '../../pair/transcript';
+import { ArrowUpIcon } from 'lucide-react';
 import { compareScenes, type CompareScene } from './fixtures/compare';
 import { BoardHead } from '../board-head';
 import type { Scene } from './scenes';
@@ -186,6 +190,47 @@ function PageShot({ scene }: { scene: PageScene }) {
   );
 }
 
+/** The page with no board open (../main.tsx, ../board.css): the conversation alone, in its card on the page's ground. At
+ * a desktop window's size, or on a phone the window's own width. The page's own markup, with fixture history. */
+function ChatOnlyShot({ scene }: { scene: PageScene }) {
+  const thread = String(scene.params.thread ?? ''), phone = innerWidth < 640;
+  return (
+    <figure data-shot={`page.${scene.name}.${phone ? 'phone' : 'desktop'}`}>
+      <figcaption><b>page</b> {scene.name} · {phone ? 'phone' : 'desktop'}</figcaption>
+      <SceneContext.Provider value={scene}>
+        <div className="boards-page gallery-page" data-board="false" style={phone ? { width: innerWidth, height: 720 } : { width: 1280, height: 800 }}>
+          <section className="boards-talk" aria-label="Conversation">
+            <div className="boards-top">
+              <button type="button" className="boards-presence">
+                <span className="boards-face" data-framed="true" style={{ width: 52, height: 52 }} />
+                <span className="boards-who"><span className="boards-name">Fern</span><span className="boards-where"><span className="boards-thread-title">Watering the raised beds</span><span role="status">Here when you need me.</span></span></span>
+              </button>
+              <ThreadSwitch thread={thread} visit={() => {}}><ThreadHead thread={thread} member="alex" /></ThreadSwitch>
+            </div>
+            <div className="boards-log">
+              <MessageScrollerProvider defaultScrollPosition="end" autoScroll>
+                <MessageScroller>
+                  <MessageScrollerViewport aria-label="Conversation history">
+                    <MessageScrollerContent className="p-4"><TranscriptPage id={thread} visible /></MessageScrollerContent>
+                  </MessageScrollerViewport>
+                </MessageScroller>
+              </MessageScrollerProvider>
+            </div>
+            <form className="boards-ask" onSubmit={(e) => e.preventDefault()}>
+              <InputGroup>
+                <InputGroupTextarea aria-label="Message Fern" placeholder="What are we doing now?" defaultValue="" />
+                <InputGroupAddon align="block-end">
+                  <InputGroupButton className="ms-auto" type="submit" variant="default" size="icon-sm" aria-label="Send" disabled><ArrowUpIcon /></InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
+            </form>
+          </section>
+        </div>
+      </SceneContext.Provider>
+    </figure>
+  );
+}
+
 function Gallery() {
   const sheet = query.get('sheet') as Drawn | null, only = query.get('brick');
   if (query.has('kit')) return <KitSheet only={(query.get('kit') ?? '').split(',').filter(Boolean)} />;
@@ -205,6 +250,7 @@ function Gallery() {
           {!only && <h1>The page</h1>}
           <section className="gallery-brick"><div className="gallery-scene">{pageScenes.map((scene) => <PageShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{headScenes.map((scene) => <HeadShot key={scene.name} scene={scene} />)}</div></section>
+          <section className="gallery-brick"><div className="gallery-scene gallery-heads">{chatScenes.map((scene) => <ChatOnlyShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{compareScenes.map((scene) => <CompareShot key={scene.name} scene={scene} />)}</div></section>
         </section>
       )}
