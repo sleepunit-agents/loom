@@ -1,0 +1,85 @@
+import { and, eq } from 'drizzle-orm';
+import { afterEach, expect, it } from 'vitest';
+import { bodyCredentials, bodyFixture } from '../test/fixtures/conversation-body.js';
+import { installOwnerPresent, reportInstall, waitingInstalls } from './core/conversations/install-watch.js';
+import { wakeFacts } from './core/conversations/wakes.js';
+import * as s from './core/data/schema.js';
+import { bodyProgramTools } from './runtime/body-program-tools.js';
+
+const clean: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const close of clean.splice(0).reverse()) await close(); });
+const operation = 'conversation.installAfterMerge', head = 'a'.repeat(40), input = { number: 7, head };
+const repository = 'sleepunit-agents/loom', change = 'github:' + repository + '#7';
+
+async function fixture() {
+  const f = await bodyFixture(clean);
+  const at = new Date(f.clock.now()).toISOString();
+  f.db.insert(s.changes).values({ id: change, repository, number: 7, title: 'Fixture',
+    body: '', url: 'https://example.invalid/7', state: 'open', draft: false, authorLogin: 'art',
+    project: 'pond', agent: 'art', branch: 'build', headCommit: head, baseBranch: 'next',
+    checks: 'passing', review: 'not_required', mergeable: 'yes', waitingOn: 'agent', openedAt: at, updatedAt: at }).run();
+  const owner = () => f.db.update(s.members).set({ role: 'owner' }).where(eq(s.members.id, 'alice')).run();
+  return { ...f, owner };
+}
+
+it('requires a household owner, an owner-started chain, and the current next head of the same project', async () => {
+  const f = await fixture();
+  await f.send('Install the reviewed change.', 'ask');
+  expect((await f.call('installAfterMerge', input, 'member')).status).toBe(403);
+  f.owner();
+  expect((await f.call('installAfterMerge', { ...input, head: 'b'.repeat(40) }, 'stale')).status).toBe(403);
+  for (const edit of [{ baseBranch: 'main' }, { baseBranch: 'next', project: 'other' }]) {
+    f.db.update(s.changes).set(edit).where(eq(s.changes.id, change)).run();
+    expect((await f.call('installAfterMerge', input, 'wrong-' + edit.baseBranch)).status).toBe(403);
+  }
+  f.db.update(s.changes).set({project:'pond'}).run();
+  expect((await f.call('installAfterMerge', input, 'terminal', bodyCredentials.agent)).status).toBe(403);
+  f.db.update(s.inbox).set({state:'done',job:null}).where(eq(s.inbox.source,'thread')).run();
+  const item = f.root.services.conversations.send({conversation:f.thread.conversation,toKind:'agent',to:'art',
+    source:'trigger',sourceId:'ordinary',fromKind:'schedule',fromId:'ordinary',words:'Time to look around.'});
+  f.db.update(s.inbox).set({job:'job'}).where(eq(s.inbox.id,item.id)).run();
+  expect((await f.call('installAfterMerge', input, 'unchained')).status).toBe(403);
+  expect(waitingInstalls(f.db)).toEqual([]);
+});
+
+it('only the install command enrolls work, and repeated requests and result delivery yield one owner-chain wake', async () => {
+  const f = await fixture();
+  f.owner();
+  await f.send('Install the reviewed change.', 'ask');
+  const ordinary = await f.root.http.request('/api/tempo/set', {method:'POST',headers:{
+    authorization:'Bearer '+bodyCredentials.body,'content-type':'application/json'},body:JSON.stringify({
+    id:'ordinary',input:{ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:'+change,
+      lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Install after merge',
+      instructions:'install-requested',conversation:f.thread.conversation}})});
+  expect(ordinary.status, await ordinary.clone().text()).toBe(200);
+  expect(waitingInstalls(f.db)).toEqual([]);
+  const native = bodyProgramTools({url:'https://loom.invalid',token:bodyCredentials.body,clock:f.clock,
+    signal:new AbortController().signal, fetch:async(url,init)=>f.root.http.request(new Request(String(url),init)),onStop:()=>{},onStatus:()=>{}});
+  clean.push(()=>native.close());
+  const catalog = await native.call('loom_commands',{name:operation});
+  expect(JSON.parse(catalog.content[0].text).value.commands[0]).toMatchObject({name:operation,write:true,inputSchema:{required:['number','head']}});
+  const request = async (id:string) => {
+    const result = await native.call('loom_command',{operation,input,id});
+    expect(result.isError,result.content[0].text).not.toBe(true);
+    return JSON.parse(result.content[0].text).value.watch;
+  };
+  const watch = await request('install');
+  expect(await request('install')).toBe(watch);
+  expect(await request('install-again')).toBe(watch);
+  const pending = waitingInstalls(f.db);
+  expect(pending).toEqual([{id:watch,number:7,head,conversation:f.thread.conversation,agent:'art',member:'alice',project:'pond'}]);
+  const words = 'Installed both hosts from build 123 to build 456.';
+  reportInstall(f.db,pending[0],'installed',words);
+  reportInstall(f.db,pending[0],'installed',words);
+  expect(waitingInstalls(f.db)).toEqual([]);
+  const wakes = f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,watch)).all();
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toMatchObject({conversation:f.thread.conversation,words,source:'trigger',onWordKind:'member',onWord:'alice',chain:JSON.stringify([f.thread.conversation])});
+  const markers = f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.inboxItem,wakes[0].id))).all();
+  expect(markers).toHaveLength(1);
+  expect(wakeFacts(markers[0])).toMatchObject({event:'install',change,number:7,outcome:'installed',word:'alice'});
+  expect(await request('after-report')).toBe(watch);
+  expect(waitingInstalls(f.db)).toEqual([]);
+  f.db.update(s.members).set({role:'member'}).where(eq(s.members.id,'alice')).run();
+  expect(installOwnerPresent(f.db,pending[0])).toBe(false);
+});
