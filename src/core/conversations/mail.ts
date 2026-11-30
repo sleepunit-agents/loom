@@ -1,6 +1,6 @@
 import { wordsKept } from './retention.js';
 import {handoffEnvelope,handoffDeadline} from './handoff-words.js';
-import {privateInboxEnvelope,privateInboxDeadline,hasPrivateInboxPayload} from './private-inbox-words.js';
+import {privateInboxEnvelope,privateInboxDeadline,hasPrivateInboxPayload,hasPrivateInboxWords} from './private-inbox-words.js';
 /** Trusted in-process body delivery. Decrypted words are ephemeral output:
  * never save them in jobs.brief, generic operation receipts or Inbox columns.
  * External runner doors must recheck their current authentication after await
@@ -8,7 +8,7 @@ import {privateInboxEnvelope,privateInboxDeadline,hasPrivateInboxPayload} from '
 import {prepareHistoryContext,type HistoryLine} from './history-context.js';
 import {prepareBridgeHistory} from './bridge-history.js';
 import {prepareAnswerContext,type AnswerContext} from './answer-context.js';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { changes, conversations as conversationRows, inbox, inboxRefs, messages, threads, triggerAcceptances } from '../data/schema.js';
 import { frozenReview } from './review-place.js';
 import { mailWords } from './volume.js';
@@ -18,6 +18,9 @@ import { commsKeepDays } from '../data/comms-days.js';
 type Item = typeof inbox.$inferSelect;
 /** loom's note on a private item whose message is not where the item says it is: no body can ever be handed it. */
 export const MAIL_UNREADABLE = 'Loom could not find the message this mail carries, so it was set aside; the rest of the conversation\'s mail went on.';
+/** loom's note on an item whose words, or the question it answers, loom could not read with the household key it has
+ * shown to be the right one (ConversationMail.keyOpensStored). */
+export const MAIL_WORDS_UNREADABLE = 'Loom could not read the words this mail carries, so it was set aside; the rest of the conversation\'s mail went on.';
 export type Delivery = { item: Item; words: string | null; answerContext?:AnswerContext; history?:HistoryLine[] };
 // Taking a prepared batch changes only its lease bookkeeping. Changes to any
 // content, reference, recipient or label require a fresh preparation.
@@ -36,6 +39,22 @@ export class ConversationMail {
       .innerJoin(inbox, and(eq(inbox.id, messages.inboxItem), eq(inbox.thread, messages.thread), eq(inbox.messageSeq, messages.seq)))
       .where(inArray(messages.inboxItem, ids)).all();
     return new Map(rows.map(row => [row.message.inboxItem!, row]));
+  }
+
+  /** Whether the household key opens words loom stored for this conversation before: a few of its newest sealed lines,
+   * thread messages and private or handed-off mail, none of the items in question. Sealing and opening a fresh value would
+   * pass with any working key, even one the stored mail was never sealed with. */
+  private async keyOpensStored(conversation: string, exclude: ReadonlySet<string>): Promise<boolean> {
+    const { db, key } = this.comms, sealed: Buffer[] = [];
+    for (const row of db.select({ words: messages.words, item: messages.inboxItem }).from(messages).innerJoin(threads, eq(threads.id, messages.thread))
+      .where(and(eq(threads.conversation, conversation), isNotNull(messages.words))).orderBy(desc(messages.seq)).limit(10).all())
+      if (!row.item || !exclude.has(row.item)) sealed.push(Buffer.from(row.words!));
+    for (const row of db.select().from(inbox).where(eq(inbox.conversation, conversation)).orderBy(desc(inbox.seq)).limit(20).all()) {
+      if (exclude.has(row.id) || row.thread) continue;
+      try { const envelope = hasPrivateInboxWords(row.words) ? privateInboxEnvelope(row.words) : row.source === 'handoff' ? handoffEnvelope(row.words) : undefined; if (envelope) sealed.push(Buffer.from(envelope.cipher, 'base64')); } catch { /* not sealed words */ }
+    }
+    for (const blob of sealed.slice(0, 5)) { try { await key.open(blob); return true; } catch { /* the next */ } }
+    return false;
   }
 
   /** Why a body is not handed this item, in loom's own words, or nothing. A frozen review's verdict for a pull request
@@ -72,30 +91,38 @@ export class ConversationMail {
     // Mail no body can be handed, with loom's note on why: it is settled with the note, in the take's own write, and
     // the rest of the conversation's mail goes on without it. One item must never stop every turn that follows (t-2473).
     const aside = new Map<string, string>();
-    // Whether the household key opens words at all: when it does, an item it cannot open is that item's own fault and is
-    // set aside; when it does not, nothing is set aside and the take fails as before, to be tried again.
-    let keyOpens: boolean | undefined;
-    const opens = async () => keyOpens ??= await key.seal('loom key probe').then(sealed => key.open(sealed)).then(words => words === 'loom key probe', () => false);
-    const open = async (item: Item, blob: Buffer) => { try { return await key.open(blob); } catch (error) { if (await opens()) { aside.set(item.id, MAIL_UNREADABLE); return null; } throw error; } };
+    // Words loom could not open, or a question it could not read for an answer: the item's own fault only when the household
+    // key is shown to be the one loom's mail was sealed with (keyOpensStored). Until then nothing is set aside for it, and
+    // the take fails as before, to be tried again: a wrong or replaced key never closes good mail.
+    const unopened: { item: Item; error: unknown }[] = [];
+    let opened = false;
+    const open = async (blob: Buffer) => { const words = await key.open(blob); opened = true; return words; };
+    const contexts=new Map<string,()=>AnswerContext|null>();
     for (const item of items) {
       const late = this.lateVerdict(item);
       if (late) { aside.set(item.id, late); continue; }
-      if (!item.thread) {
-        if(hasPrivateInboxPayload(db,item)){
-          const envelope=privateInboxEnvelope(item.words)!;
-          prepared.set(item.id,privateInboxDeadline(item,keepDays())>Date.parse(now())?await open(item,Buffer.from(envelope.cipher,'base64')):null);continue;
+      let envelope: { cipher: string } | undefined;
+      try { envelope = !item.thread && hasPrivateInboxPayload(db, item) ? privateInboxEnvelope(item.words) : !item.thread && item.source === 'handoff' ? handoffEnvelope(item.words) : undefined; }
+      // An envelope that does not parse never will: the item alone is at fault, whatever the key.
+      catch { aside.set(item.id, MAIL_WORDS_UNREADABLE); continue; }
+      try {
+        if (!item.thread) {
+          if(hasPrivateInboxPayload(db,item))prepared.set(item.id,privateInboxDeadline(item,keepDays())>Date.parse(now())?await open(Buffer.from(envelope!.cipher,'base64')):null);
+          else prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await open(Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);
+        } else {
+          const row = privateRows.get(item.id);
+          // A private item whose message is not where it says can never be read: it is set aside, not retried forever.
+          if (!row || row.conversation !== conversation || row.message.thread !== item.thread || row.message.seq !== item.messageSeq) { aside.set(item.id, MAIL_UNREADABLE); continue; }
+          prepared.set(item.id, retained(row.message) && row.message.words ? await open(row.message.words) : null);
         }
-        const envelope=item.source==='handoff'?handoffEnvelope(item.words):undefined;
-        prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await open(item,Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);continue;
-      }
-      const row = privateRows.get(item.id);
-      // A private item whose message is not where it says can never be read: it is set aside, not retried forever.
-      if (!row || row.conversation !== conversation || row.message.thread !== item.thread || row.message.seq !== item.messageSeq) { aside.set(item.id, MAIL_UNREADABLE); continue; }
-      prepared.set(item.id, retained(row.message) && row.message.words ? await open(item, row.message.words) : null);
+        if(item.volume==='full'&&prepared.get(item.id)!==null)contexts.set(item.id,await prepareAnswerContext(this.comms,item));
+      } catch (error) { prepared.delete(item.id); unopened.push({ item, error }); }
+    }
+    if (unopened.length) {
+      if (!opened && !await this.keyOpensStored(conversation, new Set(unopened.map(({ item }) => item.id)))) throw unopened[0].error;
+      for (const { item } of unopened) aside.set(item.id, MAIL_WORDS_UNREADABLE);
     }
     const usable = items.filter(item => !aside.has(item.id));
-    const contexts=new Map<string,()=>AnswerContext|null>();
-    for(const item of usable)if(item.volume==='full'&&prepared.get(item.id)!==null)contexts.set(item.id,await prepareAnswerContext(this.comms,item));
     const ordinary=(item:Item,words:string|null|undefined)=>(item.source==='thread'||item.source==='handoff')&&!!item.thread&&item.volume==='full'&&words!==null&&words!==undefined;
     const cutoff=Math.min(Number.MAX_SAFE_INTEGER,...usable.filter(item=>item.thread&&item.messageSeq!==null).map(item=>item.messageSeq!));
     const history=usable.some(item=>ordinary(item,prepared.get(item.id)))?await prepareHistoryContext(this.comms,conversation,cutoff,historyKeys):()=>[];
