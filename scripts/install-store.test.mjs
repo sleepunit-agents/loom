@@ -48,6 +48,7 @@ it.each(['after-quiesce','after-upgrade','installed'])('uses the actual schema f
     const openStore=()=>openInstallStore(options);
     const initial=await openStore();
     let active=old,quiesced=false;
+    const observe=vi.fn(async()=>({household:active,one:old}));
     const ports=migrationStorePorts(options,{
       cached:()=>null,rehearse:async()=>({from:1,to:2}),authorize:async({reserve})=>{reserve?.();return 'allowed';},
       apply:async()=>{client.exec('BEGIN;INSERT INTO migrations VALUES (2); ALTER TABLE approvals_v1 RENAME TO approvals_v2; ALTER TABLE inbox_v1 RENAME TO inbox_v2;COMMIT');},
@@ -57,7 +58,7 @@ it.each(['after-quiesce','after-upgrade','installed'])('uses the actual schema f
       const result=vi.fn(async()=>performInstall({target,checkout:'/unused',prepare:async()=>2,
         validate:async()=>{if(quiesced && phase==='after-quiesce')throw Error('Failure after service stop');},
         stillAuthorized:()=>true,drain:run=>run({beginMutation(){},verified(){}}),mark(){},unmark(){},migration:ports,
-        host:{backup(){},stage(){},quiesce(){quiesced=true;},rollback(){},async activate(name){
+        host:{observe,backup(){},stage(){},quiesce(){quiesced=true;},rollback(){},async activate(name){
           if(phase==='after-upgrade')throw Error('Activation failed after SQLite committed');
           if(name==='household'){await rm(join(root,'current'));await symlink(staged,join(root,'current'));}
           active=target;
@@ -66,6 +67,7 @@ it.each(['after-quiesce','after-upgrade','installed'])('uses the actual schema f
       await processInstall(initial.db,r,{state,openStore},async()=>({state:'MERGED',headRefOid:r.head,baseRefName:'next',
         mergedAt:new Date().toISOString(),mergeCommit:{oid:target}}),result,initial.watch);
       expect(result).toHaveBeenCalledOnce();
+      expect(observe).toHaveBeenCalledTimes(phase==='installed'?0:1);
       const version=phase==='after-quiesce'?1:2;
       expect(client.prepare('SELECT status FROM inbox_v'+version).pluck().all()).toEqual([phase==='installed'?'installed':'owner-required']);
       expect(client.prepare('SELECT status FROM approvals_v'+version).pluck().all()).toEqual(phase==='installed'?[]:['recovery']);
