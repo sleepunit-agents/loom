@@ -101,7 +101,8 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
     await save(receipt,result);
   }
   const store=settings.openStore?await settings.openStore():{db,watch,close(){}};
-  try{store.watch.reportInstall(store.db,r,result.status,`Install of #${r.number} at ${target}: ${result.status}. Before: ${builds(result.before)}. After: ${builds(result.after)}.`);}finally{store.close();}
+  const recovery=result.recovery ? ' Recovery: household '+result.recovery.household+', one '+result.recovery.one+'.' : '';
+  try{store.watch.reportInstall(store.db,r,result.status,`Install of #${r.number} at ${target}: ${result.status}. Before: ${builds(result.before)}. After: ${builds(result.after)}.${recovery}`);}finally{store.close();}
 }
 
 async function main() {

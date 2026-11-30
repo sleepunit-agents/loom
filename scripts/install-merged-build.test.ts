@@ -116,7 +116,7 @@ it('keeps admission closed if a migration fails or code rollback cannot be verif
   expect(migrated.lease.verified).not.toHaveBeenCalled();
   const code=example();code.host.activate.mockRejectedValueOnce(Error('failure'));
   code.host.rollback.mockRejectedValueOnce(Error('rollback failed'));
-  await expect(code.run()).rejects.toThrow('rollback');
+  expect(await code.run()).toMatchObject({status:'owner-required',recovery:{household:'rollback failed',one:'unchanged'}});
   expect(code.lease.beginMutation).toHaveBeenCalledOnce();
   expect(code.lease.verified).not.toHaveBeenCalled();
 });
@@ -133,4 +133,21 @@ it('never issues a competing rollback after a lost activation response',async()=
   x.host.activate.mockRejectedValueOnce(Object.assign(Error('transport lost'),{code:'INSTALL_UNCERTAIN'}));
   expect((await x.run()).status).toBe('owner-required');
   expect(x.host.rollback).not.toHaveBeenCalled();expect(x.lease.verified).not.toHaveBeenCalled();
+});
+
+it.each(['activation','rollback'])('restores the household independently of an uncertain worker %s',async phase=>{
+  const x=example(),lost=Object.assign(Error('lost worker response'),{code:'INSTALL_UNCERTAIN'});
+  x.host.activate.mockImplementation(async(name,build)=>{
+    x.state[name]=build;
+    if(name==='one')throw phase==='activation'?lost:Error('worker failed verification');
+  });
+  x.host.rollback.mockImplementation(async(name,build)=>{
+    if(name==='one')throw lost;
+    x.state[name]=build;
+  });
+  const result=await x.run();
+  expect(result).toMatchObject({status:'owner-required',recovery:{household:'rollback completed',one:phase+' uncertain'}});
+  expect(x.host.rollback.mock.calls.map(([name])=>name)).toEqual(phase==='rollback'?['one','household']:['household']);
+  expect(x.state.household).toBe(old);expect(x.state.one).toBe(target);
+  expect(x.lease.verified).not.toHaveBeenCalled();
 });

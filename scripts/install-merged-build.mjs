@@ -148,6 +148,7 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       throw error;
     }
     const attempted=[];
+    let activating;
     try{
       if(migrating){
         await host.quiesce(before.household);
@@ -157,15 +158,17 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       for(const name of hosts){
         if(before[name]===target && !(migrating && name==='household'))continue;
         attempted.push(name);
+        activating=name;
         await host.activate(name,target);
+        activating=undefined;
       }
       const after=await host.inspect(true);
       if(!matches(after,{schema,household:target,one:target}))throw Error('Installed build or schema differs from target');
       lease.verified();
       return finish('installed',after);
     }catch(error){
-      if(error.code==='INSTALL_UNCERTAIN'){
-        if(migrating)await migration.failed({target,before,evidence});
+      if(migrating && error.code==='INSTALL_UNCERTAIN'){
+        await migration.failed({target,before,evidence});
         return finish('owner-required',await host.inspect(false).catch(()=>null));
       }
       if(migrating){
@@ -178,13 +181,26 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
         await migration.failed({target,before,evidence});
         return finish('owner-required',await host.inspect(false).catch(()=>null));
       }
-      // Even a failed activation may have switched code. Restore every affected host.
-      const failures=[];
+      // A timed-out mutation may still be running on its destination. It bars
+      // a second switch there, while the other host can restore its prior code.
+      const recovery={household:'unchanged',one:'unchanged'};
+      let incomplete=false;
       for(const name of attempted.reverse()){
-        try{await host.rollback(name,before[name]);}catch(problem){if(problem.code==='INSTALL_UNCERTAIN')throw problem;failures.push(problem);}
+        if(name===activating && error.code==='INSTALL_UNCERTAIN'){
+          recovery[name]='activation uncertain';
+          incomplete=true;
+          continue;
+        }
+        try{
+          await host.rollback(name,before[name]);
+          recovery[name]='rollback completed';
+        }catch(problem){
+          recovery[name]=problem.code==='INSTALL_UNCERTAIN'?'rollback uncertain':'rollback failed';
+          incomplete=true;
+        }
       }
-      const after=await host.inspect(true);
-      if(failures.length || !matches(before,after))throw Error('Code rollback could not be verified',{cause:error});
+      const after=await host.inspect(true).catch(()=>null);
+      if(incomplete || !after || !matches(before,after))return {...finish('owner-required',after),recovery};
       lease.verified();
       return finish('rolled-back',after);
     }
