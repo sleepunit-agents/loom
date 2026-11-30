@@ -276,6 +276,35 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule-2')).body.value).toMatchObject({tier:'ask'});
 });
 
+it('authenticates a withdrawn pre-marker second FIX before admitting a review of the new head',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(1),'legacy-block-1');
+ await round(f,{},blocking(1),'legacy-block-2');
+ await round(f,{},'VERDICT: FIX','legacy-fix-1');
+ await round(f,{},blocking(1),'legacy-block-3');
+ // Reproduce the earlier writer at insert time, keeping the audit table's immutability intact.
+ f.db.$client.exec(`CREATE TRIGGER old_loop_request BEFORE INSERT ON approval_record
+  WHEN NEW.event='request' AND NEW.note LIKE 'Review loop evidence through step %'
+  BEGIN INSERT INTO approval_record(seq,at,event,approval,agent,note) VALUES(NEW.seq,NEW.at,NEW.event,NEW.approval,NEW.agent,''); SELECT RAISE(IGNORE); END`);
+ const second=await round(f,{},'VERDICT: FIX','legacy-fix-2');
+ const card=f.db.select().from(s.approvals).get()!;
+ const marker='Review loop evidence through step '+second.receipt.step;
+ f.db.$client.exec('DROP TRIGGER old_loop_request');
+ expect(f.root.services.approvals.record(card.id)).toMatchObject([{event:'request',note:''}]);
+ const prior=mailed(f,second.receipt.conversation)[0];
+ expect((await f.ask({},'legacy-before-move')).status).toBe(409);
+ const head=f.push();
+ expect(f.root.services.approvals.get(card.id).state).toBe('withdrawn');
+ f.db.update(s.inbox).set({words:await sealHandoff(f.key,'Review.\n\nReview loop: no approval filed.\n\nLoom filed the merge as an approval for an owner',f.now(),7)}).where(eq(s.inbox.id,prior.id)).run();
+ expect((await f.ask({},'copied-filing')).status).toBe(409);
+ expect(f.root.services.approvals.record(card.id).some(row=>row.note===marker)).toBe(false);
+ f.db.update(s.inbox).set({words:prior.words}).where(eq(s.inbox.id,prior.id)).run();
+ const resumed=await f.ask({},'verified-filing');
+ expect(resumed.status,await resumed.clone().text()).toBe(200);
+ expect((await resumed.json()).value).toMatchObject({kind:'review',commit:head,step:second.receipt.step+1});
+ expect(f.root.services.approvals.record(card.id).filter(row=>row.note===marker)).toHaveLength(1);
+});
+
 async function answerAndSpend(f:F,card:typeof s.approvals.$inferSelect,askingJob:string){
  const conversation=card.conversation!;
  // The asking turn has processed its earlier mail and is finished before the owner answers.
@@ -875,6 +904,44 @@ async function finalReview(f:F,reply:string,id:string){
  return {head,receipt,assignment,finish};
 }
 const reportAgain=(f:F,job:string)=>reportReviewEnd(f.root.services.comms!,job,()=>true,write=>{f.root.writes.run(write);});
+
+it.each(['current','moved'] as const)('attributes out-of-order completion to the later review step when its head is %s',async state=>{
+ const f=await fixture(),older=f.head();
+ const firstRequest=await f.ask({},'older-step');
+ expect(firstRequest.status,await firstRequest.clone().text()).toBe(200);
+ const firstCv=(await firstRequest.json()).value.conversation;
+ const newer=f.push(),owner=mergeCaller(f,'owner-thread');
+ const asked=await f.ask({},'newer-step',owner);
+ expect(asked.status,await asked.clone().text()).toBe(200);
+ const {conversation}= (await asked.json()).value;
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'job')).run();
+ f.clock.advance(60_000);f.alive();
+ const assignments=[await f.next('poll-overlap-first'),await f.next('poll-overlap-second')];
+ const first=assignments.find(a=>a?.conversation===firstCv),second=assignments.find(a=>a?.conversation===conversation);
+ expect(first?.conversation).toBe(firstCv);
+ expect(second?.conversation).toBe(conversation);
+ await runBody(f,second,'No verdict.');
+ expect((await f.runtime('finish',{job:second.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:newer,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-newer')).status).toBe(200);
+ const row=(job:string)=>f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,job)).get();
+ await vi.waitFor(()=>expect(row(second.id)?.completedAt).toBeTruthy());
+ expect(row(first.id)?.completedAt).toBeNull();
+ if(state==='moved')f.push();
+ await runBody(f,first,'No verdict.');
+ expect((await f.runtime('finish',{job:first.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:older,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-older')).status).toBe(200);
+ await vi.waitFor(()=>expect(row(first.id)?.completedAt).toBeTruthy());
+ const cards=f.db.select().from(s.approvals).all();
+ if(state==='current'){
+  expect(cards).toMatchObject([{target:change+'@'+newer,conversation:f.thread.conversation,state:'pending'}]);
+  expect(f.root.services.approvals.record(cards[0].id)).toEqual(expect.arrayContaining([expect.objectContaining({note:'Review loop evidence through step 2'})]));
+ }else{
+  expect(cards).toHaveLength(0);
+  expect(row(second.id)?.findings).toContain('Loom released this review stop');
+  expect(row(first.id)?.findings).not.toContain('Loom released this review stop');
+  f.put(fixtureChange({head:{id:newer,ref:'art/t1781-fix'},files}));
+  const next=await f.ask({target:{change:'acme/app#3',head:newer}},'after-overlap');
+  expect(next.status,await next.clone().text()).toBe(200);
+ }
+});
 
 it.each(['migration','no-verdict','second-fix'] as const)('records the review without a stale approval when the head moves before the final %s result',async(kind)=>{
  const f=await fixture();

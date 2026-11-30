@@ -162,11 +162,9 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
     const step = /^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
     if (step) evidence.set(Number(step), card.moved || evidence.get(Number(step)) === true);
   }
-  let start = 0;
   for (const [i, step] of ordered.entries()) {
-    if (step.released || oversized.has(step.step) || evidence.get(step.step) && nextStep(ordered.slice(start, i + 1)).kind === 'approval') {
+    if (step.released || oversized.has(step.step) || evidence.get(step.step) && nextStep(ordered.slice(0, i + 1)).kind === 'approval') {
       step.released = true;
-      start = i + 1;
     }
   }
   return ordered;
@@ -193,17 +191,22 @@ export const NONE_IN_ALL = 3;
 export const ORDINARY_ROUNDS_MAX = 5;
 export function nextStep(steps: readonly Step[]): Next {
   if (steps.some(step => step.pending)) return { kind: 'pending' };
-  const boundary = steps.map(step => !!step.released).lastIndexOf(true);
-  if (boundary >= 0) steps = steps.slice(boundary + 1);
+  const last = steps.at(-1);
+  // A moved stop authorizes one ordinary review of the replacement head. It spends no new referee or retry budget.
+  if (last?.released) return { kind: 'review', mustFix: false, retry: false };
+  if (steps.at(-2)?.released && (last?.outcome === 'CLEAR' || last?.outcome === 'SHIP'))
+    return { kind: 'done', outcome: last.outcome, head: last.head };
+  const current = stretch(steps);
+  const stop = current.find(step => step.released);
+  if (stop) return { kind: 'approval', why: `Step ${stop.step} required an owner decision. The review of the replacement head ${last?.outcome === 'NONE' ? 'gave no verdict' : 'did not clear it'}.` };
   const none = steps.filter(step => step.outcome === 'NONE').length;
   let row = 0;
   for (let i = steps.length - 1; i >= 0 && steps[i].outcome === 'NONE'; i--) row++;
   if (row >= NONE_IN_A_ROW) return { kind: 'approval', why: `${row} rounds in a row gave no verdict.` };
   if (none >= NONE_IN_ALL) return { kind: 'approval', why: `${none} rounds of this change gave no verdict.` };
-  const last = steps.at(-1);
-  const reviews = stretch(steps).filter(step => step.kind === 'review').length;
+  const reviews = current.filter(step => step.kind === 'review').length;
   // A push does not reset the budget: only a CLEAR or a referee's SHIP starts a new run of ordinary rounds.
-  if (reviews >= ORDINARY_ROUNDS_MAX && last?.outcome !== 'CLEAR' && last?.outcome !== 'SHIP')
+  if (reviews >= ORDINARY_ROUNDS_MAX)
     return { kind: 'approval', why: `${reviews} review rounds since the last CLEAR or SHIP ended without completing the review.` };
   const base = counted(steps.filter(step => step.outcome !== 'NONE'));
   if (!row) return base;

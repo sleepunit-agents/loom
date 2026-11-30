@@ -2457,8 +2457,9 @@ session may merge. Each rule, and why it is so:
   The complete quoted findings section is limited to 16,000 characters, including
   numbering, family and step labels, notes, expiry notices, separators and quote
   markers. An oversized request files an owner approval with the reason and returns
-  its card id instead of starting a referee. That stops further review requests,
-  including after a push; no finding is silently dropped. An exact retry of that
+  its card id instead of starting a referee. While that head is current, the card
+  stops further review requests. If the head moves, the replacement head gets one
+  ordinary review before an owner decision is needed again. An exact retry of that
   request (the same `clientId` and inputs, from the same conversation) returns its
   original receipt, card id, commit and reason, whatever the card's state; the card's
   details carry a key-independent digest of the request (`escalationKey`), never
@@ -2495,8 +2496,11 @@ session may merge. Each rule, and why it is so:
   more round, not an owner's approval. *Why:* t-2450, round-4 referee of #2398: a
   whole-history count made the first referee after a SHIP the "second FIX".
   Ordinary review rounds since the last CLEAR or SHIP are also bounded to
-  five, even if the session pushes before every request; the fifth non-CLEAR
-  completion files an owner approval instead of allowing a sixth ordinary round.
+  five, even if the session pushes before every request. The fifth non-CLEAR
+  completion requires an owner decision. If the stopped head becomes obsolete,
+  Loom permits one ordinary review of the replacement head. CLEAR settles that
+  review. BLOCKING or no verdict requires a new exact-head owner decision.
+  Moving the head preserves the rounds, retries and referees already spent.
   Loom files a merge card only while the reviewed commit is the open pull request’s head.
   If the pull moved or closed before a stopping verdict, CLEAR, or SHIP was filed, Loom
   records the result on its round and requires a fresh review. A new review can start even if the pull later reopens
@@ -2569,8 +2573,9 @@ session may merge. Each rule, and why it is so:
   review or referee. Reading a new head withdraws pending merge cards for earlier
   heads in the same write. Reading a close or merge withdraws all pending merge
   cards for that pull. The card and its resolved inbox question say why. If a
-  withdrawn card stopped the review loop, the build session can request the next
-  round at the new head. An owner’s denial still stands across heads.
+  withdrawn card stopped the review loop, the build session can request one ordinary
+  review at the replacement head. If that review gives no verdict or finds a blocker,
+  Loom asks the owner about the reviewed head. An owner’s denial still stands across heads.
 - **Shown on the pull brick.** Every round, the referee's included, is a row of
   "Loom's reviews" with its session chip, the reviewer's family and loom's count;
   a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No

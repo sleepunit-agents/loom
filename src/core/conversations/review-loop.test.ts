@@ -105,6 +105,37 @@ describe('counting and convergence', () => {
 });
 
 describe('when loom calls the referee', () => {
+  it('allows one new-head review after a released stop and retains the spent rounds and referees', () => {
+    const later = 'd'.repeat(40);
+    const blocking = (n: number) => step(n, { head: String(n).repeat(40), outcome: 'BLOCKING' });
+    const fix = (n: number) => step(n, { kind: 'referee', outcome: 'FIX' });
+    const none = (n: number) => step(n, { outcome: 'NONE' });
+    for (const exhausted of [
+      Array.from({length: 5}, (_, i) => blocking(i + 1)),
+      [none(1), none(2)],
+      [blocking(1), blocking(2), fix(3), blocking(4), fix(5)],
+      [blocking(1), blocking(2)], // Oversized findings stopped a due referee before placement.
+    ]) {
+      const history = [...exhausted.slice(0, -1), { ...exhausted.at(-1)!, released: true }];
+      const n = exhausted.length + 1;
+      expect(nextStep(history)).toEqual({kind:'review',mustFix:false,retry:false});
+      expect(nextStep([...history, step(n, {head:later,outcome:'BLOCKING'})]).kind).toBe('approval');
+      expect(nextStep([...history, step(n, {head:later,outcome:'NONE'})]).kind).toBe('approval');
+      expect(nextStep([...history, step(n, {head:later,outcome:'CLEAR'})])).toEqual({kind:'done',outcome:'CLEAR',head:later});
+      const movedAgain = [...history, { ...blocking(n), released:true }];
+      expect(nextStep(movedAgain).kind).toBe('review');
+      expect(nextStep([...movedAgain, blocking(n + 1)]).kind).toBe('approval');
+    }
+  });
+  it('starts an ordinary stretch after a superseded CLEAR or SHIP and carries the lifetime no-verdict count', () => {
+    for (const outcome of ['CLEAR', 'SHIP'] as const) {
+      const success = step(3, {kind:outcome === 'SHIP' ? 'referee' : 'review',outcome,released:true});
+      const history = [step(1, {outcome:'NONE'}), step(2, {outcome:'NONE',released:true}), success];
+      expect(nextStep(history).kind).toBe('review');
+      expect(nextStep([...history, step(4, {outcome:'BLOCKING'})]).kind).toBe('review');
+      expect(nextStep([...history, step(4, {outcome:'NONE'})])).toEqual({kind:'approval',why:'3 rounds of this change gave no verdict.'});
+    }
+  });
   it('asks a first round, waits while one runs, and is done on CLEAR', () => {
     expect(nextStep([])).toEqual({ kind: 'review', mustFix: false, retry: false });
     expect(nextStep([step(1, { pending: true, outcome: null })])).toEqual({ kind: 'pending' });
