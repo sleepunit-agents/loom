@@ -97,7 +97,8 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
       approval: { why: `The review loop did not settle: ${next.why.charAt(0).toLowerCase()}${next.why.slice(1)}`, details: `${next.why} Loom runs no further round: merge it as it is, or leave it open.` } };
     case 'done': {
       const allowed = carriesMigration(db,target.change!) ? {may:false as const,approval:true as const,reason:MIGRATION_ASKS} : loopMergeAllowance(db, target.change!, next.head, steps);
-      if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. Check approvals.rule now for kind merge and target ${mergeTargetFor(target.change!, next.head)}. Follow its current ruling. On do, if your instructions authorize merging, merge the ready PR at that exact head with green CI. For a squash merge, skip any session just to bring the base into the branch.` };
+      const install = target.change?.startsWith('github:sleepunit-agents/loom#') ? ' When authorized to install into the household, call conversation.installAfterMerge with the PR number and full reviewed head before merging into next. The install watch waits for GitHub’s merge commit.' : '';
+      if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. Check approvals.rule now for kind merge and target ${mergeTargetFor(target.change!, next.head)}. Follow its current ruling. On do, if your instructions authorize merging, merge the ready PR at that exact head with green CI. For a squash merge, skip any session just to bring the base into the branch.` + install };
       if (allowed.approval) return { next: `${next.outcome} on ${next.head.slice(0, 12)}, but ${allowed.reason.charAt(0).toLowerCase()}${allowed.reason.slice(1)} Loom filed it as one; its answer comes back here.`,
         approval: { why: allowed.reason, details: `The review loop ended ${next.outcome} on this commit. ${allowed.reason}` } };
       return { next: `${next.outcome} on ${next.head.slice(0, 12)}. ${allowed.reason}` };
@@ -273,7 +274,14 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
     :(()=>{const reason=reviewEndReason(job,householdTimezone(db));
       const placementReason=job.exitBy==='loom'&&job.exitCode===LOOM_EXIT.unplaced&&(job.endedNote===REVIEW_ROLE_CHANGED||job.endedNote===reviewBriefExpired(cv))?job.endedNote:undefined;
       return worker+' returned no result for “'+cv.label+'”'+(placementReason?'. '+placementReason:' ('+reason+').');})();
-  const deliver=await prepareSessionEnd(service,cv,thread,job,end.words+'\n\n'+said,facts);
+  const actions=end.pulls.filter(p=>p.state==='open').map(p=>{
+    const row=db.select().from(changes).where(eq(changes.id,p.id)).get();
+    if(!row || !loopMergeAllowance(db,row.id,row.headCommit).may) return '';
+    const install=row.repository==='sleepunit-agents/loom' && row.baseBranch==='next'
+      ? ' When authorized to install, set conversation.installAfterMerge for this PR number and head before merging.' : '';
+    return 'Check approvals.rule for kind merge and target '+mergeTargetFor(row.id,row.headCommit)+'. On do, carry out the authorized merge at this exact head.'+install+' A squash merge needs no follow-on session to bring in the base.';
+  }).filter(Boolean);
+  const deliver=await prepareSessionEnd(service,cv,thread,job,[end.words,...actions,said].join('\n\n'),facts);
   // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
   commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,job);}});
 }

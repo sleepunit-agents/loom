@@ -130,7 +130,7 @@ export const cappedWords = (conversation: string, what: string): string =>
  * whose word the chain runs. */
 export type WakeFacts = {
   /** What happened. */
-  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict';
+  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install';
   /** The outcome loom read: for a pull request its checks (passing, failing, none); for a session its job's state
    * (done, failed, lost, stopped); for a review its verdict (CLEAR, BLOCKING, SHIP, FIX, NONE). */
   outcome?: string;

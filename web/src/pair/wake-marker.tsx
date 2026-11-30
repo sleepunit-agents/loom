@@ -11,6 +11,7 @@ export function wakeWhat(w: CommsWake): string {
   switch (w.event) {
     case 'merged': case 'closed': return pull + ' ' + w.event;
     case 'checks': return pull + ' checks ' + (w.outcome ?? 'finished');
+    case 'install': return pull + ' install ' + (w.outcome ?? 'finished');
     case 'verdict': return 'review ' + (w.outcome ?? 'ended');
     default: return 'session ' + (w.outcome ?? 'ended');
   }
