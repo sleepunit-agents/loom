@@ -402,7 +402,9 @@ export function authorOf(db: DataDatabase, change: string, asker: { job: Pick<ty
 
 /** One finding loom holds for a referee: its number in the list loom gives (F1, F2, …), the step and family whose answer
  * it came from, and the line as the reviewer wrote it. */
-export interface HeldFinding { n: number; step: number; family: string | null; line: string }
+/** A held finding. `blocking`: its severity word is CRITICAL or MAJOR (findingLines), so a referee's file gives it room
+ * before any MINOR or NIT (review-brief.ts, refereeFindings). */
+export interface HeldFinding { n: number; step: number; family: string | null; line: string; blocking?: boolean }
 /** Why a round's findings are not in the list: they outlived the household's keep time for words. */
 export const FINDINGS_EXPIRED = (step: number) => `Loom no longer holds the findings of step ${step}: they outlived the household's keep time for words.`;
 /** The findings loom gives a referee (docs/runtime/worker.md, "The review loop"): every finding line (findingLines) of the
@@ -427,7 +429,10 @@ export async function heldFindings(db: DataDatabase, key: WordsKey, change: stri
       const parsed: unknown = JSON.parse(await key.open(Buffer.from(sealed.cipher, 'base64')));
       lines = Array.isArray(parsed) ? parsed.filter((line): line is string => typeof line === 'string') : [];
     }
-    for (const line of lines) findings.push({ n: findings.length + 1, step: row.step, family, line });
+    for (const line of lines) {
+      const severity = findingLines(line)[0]?.severity;
+      findings.push({ n: findings.length + 1, step: row.step, family, line, ...(severity === 'critical' || severity === 'major' ? { blocking: true } : {}) });
+    }
   }
   return { findings, expired };
 }

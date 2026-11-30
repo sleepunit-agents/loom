@@ -2474,10 +2474,13 @@ session may merge. Each rule, and why it is so:
   session's notes only what is left, so a note never pushes a finding out: a note
   that does not fit is left out, and the file and the brief name it. The line
   naming those has a fixed room of its own, so which findings fit never depends
-  on the notes. A list of
+  on the notes. The CRITICAL and MAJOR findings get the room before any MINOR or
+  NIT, so a list too long for the file leaves out the polish first. A list of
   findings longer than the file is cut, and the file and the
-  brief both say which findings are not in it. No size of the findings stops the
-  loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
+  brief both say which findings are not in it. A referee cannot clear findings
+  it was not given: when the cut leaves out a CRITICAL or MAJOR finding, loom
+  files the referee's SHIP as FIX, and the answer relayed says why. No size of
+  the findings stops the loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
   family reported four or five MAJOR every round and the other CLEAR, so the
   referee was needed exactly when the findings were longest, and the 16,000
   character cap on an inline payload stopped the loop on an owner card instead.

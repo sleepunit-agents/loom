@@ -242,6 +242,32 @@ it('gives a referee with more than 16,000 characters of findings its findings fi
  expect(await opened(f,receipt.conversation)).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT SHIP\./);
  expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
 });
+it('files a referee\'s SHIP as FIX when its findings file left out a CRITICAL or MAJOR finding (t-2462, step 3)',async()=>{
+ const f=await fixture();
+ // Two rounds of short MAJOR lines: each answer within a message's bound, together past the findings file's.
+ const reply=Array.from({length:12000},()=>'MAJOR x').join('\n')+'\nVERDICT: BLOCKING';
+ expect(reply.length).toBeLessThan(100_000);
+ await round(f,{},reply,'flood-first');
+ f.push();await round(f,{},reply,'flood-second');
+ const asked=await f.ask({},'flood-referee');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
+ const receipt=(await asked.json()).value;
+ expect(receipt).toMatchObject({kind:'referee',step:3,commit:f.head()});
+ f.alive();f.clock.advance(60_000);f.alive();
+ const assignment=await f.next('flood-referee-poll');
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'flood-findings');
+ expect(file.status,await file.clone().text()).toBe(200);
+ const findings=Buffer.from((await file.json()).value.findings,'base64').toString('utf8');
+ expect(findings).toMatch(/findings are not in it, \d+ of them CRITICAL or MAJOR/);
+ await runBody(f,assignment,'- F1 to F24000: POLISH, the same nit restated.\nVERDICT: SHIP');
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'flood-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ const told=await opened(f,receipt.conversation);
+ expect(told).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT FIX\./);
+ expect(told).toMatch(/\[loom: this referee ruled SHIP, but its findings file left out \d+ CRITICAL or MAJOR findings \(F\d+/);
+ const ruled=f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get();
+ expect(ruled).toEqual({ruling:'FIX',verdict:'BLOCKING'});
+});
 /** A referee's job, asked and claimed, with its sealed handoff: the inbox row the worker's fetch reads. */
 async function claimedReferee(f:F,id:string){
  const input=await oversizedReferee(f);

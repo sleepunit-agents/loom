@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
+import { findingNames, refereeLeftBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNotNull, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
@@ -371,8 +372,14 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     let answer:string|undefined,unreadable=false;
     if(before?.answer){try{answer=await service.key.open(before.answer);}catch{unreadable=true;}}
     const loop=loopRequest(cv)?.loop,referee=loop?.kind==='referee';
-    const ending:FrozenEnding=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
+    const given:FrozenEnding=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
       :unreadable?{verdict:'NONE',reason:FROZEN_ANSWER_UNREADABLE}:frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db),referee);
+    // A referee cannot clear findings it was not given: when its file left out a CRITICAL or MAJOR finding (review-brief.ts,
+    // refereeFindings), its SHIP is filed as FIX, and the answer relayed says why. The findings are loom's as when the
+    // referee was asked (no review round can start while it runs); one that outlived the keep time since is not held.
+    const unseen=referee&&given.verdict==='SHIP'&&target.change?refereeLeftBlocking(await heldFindings(db,service.key,target.change,service.now())):[];
+    const ending:FrozenEnding=unseen.length?{verdict:'FIX'}:given;
+    if(unseen.length&&answer!==undefined)answer=`[loom: this referee ruled SHIP, but its findings file left out ${unseen.length} CRITICAL or MAJOR finding${unseen.length===1?'':'s'} (${findingNames(unseen)}), which it could not rule on. Loom files its ruling as FIX.]\n\n${answer}`;
     const verdict=storedVerdict(ending.verdict);
     // What the loop keeps of the round: who reviewed (the harness the job ran on), and the findings loom counted in a
     // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.

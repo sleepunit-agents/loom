@@ -346,7 +346,7 @@ describe('the findings loom gives a referee', () => {
     round(5, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', family: 'gemini' });
     round(6, { verdict: 'BLOCKING', critical: 1, family: 'claude', openFindings: await sealed(['- CRITICAL three']) });
     const held = await heldFindings(db, key, id, at);
-    expect(held).toEqual({ expired: [], findings: [{ n: 1, step: 3, family: 'codex', line: '- MAJOR one' }, { n: 2, step: 3, family: 'codex', line: '- MAJOR two' }, { n: 3, step: 6, family: 'claude', line: '- CRITICAL three' }] });
+    expect(held).toEqual({ expired: [], findings: [{ n: 1, step: 3, family: 'codex', line: '- MAJOR one', blocking: true }, { n: 2, step: 3, family: 'codex', line: '- MAJOR two', blocking: true }, { n: 3, step: 6, family: 'claude', line: '- CRITICAL three', blocking: true }] });
     // Past the household's keep time for words, loom says it no longer holds them, rather than passing them over in silence.
     expect((await heldFindings(db, key, id, '2027-06-01T00:00:00.000Z')).expired).toEqual([FINDINGS_EXPIRED(3), FINDINGS_EXPIRED(6)]);
   });
@@ -357,7 +357,7 @@ describe('the findings loom gives a referee', () => {
     round(2, { verdict: 'BLOCKING', major: 1, family: 'codex', openFindings: await sealed(['- MAJOR also before it']) });
     round(3, { kind: 'referee', verdict: 'CLEAR', ruling: 'SHIP', family: 'gemini' });
     round(4, { verdict: 'BLOCKING', major: 1, family: 'codex', openFindings: await sealed(['- MAJOR after the push']) });
-    expect((await heldFindings(db, key, id, at)).findings).toEqual([{ n: 1, step: 4, family: 'codex', line: '- MAJOR after the push' }]);
+    expect((await heldFindings(db, key, id, at)).findings).toEqual([{ n: 1, step: 4, family: 'codex', line: '- MAJOR after the push', blocking: true }]);
   });
 });
 
