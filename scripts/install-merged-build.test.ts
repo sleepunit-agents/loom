@@ -13,6 +13,7 @@ function example(schema=1) {
   const host={
     inspect:vi.fn(async()=>({...state})),
     backup:vi.fn(async()=>{events.push('backup');}),
+    stage:vi.fn(async(name:Host)=>{expect(gated).toBe(false);events.push('stage '+name);}),
     activate:vi.fn(async(name:Host,build:string)=>{expect(gated).toBe(true);events.push('install '+name);state[name]=build;if(name==='household')state.schema=schema;}),
     rollback:vi.fn(async(name:Host,build:string)=>{expect(gated).toBe(true);events.push('restore '+name);state[name]=build;}),
   };
@@ -32,7 +33,7 @@ function example(schema=1) {
 }
 it('backs up, installs and verifies both hosts inside the drain',async()=>{
   const x=example();expect(await x.run()).toEqual({status:'installed',before:x.before,after:{schema:1,household:target,one:target}});
-  expect(x.events).toEqual(['backup','prepare','record','install household','install one']);
+  expect(x.events).toEqual(['backup','prepare','stage household','stage one','record','install household','install one']);
   expect(x.migration.rehearse).not.toHaveBeenCalled();
 });
 it('restores both prior code builds after a partial switch and verifies the result',async()=>{
@@ -96,4 +97,10 @@ it('validates the installed program file with the selected build and rejects a d
     writeFileSync(config,JSON.stringify({database:'/db',format:2}));
     await expect(validateTargetProgram(home,home,'/db')).resolves.toBeUndefined();
   }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it('keeps both hosts running their previous builds when worker staging fails',async()=>{
+  const x=example();x.host.stage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('stage'));
+  await expect(x.run()).rejects.toThrow('stage');
+  expect(x.host.activate).not.toHaveBeenCalled();expect(x.host.rollback).not.toHaveBeenCalled();
 });

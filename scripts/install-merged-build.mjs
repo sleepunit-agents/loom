@@ -70,7 +70,8 @@ function hostPorts(adapter,databasePath){
       }
       return state;
     },
-    activate:(host,target,checkout)=>call('install',host,target,checkout),
+    stage:(host,target,checkout)=>call('stage',host,target,checkout),
+    activate:(host,target)=>call('activate',host,target),
     rollback:(host,target)=>call('switch-code',host,target),
   };
 }
@@ -105,6 +106,9 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
     if(answer==='pending'||answer==='denied')return finish(answer,before);
     if(answer!=='allowed')throw Error('Owner decision unavailable');
   }
+  for(const name of hosts){
+    if(before[name]!==target)await host.stage(name,target,checkout);
+  }
   return drain(async()=>{
     if(!matches(before,await host.inspect(true)))throw Error('Installed build changed while preparing');
     await validate();
@@ -117,7 +121,7 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       for(const name of hosts){
         if(before[name]===target)continue;
         attempted.push(name);
-        await host.activate(name,target,checkout);
+        await host.activate(name,target);
       }
       const after=await host.inspect(true);
       if(!matches(after,{schema,household:target,one:target}))throw Error('Installed build or schema differs from target');
