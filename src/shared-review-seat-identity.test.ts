@@ -81,8 +81,11 @@ async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','c
  // The build session is alive: its worker keeps hearing from it while the test's clock moves on.
  const alive=()=>db.update(s.jobs).set({heardAt:now()}).where(eq(s.jobs.state,'running')).run();
  const ask=(input:Record<string,unknown>,id:string,token=buildToken)=>(alive(),f.call('review',{clientId:id,label:'Review my pull request',target:{change:'acme/app#3',head:head()},contract:CONTRACT,...input},id,token));
+ /** The owner's own thread asks the review: a high tier (two seats) is an owner's choice, never a build session's (t-2483).
+  * Its job runs again in the author's family for the ask, then ends, so the seats are placed as the build session's were. */
+ const ownerAsk=async(input:Record<string,unknown>,id:string)=>{db.update(s.jobs).set({state:'running',endedAt:null,harness:'claude',model:'author'}).where(eq(s.jobs.id,'job')).run();const asked=await ask(input,id,bodyCredentials.body);db.update(s.jobs).set({state:'done',endedAt:now()}).where(eq(s.jobs.id,'job')).run();return asked;};
  const op=async(name:string,input:unknown,id:string,token=buildToken)=>{alive();const r=await root.http.request('/api/'+name.replace('.','/'),{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({input,id})});return {status:r.status,body:await r.json() as {value?:Record<string,unknown>;message?:string}};};
- return {...f,now,next,runtime,build,push,put,head,ask,op,alive};
+ return {...f,now,next,runtime,build,push,put,head,ask,ownerAsk,op,alive};
 }
 type F=Awaited<ReturnType<typeof fixture>>;
 
@@ -129,7 +132,7 @@ it('keeps a caller id ending in #2 separate from a later high-tier second seat',
  const oldPlace=f.root.services.conversations.conversation(old.receipt.conversation).place;
  f.push();
  const contract='A distinct contract for the new high-tier review.';
- const asked=await f.ask({tier:'high',contract},'collision');
+ const asked=await f.ownerAsk({tier:'high',contract},'collision');
  expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
  const receipt=(await asked.json()).value as {conversation:string;item:string;second:{conversation:string;item:string}};
  expect(receipt.second.conversation).not.toBe(old.receipt.conversation);
@@ -138,10 +141,10 @@ it('keeps a caller id ending in #2 separate from a later high-tier second seat',
  expect(f.root.services.conversations.conversation(old.receipt.conversation).place).toBe(oldPlace);
  const second=f.db.select().from(s.inbox).where(eq(s.inbox.id,receipt.second.item)).get()!;
  expect(second.conversation).toBe(receipt.second.conversation);
- expect(JSON.parse(second.sourceId!)).toEqual(['build-job','collision',2]);
+ expect(JSON.parse(second.sourceId!)).toEqual(['job','collision',2]);
  const words=await f.key.open(Buffer.from(handoffEnvelope(second.words)!.cipher,'base64'));
  expect(words).toContain(contract);expect(words).not.toContain(CONTRACT);
- const retry=await f.ask({clientId:'collision',tier:'high',contract},'collision-retry');
+ const retry=await f.ownerAsk({clientId:'collision',tier:'high',contract},'collision-retry');
  expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(receipt);
  // Both seats reach the worker with their own brief, including dispatcher receipt lookup.
  f.clock.advance(60_000);f.alive();
@@ -155,11 +158,11 @@ it('refuses a second-seat receipt pointing to a different request without changi
  const f=await fixture();
  const old=await round(f,{},blocking(2),'unrelated');
  f.push();
- const asked=await f.ask({tier:'high'},'paired');expect(asked.status).toBe(200);
+ const asked=await f.ownerAsk({tier:'high'},'paired');expect(asked.status).toBe(200);
  const receipt=(await asked.json()).value as {second:{item:string}};
  f.db.update(s.inbox).set({conversation:old.receipt.conversation,seq:999}).where(eq(s.inbox.id,receipt.second.item)).run();
  const before=f.db.select().from(s.inbox).all();
- const retry=await f.ask({clientId:'paired',tier:'high'},'paired-retry');expect(retry.status).toBe(409);
+ const retry=await f.ownerAsk({clientId:'paired',tier:'high'},'paired-retry');expect(retry.status).toBe(409);
  expect(f.db.select().from(s.inbox).all()).toEqual(before);
 });
 
@@ -168,9 +171,9 @@ it('refuses an occupied second-seat source before reusing another conversation\'
  const old=await round(f,{},blocking(2),'occupied');
  f.push();
  const item=f.db.select().from(s.inbox).where(eq(s.inbox.conversation,old.receipt.conversation)).get()!;
- f.db.update(s.inbox).set({sourceId:JSON.stringify(['build-job','new-request',2])}).where(eq(s.inbox.id,item.id)).run();
+ f.db.update(s.inbox).set({sourceId:JSON.stringify(['job','new-request',2])}).where(eq(s.inbox.id,item.id)).run();
  const before=f.db.select().from(s.inbox).all(),conversations=f.db.select().from(s.conversations).all();
- const asked=await f.ask({tier:'high'},'new-request');expect(asked.status).toBe(409);
+ const asked=await f.ownerAsk({tier:'high'},'new-request');expect(asked.status).toBe(409);
  expect(f.db.select().from(s.inbox).all()).toEqual(before);
  expect(f.db.select().from(s.conversations).all()).toEqual(conversations);
 });
@@ -417,16 +420,16 @@ it('retains each escalation retry key when two prepared requests deduplicate ont
 });
 it('keeps both normal high-tier review receipts across key rotation',async()=>{
  const f=await fixture();
- const asked=await f.ask({tier:'high'},'rotation-original');expect(asked.status).toBe(200);
+ const asked=await f.ownerAsk({tier:'high'},'rotation-original');expect(asked.status).toBe(200);
  const receipt=(await asked.json()).value;expect(receipt.second).toBeDefined();
  vi.spyOn(f.root.services.comms!.key,'hash').mockReturnValue('rotated-key-digest');
- const retry=await f.ask({tier:'high',clientId:'rotation-original'},'rotation-retry');
+ const retry=await f.ownerAsk({tier:'high',clientId:'rotation-original'},'rotation-retry');
  expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(receipt);
- expect((await f.ask({tier:'high',clientId:'rotation-original',contract:'Different'},'rotation-changed')).status).toBe(409);
+ expect((await f.ownerAsk({tier:'high',clientId:'rotation-original',contract:'Different'},'rotation-changed')).status).toBe(409);
 });
 it('answers an exact retry of a request filed before the upgrade, both seats, from its household-keyed digest (F2, F10)',async()=>{
  const f=await fixture();
- const asked=await f.ask({tier:'high'},'legacy-original');expect(asked.status).toBe(200);
+ const asked=await f.ownerAsk({tier:'high'},'legacy-original');expect(asked.status).toBe(200);
  const receipt=(await asked.json()).value;expect(receipt.second).toBeDefined();
  // A loom before schema 60 stored the household-keyed digest of the request. Stand one in for the key and capture
  // the text it is asked to digest.
@@ -435,21 +438,21 @@ it('answers an exact retry of a request filed before the upgrade, both seats, fr
  const items=[receipt.item,receipt.second.item];
  const original=f.db.select().from(s.inbox).where(eq(s.inbox.id,items[0])).get()!.reviewRequestHash;
  for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:'unrelated'}).where(eq(s.inbox.id,item)).run();
- expect((await f.ask({tier:'high',clientId:'legacy-original'},'legacy-capture')).status).toBe(409);
+ expect((await f.ownerAsk({tier:'high',clientId:'legacy-original'},'legacy-capture')).status).toBe(409);
  // The request's own text, as the receipt check digests it (not the operation's call-id digest).
  const text=seen.find(one=>one.startsWith('{"clientId":"legacy-original"'))!;expect(text).toBeDefined();
  const digest=(parent:string)=>createHash('sha256').update(JSON.stringify(['loom-review-request-v2',parent,JSON.parse(text)])).digest('hex');
- expect(original).toBe(digest('build-job'));
+ expect(original).toBe(digest('job'));
  f.db.update(s.inbox).set({reviewRequestHash:digest('another-job')}).where(eq(s.inbox.id,items[0])).run();
- expect((await f.ask({tier:'high',clientId:'legacy-original'},'foreign-digest')).status).toBe(409);
+ expect((await f.ownerAsk({tier:'high',clientId:'legacy-original'},'foreign-digest')).status).toBe(409);
  const unscoped=createHash('sha256').update('loom-review-request-v1\0'+text).digest('hex');
  for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:unscoped}).where(eq(s.inbox.id,item)).run();
- expect((await f.ask({tier:'high',clientId:'legacy-original'},'unscoped-retry')).status).toBe(200);
+ expect((await f.ownerAsk({tier:'high',clientId:'legacy-original'},'unscoped-retry')).status).toBe(200);
  for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:'keyed:'+text}).where(eq(s.inbox.id,item)).run();
- const retry=await f.ask({tier:'high',clientId:'legacy-original'},'legacy-retry');
+ const retry=await f.ownerAsk({tier:'high',clientId:'legacy-original'},'legacy-retry');
  expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);expect((await retry.json()).value).toEqual(receipt);
  // Under the same key, other inputs are still other inputs.
- expect((await f.ask({tier:'high',clientId:'legacy-original',contract:'Different'},'legacy-changed')).status).toBe(409);
+ expect((await f.ownerAsk({tier:'high',clientId:'legacy-original',contract:'Different'},'legacy-changed')).status).toBe(409);
 });
 it('never takes a card a body filed with a stop card\'s words for the loop\'s escalation receipt (F5)',async()=>{
  // The digest that names a request does not depend on the household: learn it from a real stop card in one household.
