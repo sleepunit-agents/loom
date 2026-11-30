@@ -9,8 +9,16 @@ it('approvals: whether it can be big, what it flags itself for, how it is named,
     flags: ['new approval'],
     linkKey: null,
     references: {},
-    actions: {},
+    actions: { approve: 'approvals.answer', refuse: 'approvals.answer', always: 'approvals.always' },
   });
+});
+
+it('approvals: tells the board which request was answered, by its id and nothing else', () => {
+  for (const action of ['approve', 'refuse', 'always']) {
+    const detail = definition.actions[action].detail;
+    expect(detail.parse({ approval: 'a-1' })).toEqual({ approval: 'a-1' });
+    for (const bad of [{}, { approval: 'two words' }, { approval: 'a-1', reason: 'no' }, { approval: '' }]) expect(() => detail.parse(bad), JSON.stringify(bad)).toThrow();
+  }
 });
 
 it('approvals: its state is one of pending, answered, rules and notices, pending by default, and nothing else', () => {

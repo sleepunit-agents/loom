@@ -11,7 +11,7 @@ import { memberOperation } from '../data/operation';
 import { inboxPageSize, inboxSelection, retainedInboxItem, useInboxItemWords, useInboxSelection } from '../pieces/attention/inbox-query';
 import { useDeadline } from '../pieces/comms/use-deadline';
 import { currentNotices, errorsFolder, folderWords, from, noticeFolder, rows, stateWord, volumeWords, type InboxItem } from '../pieces/inbox-view/model';
-import { Action, Actions, Chip, Excerpt, Few, Lead, More, Loading, Note, Problem, Row, Rows, State, Time, Unavailable, useOwnFlag, words, type Act, type Params, type Raise, type Tone, Input } from './brick-kit';
+import { Action, Actions, Chip, Empty, Excerpt, Few, Lead, More, Loading, Note, Problem, Row, Rows, State, Time, Unavailable, useOwnFlag, words, type Act, type Params, type Raise, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
 
 const folders: readonly (readonly [string, string])[] = [...folderWords, errorsFolder];
@@ -38,12 +38,13 @@ export function Inbox({ params, form, act, raise }: { params: Params; form: Form
   const results = { status: 'live' as const, results: data.results };
   const failed = currentNotices(results, true).length;
   const count = (id: string) => (id === errorsFolder[0] ? failed : data.folders[id as (typeof folderWords)[number][0]]);
-  if (form === 'compact') return <p className="board-brief">{data.folders.needs} need you · {data.folders.alerts} alerts · {data.folders.fyi} FYI · {data.folders.answered} answered</p>;
-
   const items = folder === errorsFolder[0] ? [] : rows({ status: 'live', items: stored.map((row) => retainedInboxItem(row, now)) }, folder, '');
   const notices = noticeFolder(folder) ? currentNotices(results, folder === errorsFolder[0]) : [];
   const entries = [...items.map((row) => ({ at: row.at, id: row.id, row, notice: undefined })), ...notices.map((notice) => ({ at: notice.at, id: 'notice:' + notice.id, row: undefined, notice }))]
     .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  // Nothing in the folder, and nothing the member typed or paged to: the board folds the brick away until something arrives.
+  if (!entries.length && !search.trim() && page === 0 && !error) return <Empty>No items here.</Empty>;
+  if (form === 'compact') return <p className="board-brief">{data.folders.needs} need you · {data.folders.alerts} alerts · {data.folders.fyi} FYI · {data.folders.answered} answered</p>;
   /** A row's line as the Inbox's list says it: its approval's plain title, its own words, or who it is from. A
    * quiet item is one line. */
   const title = (row: InboxItem) => {

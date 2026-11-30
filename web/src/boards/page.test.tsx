@@ -232,6 +232,50 @@ describe('the board', () => {
   });
 });
 
+describe('a brick with nothing to show (docs/specs/boards.md, "The page")', () => {
+  const pending = { id: 'ap-4', kind: 'command', target: 'pond/pump', actingFor: 'sam', operation: null, what: 'Drain the pond', why: 'It leaks.', agent: 'art', project: 'pond', member: null,
+    conversation: null, state: 'pending', ask: '', ifYes: '', ifNo: '', details: '', changeSummary: null, askedAt: '2026-11-27T10:00:00Z', decidedBy: null, expiresAt: null };
+  const approval = (over?: Partial<Made>) => placed('approval', { approval: 'ap-4' }, { canBeBig: false, ...over });
+  const shown = () => articles().filter((a) => !a.props.hidden);
+  const gone = { status: 'live', data: { approvals: [], approvalRecord: [] } };
+  it('folds out of the layout, still drawn and unseen, and the rest are laid out as if it were not there', async () => {
+    f.answers.InlineApproval = gone;
+    await one([ticket({ big: true }), approval()]);
+    expect(shown().map((a) => a.props['data-form'])).toEqual(['primary']);
+    const blank = articles().filter((a) => a.props.hidden);
+    expect(blank).toHaveLength(1);
+    expect(text(blank[0])).toContain('This approval is gone.');
+    // Alone, the big one takes its ideal width, as a board of one does.
+    expect(shown()[0].props.style.width).toBeLessThan(1200);
+    expect(chips()).toEqual([]);
+  });
+  it('comes back by itself when it has something to show again, and folds again when it has not', async () => {
+    f.answers.InlineApproval = gone;
+    await one([ticket({ big: true }), approval()]);
+    await feed({ answers: { ...f.answers, InlineApproval: { status: 'live', data: { approvals: [pending], approvalRecord: [] } } } });
+    expect(shown().map((a) => a.props['data-form'])).toEqual(['primary', 'side']);
+    expect(text(shown()[1])).toContain('Drain the pond');
+    await feed({ answers: { ...f.answers, InlineApproval: { status: 'live', data: { approvals: [{ ...pending, state: 'expired' }], approvalRecord: [] } } } });
+    expect(shown().map((a) => a.props['data-form'])).toEqual(['primary']);
+  });
+  it('is no attention chip while it is folded away', async () => {
+    f.answers.InlineApproval = gone;
+    const root = await one([ticket({ big: true }), approval({ flagged: true })]);
+    expect(root.findAll((n) => n.props['data-ruler'] === 'chip')).toEqual([]);
+  });
+  it('says one short line when every brick on the board has nothing to show, and none while one has', async () => {
+    f.answers.InlineApproval = gone;
+    f.answers.BrickApprovals = { status: 'live', data: { approvals: [], approvalRecord: [] } };
+    const line = () => tree!.root.findAll((n) => n.props.className === 'boards-empty').map(text);
+    await one([approval(), placed('approvals', { state: 'pending' })]);
+    expect(shown()).toEqual([]);
+    expect(line()).toEqual(['Nothing to show here right now.']);
+    await feed({ answers: { ...f.answers, InlineApproval: { status: 'live', data: { approvals: [pending], approvalRecord: [] } } } });
+    expect(shown()).toHaveLength(1);
+    expect(line()).toEqual([]);
+  });
+});
+
 describe('maximize', () => {
   const control = (a: Node) => a.findAll((n) => n.props.className === 'board-maximize');
   it('a small placement whose brick can be big has the control, and it asks for that placement', async () => {

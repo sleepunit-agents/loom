@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { useDataQuery } from '../data/graphql';
 import { unfiledPageSize, workUnfiledQuery } from '../pieces/work/query';
-import { Action, Few, Loading, More, Note, Problem, Row, Rows, State, type Act, type Tone } from './brick-kit';
+import { Action, Few, Loading, More, Empty, Note, Problem, Row, Rows, State, type Act, type Tone } from './brick-kit';
 import { Pick, useTaskChoices, useTaskCommand } from './bricks-work';
 import type { Form } from './layout';
 
@@ -21,8 +21,8 @@ export function Unfiled({ form, act }: { form: Form; act: Act }) {
   if (read.status !== 'live' || !read.data) return <Note>Unfiled tickets are unavailable.</Note>;
   const all = read.data.unfiled ?? [], rows = all.slice(0, unfiledPageSize);
   const total = `${all.length > unfiledPageSize ? `More than ${unfiledPageSize}` : rows.length || 'No'} unfiled ticket${rows.length === 1 ? '' : 's'}`;
+  if (!rows.length) return <Empty>No unfiled tickets. Every ticket you can see belongs to a project.</Empty>;
   if (form === 'compact') return <p className="board-brief">{total}</p>;
-  if (!rows.length) return <Note>No unfiled tickets. Every ticket you can see belongs to a project.</Note>;
   const file = async (id: string, project: string) => { if (project && await run('project', { action: 'edit', id, input: { project } })) setFiling(undefined); };
   return (
     <>

@@ -160,6 +160,8 @@ const record: Rec[] = [
 ];
 const approvalsView = (list: Card[]) => ({ approvals: list, approvalRules: [{ kind: 'merge', scope: 'project:garden', person: '', tier: 'do', setBy: 'alex', setAt: ago(4490) }],
   approvalNotices: [], approvalRecord: record });
+/** The pending list: the requests, and whether loom says the member may answer (and what an opened card reads). */
+const waiting = (list: Card[], access: object = owner) => ({ BrickApprovals: approvalsView(list), WorkAnswerOwner: access, WorkViewer: viewer, ApprovalChange: { changes: [] } });
 const rules = [
   { kind: 'merge', scope: 'project:garden', person: '', tier: 'do', setBy: 'alex', setAt: ago(4490) },
   { kind: 'command', scope: '*', person: '', tier: 'ask', setBy: 'alex', setAt: ago(40000) },
@@ -229,11 +231,15 @@ export const scenes: BrickScenes[] = [
     { name: 'unavailable', params: { item: 'in-gone' }, data: { ...question(beds), InboxItem: 'offline' }, only: ['side'] },
   ] },
   { brick: 'approvals', scenes: [
-    { name: 'default', params: { state: 'pending' }, data: { BrickApprovals: approvalsView(cards) } },
+    { name: 'default', params: { state: 'pending' }, data: waiting(cards) },
+    // A row opened in place: the request whole, with Allow and Deny under it (t-2480).
+    { name: 'opened', params: { state: 'pending' }, data: waiting([measuringCard, shell, dangerous]), press: ['Turn Measuring on'], only: ['primary', 'side'] },
     { name: 'answered', params: { state: 'answered' }, data: { BrickApprovals: approvalsView(cards) }, only: ['primary', 'side'] },
-    { name: 'empty', params: { state: 'pending' }, data: { BrickApprovals: { approvals: [], approvalRules: [], approvalNotices: [], approvalRecord: [] } } },
-    { name: 'flagged', params: { state: 'pending' }, data: { BrickApprovals: approvalsView(cards) }, flag: 'New approval', only: ['side', 'compact'] },
-    { name: 'unavailable', params: { state: 'pending' }, data: { BrickApprovals: 'offline' }, only: ['side'] },
+    // Nothing waits: the brick is Empty, which a board folds away; drawn alone it is its one line.
+    { name: 'empty', params: { state: 'pending' }, data: waiting([]) },
+    { name: 'not-yours-to-answer', params: { state: 'pending' }, data: waiting(cards, notOwner), only: ['side'] },
+    { name: 'flagged', params: { state: 'pending' }, data: waiting(cards), flag: 'New approval', only: ['side', 'compact'] },
+    { name: 'unavailable', params: { state: 'pending' }, data: { ...waiting(cards), BrickApprovals: 'offline' }, only: ['side'] },
     { name: 'rules', params: { state: 'rules' }, data: { BrickApprovalRules: { approvals: cards.map(({ id, state }) => ({ id, state })), approvalRules: rules } } },
     { name: 'no-rules', params: { state: 'rules' }, data: { BrickApprovalRules: { approvals: [], approvalRules: [] } }, only: ['primary', 'side'] },
     { name: 'notices', params: { state: 'notices' }, data: { BrickApprovalNotices: { approvals: cards, approvalNotices: notices, approvalRecord: record } } },

@@ -457,6 +457,16 @@ ids, making it with `comms.open` if it does not exist.
   how many are folded ("3 more"). The exact rule is the design
   pass's to write. Fixed here: it is pure, it reads only rank, fit and area, and the same input always gives the same
   output. A board with an empty title is headed by the name of its big brick, or of its first placement if none is big, without the reference; it has no heading if it has no placements.
+- **A brick with nothing to show (2026-11-30, t-2481).** The owner: "blank bricks should close themselves or vanish
+  or whatever. at least not show." A brick whose body draws the kit's `Empty` (an empty list, a record that is gone
+  or over) folds out of the board: the layout is worked out as if it were not there, so the others take its room, and
+  it has no folded chip and no attention chip. It is not removed: its placement stays on the board record and its
+  body stays drawn, unseen (`hidden`), so its live reads go on and it comes back by itself, in the form it was last
+  drawn in, the moment it draws something else. Nothing is written to loom either way. When every brick on the board
+  shown has nothing to show, the board says one line, "Nothing to show here right now.", in place of empty frames. A
+  brick still loading says "Loading…" and, after 8 s, "Still loading: loom is slow to answer. This fills in when it
+  does." (`LOADING_BOUND_MS`): one line that says why, never a bare frame; it is not folded, because a brick that is
+  slow is not one with nothing to show. A body that fails is the placement's own concern ("Adding a brick").
 - **Motion.** Placements are keyed by id. One that appears enters, one that goes leaves, the rest move to their new
   rectangles without being redrawn. The page reads the board's `revision` with its placements and applies each
   revision's differences in one step, so everything that changed in one revision starts moving in the same frame. With reduced motion set, changes apply without
@@ -757,7 +767,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `approval` | `approval`: approval id | `approve {}`, `refuse {}`, each after `approvals.answer` took the answer; a reason for denying goes to `approvals.answer` and never to the board. `always {}`, after `approvals.always` took the standing answer | the approval id |
 | `session` | `session`: conversation id | `stop {}`, by `runtime.jobStop` | the conversation id |
 | `inbox` | `folder`: one of `needs`, `alerts`, `answered`, `fyi`, `all`, `errors`, default `needs` (what waits on the member). No record reference | `read {}`, by `inbox.read`; `dismissResult {}`, by `inbox.dismissResult` | none |
-| `approvals` | `state`: `pending`, `answered`, `rules` (the standing rules) or `notices` (the reported steps), default `pending`. No record reference | none: a request is answered in its `approval` brick, and a standing rule is made, changed or removed by asking the agent | none |
+| `approvals` | `state`: `pending`, `answered`, `rules` (the standing rules) or `notices` (the reported steps), default `pending`. No record reference | since 2026-11-30 (t-2480), in `pending` only: `approve {approval}`, `refuse {approval}`, each after `approvals.answer` took the answer, and `always {approval}`, after `approvals.always` took the standing answer, from a row opened in place; `approval` is the request's id. A standing rule is made, changed or removed by asking the agent | none |
 | `ticket`, added 2026-11-27 | as above | also `edit {}`, `link {type}`, `unlink {type}`, each the `tasks.command` action of that name; `type` is `blocks` or `parent-child` | as above |
 | `lanes`, added 2026-11-27 | as above | `pause {}`, `resume {}`, each after `work.setProjectClaims` took it | none |
 | `new-ticket` | `project`: project id | `create {}`, by `tasks.command` `create` | none |
@@ -802,7 +812,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `approval` | no: the page has a primary form for it, with the record's history, but the catalogue does not let it be big, so a board draws it side or compact | never: being on the board is the flag |
 | `session` | yes: its state, the tools it has used, how it ended, and, as a conversation the member was not in (changed 2026-11-28, "A session as a conversation"): what it was asked as the asker's message; the agent's own words as its messages and its readable reasoning folded quietly, between its runs of tool steps, each run folded under one "N steps" line; its report as the last message once a handed-off session has one; and "Why it failed" (the plain words loom builds from the failed job's fixed reason, `JobRecord.failedWhy`, docs/runtime/worker.md "Why a job failed") ending a failed one, whose last run, holding the `Harness` step with what the harness itself last said, starts open; "Its steps are no longer kept." once they are past their keep time and deleted | it finishes, it fails, it is stopped by someone else |
 | `inbox` | yes: every folder's count, and up to fifty of the folder's items newest first, each with its words as a chip that places its `question` brick, who asked, when, its state, read or unread, and Mark read on an unread one; the outcomes of the member's own actions where the Inbox lists them, each with Dismiss; Newer and Older for a longer folder. Small: the folder's count and its first four items as chips. Folded: one line of counts | more waits on the member than before (the count of `needs` goes up) |
-| `approvals` | yes: every pending request oldest first, or every answered one newest first, each with its title as a chip that places its `approval` brick, its state, kind, agent, project, when it was asked, why, what it allows and, once answered, who answered; or every standing rule with what it covers, which kind of request, for whom, its answer and who set it when; or the reported steps newest first, the first fifty, each with the agent, kind, target and when. Small: the count and the first four (as chips where they are requests). Folded: one line of counts | a new request is waiting (the count of pending goes up), in every state |
+| `approvals` | yes (since 2026-11-30, `pending` is what waits on the member: see "List and single" under "Adding a brick"): every pending request oldest first, or every answered one newest first, each with its title as a chip that places its `approval` brick, its state, kind, agent, project, when it was asked, why, what it allows and, once answered, who answered; or every standing rule with what it covers, which kind of request, for whom, its answer and who set it when; or the reported steps newest first, the first fifty, each with the agent, kind, target and when. Small: the count and the first four (as chips where they are requests). Folded: one line of counts | a new request is waiting (the count of pending goes up), in every state |
 | `ticket`, added 2026-11-27 | yes: also its description, its linked tickets with their titles, and the Edit and Links forms; small, its priority, who filed it, why it closed and its links as chips | as above; an edit or a link flags nothing |
 | `ticket`, added later on 2026-11-27 | yes: also its pull requests, each a `pull` chip with its title and state; the conversation it was filed from; and two sections opened on a press, Reviews (loom's rounds and GitHub's reviews, newest first) and Story (what agents posted about it, newest first), each read only when opened, thirty at a time; small, its pull requests as `pull` chips by number | as above |
 | `lanes`, added 2026-11-27 | yes: also how many of the project's questions wait on the member, and each agent's new claims with pause and resume | never |
@@ -1105,7 +1115,10 @@ it in the desktop's words.
     fixed line. While a call is in flight every control is disabled and a second press is dropped.
   - **Answered.** Once the request no longer waits, whoever answered it, the brick shows the state and who
     answered, and no control. The compact form is one line with no control in any state, and does not ask loom
-    whether the member may answer.
+    whether the member may answer. Since 2026-11-30 (t-2481) a request that is gone (or was never readable: the same
+    line for both), expired, or withdrawn with no word of why is the kit's `Empty` ("This approval is gone.", "This
+    approval expired.", "This approval was withdrawn."), and the board folds it away; one withdrawn with loom's word
+    of why (a merge whose pull request moved on) stays, to say it.
   - **Always.** The desktop's standing answer for a merge ("Always for <project>") is offered where the desktop
     offers it, by the one rule both use (`useStandingAnswer` in `web/src/data/work-approvals.ts`): to a member who
     may answer, for a waiting merge request with a project, made for a member of the household, whose pull request
@@ -1140,7 +1153,9 @@ it in the desktop's words.
   it in" and "Block" by `runtime.workerJoinDecide`, each after asking, which the desktop does not do; loom refuses
   anyone but an owner. Still not on either brick: a folder for one agent, and marking an item read when it is opened.
 - `approvals`: the desktop's own selection (`approvalsQuery`) and its rule for the two lists
-  (`rows` in `web/src/pieces/approval-view/model.ts`). A household change is listed by its title, reason, state and
+  (`rows` in `web/src/pieces/approval-view/model.ts`). Since 2026-11-30 (t-2480) `pending` lists only what the member
+  may answer and answers it in place ("List and single" under "Adding a brick"); its compact form is "N approvals
+  waiting for you", and it flags itself when that count rises. A household change is listed by its title, reason, state and
   agent; who answered it is not said, as on the desktop for a member with no reading of it. Not on the brick: the
   search. Added later on 2026-11-27, the desktop's other two folders, as two more states:
   - `rules`: the standing rules (`approvalRules`), in the order loom gives them, each as the desktop's Rules folder
@@ -1787,6 +1802,38 @@ A brick has one home on each side and is listed once on each side. Adding one to
    `...later(() => import('./bricks-<name>').then((m) => m.<Body>))`.
 5. **Its rows in the two tables above.**
 
+**List and single (2026-11-30, t-2480).** The owner: "what I really wanted was show me all the outstanding
+approvals. then I could click into each, approve, have them vanish from the list." A kind of record that has a
+list brick and a single brick (`approvals` and `approval`; `inbox` and `question`; `tickets` and `ticket`) follows
+the pattern the approvals pair set:
+
+- **The list's default is what waits on the member, and only what the member can act on.** `approvals` in `pending`
+  lists the requests still pending that loom says this member may answer (`useWorkAccess`); a member who may answer
+  none has an empty list. Other states (answered, history) are parameters, never the default.
+- **A row opens in place.** Pressing a row's title (the kit's `Opens`) draws the record whole under it (`Opened`),
+  with the record's own actions, by the same component the single brick draws (`approval-card.tsx`, shared, so the
+  two cannot offer different answers; neither brick imports the other). One row is open at a time. No second brick
+  is placed: placing one beside the list would leave the answered record standing in it. Chips in the row (agent,
+  project) still place their bricks.
+- **An act takes the row away at once.** The row leaves the list, and the count drops, the moment the act is sent
+  (it stays drawn, unseen, so nothing of it is lost); when loom's reading no longer has it, it is gone for good.
+  If loom refuses the act, the row comes back, open, with loom's own words under it and its controls. If the refusal
+  is because the record no longer waits (another member answered it, it was withdrawn), loom's next reading drops it,
+  and the list says once, above the rows, which one left and loom's words, for 12 s (`REFUSED_MS`).
+- **The board is told which record.** The list's actions carry the record's id in their detail (`approve
+  {approval}`), an id loom sent and nobody typed; the single brick's carry nothing, its placement already names it.
+- **Empty folds.** With nothing in it the list is `Empty` and the board folds it away ("The page"); it comes back
+  when something arrives (and flags itself as it always did). The single brick is `Empty` once its record is gone or
+  over with nothing to say (an approval gone, expired, or withdrawn with no word of why).
+
+**`Empty`.** A body with nothing to show draws the kit's `Empty` with its one line ("No approvals are waiting for
+you."). Drawn alone (a suite, the gallery) it is that line; on a board it tells the placement (the kit's `Frame`,
+`empty`), and the page folds the placement out of its layout while it is drawn ("The page"). It is drawn only where
+the whole brick is empty, in every form: never for one empty section of a brick that shows something else, never for
+a search or a page the member chose that came back empty (the inbox's search keeps its "Nothing matches"), and never
+for "unavailable": a read that failed is said, not hidden. Since 2026-11-30: `approvals` (`pending`, `answered` and
+`notices`; `rules` keeps its line on how a rule is made), `approval`, `inbox`, `backlog`, `repository` and `unfiled`.
+
 Nothing else lists the bricks. `src/core/boards/catalogue.test.ts` holds what must be true of every brick and names
 none: the catalogue and the registry hold the same names, each once; every brick has a rectangle for each form it
 has, and one that can be big has a primary one; every parameter that is not a reference has a default; no action's
@@ -1916,6 +1963,7 @@ face made from the agent's colours.
 |---|---|
 | `Lead` | The one line a form is about: the record's own title, or the sentence that says where things stand. |
 | `Note` | A quiet line: a count, an empty list, a reason. `Loading` and `Unavailable` are notes. |
+| `Empty` | The one line of a brick with nothing to show at all; on a board the placement folds away while it is drawn ("The page", "Adding a brick"). |
 | `Problem` | Something that did not work, said where it happened (an alert). |
 | `State` | Where a record stands: a mark and the record's own word. Six tones and no others: neutral, working, waiting (on the member), good, bad, muted. Each brick maps its record's states onto them. |
 | `board-meta` | The line under a lead: state, who, where, when. |
@@ -2511,7 +2559,19 @@ the `rules` and `notices` states (added later on 2026-11-27): each state asks on
 control or handler; the reported steps newest first, the record's reported step and quoted answer among them, the
 first fifty and the rest counted; the small and folded forms, none, loading and unavailable for both; the flag in
 both. `web/src/boards/brick-queries.test.ts`: each state's selection against the generated schema, naming exactly
-its lists. `src/core/boards/bricks/approvals.test.ts`: the four states, `pending` by default, nothing else.
+its lists. `src/core/boards/bricks/approvals.test.ts`: the four states, `pending` by default, nothing else; since
+2026-11-30 its three actions and their detail, the request's id and nothing else. Since 2026-11-30 (t-2480,
+t-2481), `bricks-approvals.test.tsx` also: `pending` lists only what loom says the member may answer (nothing to a
+member who may not; loading while loom has not said; unavailable when it cannot), each row opening in place to Allow
+and Deny; an Allow takes the row off the list and out of the count while it is sent, tells the board `approve` with
+the request's id, and loom's reading then drops it; a Deny of the last one leaves the brick `Empty`; a refusal (409)
+puts the row back with loom's words, says once above the list why one no longer waiting left it, and lets those
+words go after `REFUSED_MS`; the flag on a new request and none on an answer given here. `page.test.tsx`, "a brick
+with nothing to show": an `Empty` brick drawn unseen and left out of the layout, the rest laid out without it, no
+attention chip for it, back when its record returns and folded again when it is over, and the one line when every
+brick is empty. `bricks-loading.test.tsx`: the slow line after `LOADING_BOUND_MS`. The empty lines of `approval`,
+`inbox`, `backlog`, `repository` and `unfiled` are `Empty` in their suites. The gallery has `opened` (a row opened
+in place) and `not-yours-to-answer` for the approvals brick.
 The pull brick's later additions: `web/src/boards/bricks-pull.test.tsx`: when loom last read GitHub and that it
 failed, in the big form only and only where the row is read; loom's reviews asked only once opened, each round
 drawn, none, loading and unavailable, and forgotten on leaving the big form; "Read GitHub again" drawn only where

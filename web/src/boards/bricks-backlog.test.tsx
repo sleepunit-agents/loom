@@ -48,8 +48,9 @@ it('says so when the backlog is empty, shows only the first of a long one, and n
   b.answer(data({ open: [] }));
   await b.draw('backlog', { project: 'garden' }, 'side');
   expect(b.all()).toBe('No tickets in the backlog.');
+  // Empty in every form: the board folds it away until a ticket is in the backlog.
   await b.draw('backlog', { project: 'garden' }, 'compact');
-  expect(b.all()).toBe('No tickets in the backlog');
+  expect(b.all()).toBe('No tickets in the backlog.');
   b.answer(data({ open: Array.from({ length: 40 }, (_, n) => row('t-' + (n + 100), 'Ticket ' + n, 2)) }));
   await b.draw('backlog', { project: 'garden' }, 'side');
   expect(b.placed()).toHaveLength(6);

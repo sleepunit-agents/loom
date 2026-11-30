@@ -74,6 +74,8 @@ const detailIds: Record<string, Record<string, z.ZodString>> = {
   'household.setPortrait': { agent: ref }, // the agent whose portrait changed, an id loom sent and nobody typed (t-2428's brief, 2026-11-28)
   'secrets.setValue': { secret: secretName }, // a secret's name (the owner's ruling, 2026-11-27)
   'secrets.remove': { secret: secretName },
+  // the request a row of the approvals list answered, an id loom sent and nobody typed (t-2480, 2026-11-30)
+  'approvals.approve': { approval: ref }, 'approvals.refuse': { approval: ref }, 'approvals.always': { approval: ref },
 };
 type Detail = { additionalProperties?: boolean; properties?: Record<string, { enum?: unknown[]; pattern?: string }> };
 const pattern = (shape: z.ZodType) => (z.toJSONSchema(shape) as { pattern?: string }).pattern;

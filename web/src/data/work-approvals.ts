@@ -14,7 +14,8 @@ const ownerQuery = 'query WorkAnswerOwner { workAnswerOwner workChangesRefresh m
 /** Whether loom says this member may answer (workAnswerOwner). Anything but a live yes is a no. */
 export function useWorkAccess() {
   const snapshot = useDataQuery<{workAnswerOwner:boolean;workChangesRefresh:boolean;members:RulePerson[]}>(ownerQuery);
-  return {owner:snapshot.status === 'live' && snapshot.data?.workAnswerOwner === true,
+  return {/** Whether loom has said yet: `loading` until it does. */ status:snapshot.status,
+    owner:snapshot.status === 'live' && snapshot.data?.workAnswerOwner === true,
     refresh:snapshot.status === 'live' && snapshot.data?.workChangesRefresh === true,
     members:snapshot.status === 'live' && snapshot.data?.workAnswerOwner === true ? snapshot.data?.members ?? [] : []};
 }
