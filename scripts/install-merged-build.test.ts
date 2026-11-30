@@ -161,3 +161,18 @@ it('reports independent host observations when verification of the completed cod
   expect(await x.run()).toMatchObject({status:'owner-required',after:{household:'unverified',one:old},recovery:{household:'rollback completed, verification failed'}});
   expect(x.lease.verified).not.toHaveBeenCalled();
 });
+
+it('releases admission and removes the reservation if the migration Allow spend throws before host changes',async()=>{
+  const x=example(2);
+  x.migration.authorize.mockImplementation(async({reserve})=>{
+    if(reserve){reserve();throw Error('Approval transaction rolled back');}
+    return 'allowed';
+  });
+  await expect(x.run()).rejects.toThrow('Approval transaction rolled back');
+  expect(x.events.slice(-2)).toEqual(['record','unmark']);
+  expect(x.lease.beginMutation).toHaveBeenCalledOnce();
+  expect(x.lease.verified).toHaveBeenCalledOnce();
+  expect(x.host.quiesce).not.toHaveBeenCalled();
+  expect(x.host.activate).not.toHaveBeenCalled();
+  expect(x.migration.apply).not.toHaveBeenCalled();
+});

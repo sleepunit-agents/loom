@@ -64,3 +64,25 @@ echo "{\\"build\\":\\"$build\\",\\"servicesActive\\":true}"
     expect(JSON.parse(readFileSync(join(dir,r.id,'result.json'),'utf8'))).toMatchObject({status:'failed',after:{household:home,one:worker}});
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it.each(['lost result','partial rollback'])('reports recovery in the owner wake after %s',async mode=>{
+  const dir=mkdtempSync(join(tmpdir(),'install-reserved-'));
+  try{
+    const r={id:'request',number:3,head:'a'.repeat(40)}, target='b'.repeat(40), outcome=[];
+    const watch={installOwnerPresent:()=>true,installReviewPresent:()=>true,
+      reportInstall:(_db,_r,status,words)=>outcome.push({status,words})};
+    const install=async({evidenceDirectory})=>{
+      writeFileSync(join(evidenceDirectory,'install-started'),target+'\n');
+      if(mode==='lost result')throw Error('Lost recovery response');
+      return {status:'owner-required',before:{household:r.head,one:r.head},after:{household:r.head,one:target},
+        recovery:{household:'rollback completed',one:'activation uncertain'}};
+    };
+    const pull=async()=>({state:'MERGED',baseRefName:'next',headRefOid:r.head,mergedAt:new Date().toISOString(),mergeCommit:{oid:target}});
+    await processInstall({},r,{state:dir},pull,install,watch);
+    expect(outcome[0].status).toBe('owner-required');
+    if(mode==='lost result')expect(outcome[0].words).toContain('Review the host journal and admission state');
+    else expect(outcome[0].words).toContain('Recovery: household rollback completed, one activation uncertain.');
+    await processInstall({},r,{state:dir},()=>{throw Error('Unexpected lookup');},()=>{throw Error('Unexpected retry');},watch);
+    expect(outcome[1]).toEqual(outcome[0]);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
