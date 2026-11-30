@@ -185,7 +185,7 @@ type Spoken = ['words' | 'reasoning', string, number];
 type Loom = ['note' | 'mark', string, number];
 const talkFrom = (items: (Said | Spoken | Loom)[]): TraceStep[] => items.map((item, n) => item.length === 3
   ? item[0] === 'note' || item[0] === 'mark'
-    ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'note' ? 'Session note' : 'Session', cardState: 'done', kind: 'tool', clientId: item[0] === 'note' ? `session-note:${n + 1}` : 'session-fresh',
+    ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'note' ? 'Session note' : 'Session', cardState: 'done', kind: 'tool', clientId: item[0] === 'note' ? `${sessionJob}:session-note:${n + 1}` : `${sessionJob}:session-fresh`,
         words: item[0] === 'note' ? 'Quoted note from member sam:\n' + JSON.stringify(item[1]) : item[1] }
     : { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'words' ? 'Words' : 'Reasoning', cardState: 'done', words: item[1], kind: item[0], clientId: `${sessionJob}:${item[0] === 'words' ? 'say' : 'think'}.${n + 1}` }
   : { ...stepsFrom([item])[0], seq: n + 1, kind: 'tool', clientId: `${sessionJob}:pair.${hex(item[0])}.${item[1] ? hex(item[1]) : '-'}.${n + 1}` });

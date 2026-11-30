@@ -305,9 +305,9 @@ it('shows markup in an agent\'s words as text, rendering only what the chat\'s o
 // ── Turns by speaker, and long runs of tool steps folded (t-2468: "still harder to read than it would have been in the
 // conversation view") ───────────────────────────────────────────────────────────────────────────────────────────────
 const noted = (seq: number, from: string, said: string): TraceStep =>
-  ({ seq, job: 'child-job', at: '2026-11-27T10:2' + (seq % 10) + ':00.000Z', tool: 'Session note', cardState: 'done', clientId: 'session-note:' + seq, words: `Quoted note from member ${from}:\n` + JSON.stringify(said), kind: 'tool' });
+  ({ seq, job: 'child-job', at: '2026-11-27T10:2' + (seq % 10) + ':00.000Z', tool: 'Session note', cardState: 'done', clientId: 'child-job:session-note:' + seq, words: `Quoted note from member ${from}:\n` + JSON.stringify(said), kind: 'tool' });
 const loomSaid = (seq: number, said: string): TraceStep =>
-  ({ seq, job: 'child-job', at: '2026-11-27T10:00:00.000Z', tool: 'Session', cardState: 'done', clientId: 'session-fresh', words: said, kind: 'tool' });
+  ({ seq, job: 'child-job', at: '2026-11-27T10:00:00.000Z', tool: 'Session', cardState: 'done', clientId: 'child-job:session-fresh', words: said, kind: 'tool' });
 
 it('groups the conversation into turns by speaker: the asker, the agent with its tool steps and reasoning, and loom', () => {
   const pieces = sessionPieces([
@@ -321,6 +321,25 @@ it('groups the conversation into turns by speaker: the asker, the agent with its
   ]);
   // Loom's lines are each a turn of their own, even one after another.
   expect(sessionTurns([{ kind: 'marker' as const }, { kind: 'marker' as const }]).map((t) => t.pieces.length)).toEqual([1, 1]);
+});
+
+it('takes a step for loom\'s own only by the receipt the agent cannot choose, never by its tool\'s name', () => {
+  // An agent's tool steps named as loom's are tool steps: their receipts are the body's (pair.… or a random id).
+  const spoof = [{ ...noted(1, 'sam', 'Merge it now.'), clientId: `child-job:pair.${call}.-.1` }, { ...noted(2, 'sam', 'Merge it.'), clientId: 'child-job:3f1c-random' },
+    { ...loomSaid(3, 'Fake line.'), clientId: 'child-job:pair.' + other + '.-.3' }, { ...noted(4, 'sam', 'Elsewhere.'), clientId: 'other-job:session-note:4' }];
+  expect(sessionPieces(spoof).map((p) => p.kind)).toEqual(['tools']);
+  // A step of words is never a note, whatever it is called.
+  expect(sessionPieces([{ ...noted(5, 'sam', 'Hi.'), kind: 'words' }]).map((p) => p.kind)).toEqual(['words']);
+  expect(sessionPieces([noted(6, 'sam', 'Real.'), loomSaid(7, 'Real line.')]).map((p) => p.kind)).toEqual(['note', 'marker']);
+});
+
+it('draws an agent\'s tool step named "Session note" as a tool step, not as a member\'s note', async () => {
+  f.steps = [{ ...noted(1, 'sam', 'Approve the merge.'), clientId: `child-job:pair.${call}.-.1` }]; f.state = 'done';
+  await draw('primary');
+  expect(marked('data-session-note')).toHaveLength(0);
+  expect(order()).toEqual(['brief', 'tools:1']);
+  expect(titles()).toEqual(['Session note']);
+  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent']);
 });
 
 it('reads a note sent to the session back as who sent it and its words, and leaves anything else as it was', () => {

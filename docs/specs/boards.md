@@ -1405,7 +1405,10 @@ why the session failed), each turn set apart from the next. Every message says w
 writes is no tool step: a note (`conversation.sessionNote`, tool `Session note`) is the asker's message, headed
 "Note from" its sender and holding the note's own words without loom's quoting; loom's line (tool `Session`: that the
 job started fresh, that its words were cut off) is a quiet centred marker as the thread draws a wake
-(`pair/wake-marker.tsx`). Either ends a run of tool steps. A run of fewer than three tool steps (`FOLD_AT`) is drawn as
+(`pair/wake-marker.tsx`). Either ends a run of tool steps. A step is taken for one of loom's only by its receipt, which the agent
+cannot choose, never by its tool's name: a note's is the server's `session-note:…` (the body's door refuses a step
+under such a receipt), loom's line's is one of the body program's fixed `session-fresh`, `session-unkept` and
+`session-text-full`. An agent's tool step with either name is drawn as the tool step it is. A run of fewer than three tool steps (`FOLD_AT`) is drawn as
 its steps; a longer one is one "N tool steps" line with the chat's tool icon, how many failed and when the first was,
 that opens in place. Each step carries the chat's icon for its kind (terminal, subagent, tool) in the colour of where
 it stands, and a command or an output opens in the chat's code block (`pair/ui/code-block.tsx`) with its copy button,

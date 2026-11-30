@@ -179,20 +179,30 @@ function Marker({ words, at }: { words: string | null; at: string }) {
   );
 }
 
-/** Steps loom itself writes into a session, which are no tool the agent ran: a note to the session, and loom's line. */
-const NOTE = 'Session note', MARK = 'Session';
+/** Steps loom itself writes into a session, which are no tool the agent ran: a note to the session, and loom's line.
+ * A step is taken for one only by what the agent cannot choose, never by its tool's name alone (an agent's tool may be
+ * called anything): a note is stored by the server's `conversation.sessionNote` under a receipt starting
+ * `session-note:`, which the body's door refuses (src/core/conversations/body-output.ts); loom's line is sent by the
+ * body program itself under one of its fixed receipts (src/runtime/body-program.ts), where an agent's tool step always
+ * has a receipt the body made (`pair.…` or a random id). Any other step with either name is a tool step. */
+const NOTE = 'Session note', MARK = 'Session', MARKS = ['session-fresh', 'session-unkept', 'session-text-full'];
+export const loomsOwn = (s: TraceStep): 'note' | 'marker' | null => {
+  if (kindOf(s) !== 'tool' || !s.clientId.startsWith(s.job + ':')) return null;
+  const receipt = s.clientId.slice(s.job.length + 1);
+  return s.tool === NOTE && receipt.startsWith('session-note:') ? 'note' : s.tool === MARK && MARKS.includes(receipt) ? 'marker' : null;
+};
 type Piece = { kind: 'tools'; nodes: WorkNode[] } | { kind: 'words' | 'reasoning' | 'note' | 'marker'; step: TraceStep };
 /** The steps in the order they were reported, a run of tool calls between two of the agent's own steps made one piece.
  * A call and its result are one step wherever they fall (pair/work-tree.ts), placed where the call was. A note sent to
  * the session and loom's own line are pieces of their own, and end a run. */
 export function sessionPieces(steps: TraceStep[]): Piece[] {
-  const own = (s: TraceStep) => kindOf(s) === 'tool' && (s.tool === NOTE || s.tool === MARK);
-  const nodes = workTree(traceEvents(steps.filter((s) => !own(s)))), at = new Map(nodes.map((n) => [n.events[0].seq, n]));
+  const nodes = workTree(traceEvents(steps.filter((s) => !loomsOwn(s)))), at = new Map(nodes.map((n) => [n.events[0].seq, n]));
   const pieces: Piece[] = [];
   for (const s of steps) {
     const kind = kindOf(s);
     if (kind !== 'tool') { pieces.push({ kind, step: s }); continue; }
-    if (own(s)) { pieces.push({ kind: s.tool === NOTE ? 'note' : 'marker', step: s }); continue; }
+    const own = loomsOwn(s);
+    if (own) { pieces.push({ kind: own, step: s }); continue; }
     const node = at.get(s.seq);
     if (!node) continue;
     const last = pieces.at(-1);
