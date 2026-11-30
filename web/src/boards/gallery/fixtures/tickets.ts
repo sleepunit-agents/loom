@@ -48,7 +48,11 @@ const catchupPosts = [
   { project: 'pond', task: 't-31', title: 'Fit the pond pump timer', id: '41', at: ago(25), agent: 'moss', words: 'The timer is in; it runs the pump from six to nine. I will check the float switch tomorrow before closing this.' },
   { project: 'garden', task: 't-12', title: 'Replace the pump filter', id: '39', at: ago(70), agent: 'fern', words: 'Ordered the 40 mm filter; it arrives Thursday.' },
 ];
-const catchup = (over: Record<string, Answer> = {}): Record<string, Answer> => ({ BrickCatchUp: { projects: catchupProjects }, BrickCatchUpPosts: { projectActivityHighlights: catchupPosts }, ...over });
+const catchupNumbers = { pullsOpened: 4, pullsMerged: 7, reviews: 23, reviewsClear: 18, reviewsBlocking: 5, rulings: 3, rulingsShip: 2, rulingsFix: 1,
+  sessions: 12, sessionsDone: 10, sessionsFailed: 1, sessionsStopped: 0, sessionsRunning: 1, ticketsClosed: 9, approvalsAnswered: 6, approvalsPending: 2 };
+const quietNumbers = Object.fromEntries(Object.keys(catchupNumbers).map((k) => [k, 0]));
+const catchup = (over: Record<string, Answer> = {}): Record<string, Answer> => ({ BrickCatchUp: { projects: catchupProjects }, BrickCatchUpPosts: { projectActivityHighlights: catchupPosts },
+  BrickCatchUpNumbers: { catchupNumbers }, ...over });
 
 export const scenes: BrickScenes[] = [
   { brick: 'tickets', scenes: [
@@ -66,7 +70,7 @@ export const scenes: BrickScenes[] = [
     { name: 'default', params: { since: 'today' }, data: catchup() },
     { name: 'week', params: { since: '7-days' }, data: catchup() },
     { name: 'three-days', params: { since: '3-days' }, only: ['side', 'compact'], data: catchup() },
-    { name: 'empty', params: { since: 'today' }, data: catchup({ BrickCatchUp: { projects: [] }, BrickCatchUpPosts: { projectActivityHighlights: [] } }) },
+    { name: 'empty', params: { since: 'today' }, data: catchup({ BrickCatchUp: { projects: [] }, BrickCatchUpPosts: { projectActivityHighlights: [] }, BrickCatchUpNumbers: { catchupNumbers: quietNumbers } }) },
     { name: 'no-updates', params: { since: 'today' }, only: ['primary', 'side'], data: catchup({ BrickCatchUpPosts: 'offline' }) },
     { name: 'unavailable', params: { since: 'today' }, only: ['side'], data: catchup({ BrickCatchUp: 'offline' }) },
     { name: 'loading', params: { since: 'today' }, only: ['side'], data: catchup({ BrickCatchUp: 'loading' }) },

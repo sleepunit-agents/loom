@@ -13,7 +13,12 @@
  * Who may read what is the tasks and projects rules' alone: `tasksByProject` is read under them, and
  * `projectActivityHighlights` lists updates only on tickets the member may read in projects they may read, from
  * sources they may read (core/conversations/project-posts.ts). Reads: both are live selections, relaxed as every
- * brick's are. */
+ * brick's are.
+ *
+ * The big form also leads with the period's numbers (`catchupNumbers`, src/core/data/catchup-numbers.ts): exact counts
+ * of pull requests, review rounds, referee rulings, sessions, closed tickets and approval cards, each by its own table's
+ * rule. A third live read, made in the big form only; while it loads nothing is drawn for it, and if it fails a line
+ * says so and the rest of the catch-up is drawn as before. */
 import { useState } from 'react';
 import { catchupSince } from '../../../src/core/boards/bricks/catchup';
 import { useDataQuery } from '../data/graphql';
@@ -43,6 +48,17 @@ export const catchupQuery = `query BrickCatchUp($since:String!) {
 export const catchupPostsQuery = `query BrickCatchUpPosts($since:String!){
   projectActivityHighlights(project:null,since:$since){project task title id at agent words}
 }`;
+/** The period's numbers (src/core/data/catchup-numbers.ts): exact counts, each by its own table's rule. */
+export type CatchupNumbers = {
+  pullsOpened: number; pullsMerged: number; reviews: number; reviewsClear: number; reviewsBlocking: number;
+  rulings: number; rulingsShip: number; rulingsFix: number;
+  sessions: number; sessionsDone: number; sessionsFailed: number; sessionsStopped: number; sessionsRunning: number;
+  ticketsClosed: number; approvalsAnswered: number; approvalsPending: number;
+};
+export const catchupNumbersQuery = `query BrickCatchUpNumbers($since:String!){
+  catchupNumbers(since:$since){pullsOpened pullsMerged reviews reviewsClear reviewsBlocking rulings rulingsShip rulingsFix
+    sessions sessionsDone sessionsFailed sessionsStopped sessionsRunning ticketsClosed approvalsAnswered approvalsPending}
+}`;
 
 const days: Record<Since, number> = { today: 1, '3-days': 3, '7-days': 7 };
 const sinceWords: Record<Since, { label: string; lead: string }> = {
@@ -52,6 +68,54 @@ const sinceWords: Record<Since, { label: string; lead: string }> = {
 export function catchupFrom(now: number, since: Since): string {
   const d = new Date(now);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (days[since] - 1)).toISOString();
+}
+
+/** The period in words, from the reader's clock: "since 12:00 AM today", "since 6:00 PM yesterday", "since 12:00 AM Mon, Nov 24". */
+export function catchupPeriod(from: string, now: number): string {
+  const start = new Date(from), time = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const today = new Date(now); today.setHours(0, 0, 0, 0);
+  const day = new Date(start); day.setHours(0, 0, 0, 0);
+  const back = Math.round((today.getTime() - day.getTime()) / 86400000);
+  return `since ${time} ${back === 0 ? 'today' : back === 1 ? 'yesterday' : start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}`;
+}
+/** `still`: a figure of what is so now as well as what happened (a session still running, a card still waiting), shown on a quiet night too. */
+type Tile = { n: number; label: string; detail?: string; place?: { brick: string; params: Params }; still?: boolean };
+/** The tiles, in the order a night is told: what merged, how it was reviewed, the work that ran, what closed, and what was answered. */
+export function catchupTiles(c: CatchupNumbers): Tile[] {
+  const parts = (pairs: [number, string][]) => pairs.filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`).join(' · ') || undefined;
+  return [
+    { n: c.pullsMerged, label: c.pullsMerged === 1 ? 'PR merged' : 'PRs merged', detail: `${c.pullsOpened} opened` },
+    { n: c.reviews, label: c.reviews === 1 ? 'review round' : 'review rounds', detail: parts([[c.reviewsClear, 'clear'], [c.reviewsBlocking, 'blocking']]) },
+    { n: c.rulings, label: c.rulings === 1 ? 'referee ruling' : 'referee rulings', detail: parts([[c.rulingsShip, 'ship'], [c.rulingsFix, 'fix']]) },
+    { n: c.sessions, label: c.sessions === 1 ? 'session' : 'sessions', detail: parts([[c.sessionsDone, 'done'], [c.sessionsFailed, 'failed'], [c.sessionsStopped, 'stopped'], [c.sessionsRunning, 'running']]), still: true },
+    { n: c.ticketsClosed, label: c.ticketsClosed === 1 ? 'ticket closed' : 'tickets closed' },
+    { n: c.approvalsAnswered, label: c.approvalsAnswered === 1 ? 'approval answered' : 'approvals answered', place: { brick: 'approvals', params: { state: 'answered' } } },
+    { n: c.approvalsPending, label: c.approvalsPending === 1 ? 'approval waiting' : 'approvals waiting', place: { brick: 'approvals', params: { state: 'pending' } }, still: true },
+  ];
+}
+/** Nothing happened in the period: every figure but the cards still waiting, and the sessions still running, is nought. */
+const quiet = (c: CatchupNumbers) => !c.pullsOpened && !c.pullsMerged && !c.reviews && !c.rulings && !c.ticketsClosed && !c.approvalsAnswered
+  && c.sessions === c.sessionsRunning;
+function Numbers({ read, period, since }: { read: { status: string; data?: { catchupNumbers: CatchupNumbers | null } | null }; period: string; since: Since }) {
+  if (read.status === 'loading') return null;
+  const c = read.status === 'live' ? read.data?.catchupNumbers : null;
+  if (!c) return <Note>The numbers are unavailable.</Note>;
+  const tile = (t: Tile) => {
+    const body = <><span className="board-tile-n board-number">{t.n}</span><span className="board-tile-label">{t.label}</span>{t.detail && <span className="board-tile-detail">{t.detail}</span>}</>;
+    return <li key={t.label}>{t.place ? <button type="button" className="board-tile" data-place={JSON.stringify(t.place)}>{body}</button> : <div className="board-tile">{body}</div>}</li>;
+  };
+  const tiles = catchupTiles(c), still = tiles.filter((t) => t.still && t.n > 0);
+  return (
+    <section className="board-numbers" aria-label={`Numbers ${period}`}>
+      <p className="board-numbers-period">{period[0].toUpperCase() + period.slice(1)}</p>
+      {quiet(c) ? (
+        <>
+          <Note>{since === 'today' ? 'Quiet night — nothing happened' : `Quiet — nothing happened ${sinceWords[since].lead}`}</Note>
+          {still.length > 0 && <ul className="board-tiles">{still.map(tile)}</ul>}
+        </>
+      ) : <ul className="board-tiles">{tiles.map(tile)}</ul>}
+    </section>
+  );
 }
 
 const excerpt = (text: string) => { const line = text.trim().replace(/\s+/g, ' '); return line.length > 220 ? line.slice(0, 217) + '…' : line; };
@@ -104,6 +168,8 @@ export function Catchup({ params, form }: { params: Params; form: Form }) {
   const changed = useDataQuery<{ projects: CatchupProject[] | null }>(catchupQuery, { since: from }, { keep: true });
   const posted = useDataQuery<{ projectActivityHighlights: CatchupPost[] | null }>(catchupPostsQuery, { since: from }, { keep: true });
   const big = form === 'primary', head = sinceWords[since];
+  // The numbers are drawn in the big form only, so only it reads them.
+  const numbers = useDataQuery<{ catchupNumbers: CatchupNumbers | null }>(catchupNumbersQuery, { since: from }, { keep: true, pause: !big });
   const others = big && (
     <div className="board-meta">
       <span>Since {new Date(from).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
@@ -130,6 +196,7 @@ export function Catchup({ params, form }: { params: Params; form: Form }) {
     <>
       <Lead>{total}</Lead>
       {others}
+      <Numbers read={numbers} period={catchupPeriod(from, now)} since={since} />
       {noPosts}
       {groups.length ? groups.map(({ project, items }) => (
         <Section key={project.id} title={project.name}>

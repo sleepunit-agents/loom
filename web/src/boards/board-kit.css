@@ -484,6 +484,19 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-opens:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
 .board-opened { display: grid; gap: var(--bk-4); margin: var(--bk-1) 0 var(--bk-2) var(--bk-0); padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); min-width: 0; }
 .board-number { font-variant-numeric: tabular-nums; color: var(--foreground); }
+/* The catch-up's numbers: the period in small capitals, then a row of figures, each a number over its label, set apart
+   by a hairline at its start, not boxed. A figure that places a brick is quiet until pointed at, as a chip is. */
+.board-numbers-period { font-size: var(--bk-xs); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; line-height: 1.5; color: var(--faint); }
+.board-numbers > * + * { margin-top: var(--bk-2); }
+.board-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: var(--bk-2) var(--bk-3); }
+.board-tile { display: grid; align-content: start; gap: var(--bk-0); width: 100%; height: 100%; padding: var(--bk-1) var(--bk-2) var(--bk-1) var(--bk-25);
+  border-left: 1px solid var(--surface-edge); text-align: left; font: inherit; color: inherit; }
+button.board-tile { border-radius: 0 var(--radius-small) var(--radius-small) 0; }
+button.board-tile:is(:hover, :focus-visible) { background: var(--wash); border-left-color: var(--board-accent); outline: 0; }
+.board-tile-n { font-size: var(--bk-xl); font-weight: 450; line-height: 1.15; letter-spacing: -.012em; }
+.board-tile-label { font-size: var(--bk-sm); line-height: 1.35; color: var(--muted-foreground); }
+.board-tile-detail { font-size: var(--bk-xs); line-height: 1.4; color: var(--faint); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) { button.board-tile { transition: background-color .2s, border-color .2s; } }
 /* Usage windows: a name, a bar, how full, and when it resets, on one line each. */
 .board-windows { display: grid; grid-template-columns: max-content minmax(3rem, 1fr) max-content; align-items: center; gap: var(--bk-15) var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); }
 .board-windows > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }

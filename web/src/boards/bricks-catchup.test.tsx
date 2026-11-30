@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const feed = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed }));
 import { bricks, loadBricks } from './bricks';
-import { catchupFrom } from './bricks-catchup';
+import { catchupFrom, catchupPeriod } from './bricks-catchup';
 import { bench } from './bricks-work.test.helper';
 
 await loadBricks();
@@ -98,4 +98,68 @@ it('says so when nothing moved, while it loads, when it is unavailable, and show
   expect(b.all()).toContain('Agent updates are unavailable.');
   expect(b.all()).toContain('4 tickets moved today');
   expect(b.all()).not.toContain('Pump arrived.');
+});
+
+const numbers = (over: object = {}) => ({ catchupNumbers: { pullsOpened: 4, pullsMerged: 7, reviews: 23, reviewsClear: 18, reviewsBlocking: 5, rulings: 3, rulingsShip: 2, rulingsFix: 1,
+  sessions: 12, sessionsDone: 10, sessionsFailed: 1, sessionsStopped: 0, sessionsRunning: 1, ticketsClosed: 9, approvalsAnswered: 6, approvalsPending: 2, ...over } });
+const zeros = numbers({ pullsOpened: 0, pullsMerged: 0, reviews: 0, reviewsClear: 0, reviewsBlocking: 0, rulings: 0, rulingsShip: 0, rulingsFix: 0,
+  sessions: 0, sessionsDone: 0, sessionsFailed: 0, sessionsRunning: 0, ticketsClosed: 0, approvalsAnswered: 0, approvalsPending: 0 });
+const tiles = () => b.root().findAll((n) => typeof n.props.className === 'string' && n.props.className.split(' ').includes('board-tile')).map(b.said);
+
+it('leads the big form with the period\'s numbers as tiles, the period said, the approvals tiles placing the approvals brick', async () => {
+  b.answer(data({ BrickCatchUpNumbers: numbers() }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(b.asked('BrickCatchUpNumbers')).toEqual({ since: catchupFrom(now, 'today') });
+  expect(tiles()).toEqual(['7PRs merged4 opened', '23review rounds18 clear · 5 blocking', '3referee rulings2 ship · 1 fix', '12sessions10 done · 1 failed · 1 running',
+    '9tickets closed', '6approvals answered', '2approvals waiting']);
+  expect(b.all()).toContain(catchupPeriod(catchupFrom(now, 'today'), now).replace(/^s/, 'S'));
+  expect(b.root().findAll((n) => n.props['aria-label'] === `Numbers ${catchupPeriod(catchupFrom(now, 'today'), now)}`)).toHaveLength(1);
+  expect(b.placed().filter((p) => p.brick === 'approvals')).toEqual([{ brick: 'approvals', params: { state: 'answered' } }, { brick: 'approvals', params: { state: 'pending' } }]);
+  // One of each, in the singular.
+  b.answer(data({ BrickCatchUpNumbers: numbers({ pullsMerged: 1, reviews: 1, reviewsClear: 1, reviewsBlocking: 0, rulings: 1, rulingsShip: 0, rulingsFix: 1,
+    sessions: 1, sessionsDone: 0, sessionsFailed: 0, sessionsRunning: 0, sessionsStopped: 1, ticketsClosed: 1, approvalsAnswered: 1, approvalsPending: 1 }) }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(tiles()).toEqual(['1PR merged4 opened', '1review round1 clear', '1referee ruling1 fix', '1session1 stopped', '1ticket closed', '1approval answered', '1approval waiting']);
+});
+
+it('says a quiet night when nothing happened, still showing what waits or runs, and a quiet stretch for longer', async () => {
+  b.answer(data({ BrickCatchUpNumbers: zeros }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(b.all()).toContain('Quiet night — nothing happened');
+  expect(tiles()).toEqual([]);
+  b.answer(data({ BrickCatchUpNumbers: { catchupNumbers: { ...zeros.catchupNumbers, approvalsPending: 2, sessions: 1, sessionsRunning: 1 } } }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(b.all()).toContain('Quiet night — nothing happened');
+  expect(tiles()).toEqual(['1session1 running', '2approvals waiting']);
+  b.answer(data({ BrickCatchUpNumbers: zeros }));
+  await b.draw('catchup', { since: '7-days' }, 'primary');
+  expect(b.all()).toContain('Quiet — nothing happened in 7 days');
+});
+
+it('draws nothing for the numbers while they load, a line when they fail, and reads them in the big form only', async () => {
+  b.answer(data({ BrickCatchUpNumbers: undefined }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(tiles()).toEqual([]);
+  expect(b.all()).toContain('5 tickets moved today');
+  expect(b.all()).not.toContain('Loading');
+  b.answer(data({ BrickCatchUpNumbers: { catchupNumbers: null } }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(b.all()).toContain('The numbers are unavailable.');
+  expect(b.all()).toContain('5 tickets moved today');
+  b.answer(data({ BrickCatchUpNumbers: numbers() }));
+  for (const form of ['side', 'compact'] as const) {
+    feed.mockClear();
+    await b.draw('catchup', { since: 'today' }, form);
+    expect(feed.mock.calls.filter(([q]) => /^query BrickCatchUpNumbers/.test(q)).every(([, , o]) => o?.pause === true)).toBe(true);
+    expect(tiles()).toEqual([]);
+  }
+});
+
+it('says the period from the reader\'s clock: today, yesterday, or the day', () => {
+  const at = (d: number, h: number) => new Date(2026, 10, d, h).toISOString();
+  const six = new Date(2026, 10, 26, 18).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const midnight = new Date(2026, 10, 27).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  expect(catchupPeriod(at(27, 0), now)).toBe(`since ${midnight} today`);
+  expect(catchupPeriod(at(26, 18), now)).toBe(`since ${six} yesterday`);
+  expect(catchupPeriod(at(21, 0), now)).toBe(`since ${midnight} ${new Date(2026, 10, 21).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}`);
 });

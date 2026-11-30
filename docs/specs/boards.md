@@ -916,7 +916,7 @@ member, a household owner and a member on no project); `web/src/boards/bricks-ti
 asked for each state, rows as `ticket` chips, empty, loading, unavailable, paging to the cap, and the search (once
 on submit, results, nothing matches, unavailable, back to the list, nothing to the board).
 | `projects` | yes: up to 200 projects by name, each with its goal and where it stands, and a search box. Small: the first six. Folded: the counts | never |
-| `catchup` | yes: every project with something since `since`, by name, its three newest moved tickets, each a `ticket` chip with what moved it (an agent's update with the agent's chip, a comment, closed, started, opened) and when, the project's chip, and chips for the other two times. Small: as many moved tickets as fit across projects, newest first, with their project. Folded: how many tickets moved in how many projects | never |
+| `catchup` | yes: the period's numbers as a row of tiles ("The catch-up's numbers"), then every project with something since `since`, by name, its three newest moved tickets, each a `ticket` chip with what moved it (an agent's update with the agent's chip, a comment, closed, started, opened) and when, the project's chip, and chips for the other two times. Small: as many moved tickets as fit across projects, newest first, with their project. Folded: how many tickets moved in how many projects | never |
 | `file` | yes: its name, where it lives and its size, the file drawn by its type (an image fitted, pressed open to its full size in place; markdown as a reply is drawn; text and code numbered), or its type and size and why it is not drawn, and a download where loom serves one ("The file brick"). Small: the image as a thumbnail with its name, or the first lines of the server's excerpt. Folded: its name, from its parameters, asking loom nothing | never: the agent flags it with `flag` |
 | `trend`, added later on 2026-11-27 | yes: also "Backlog history", opened on a press: what was open at the start and the end of the chart's window, and the desktop's groups with their counts, a picked group's tickets as rows that place the `ticket` brick, each its title and id, fifty at most | as above |
 
@@ -935,6 +935,28 @@ day two and six days before it, as `trend` counts its days; the time is worked o
 its parameter changes, not again at midnight. **Reads:** both are live, relaxed; if the updates fail the changed
 tickets are still shown, with a line saying the updates are unavailable. The project names are `project`
 chips; an update's agent is an `agent` chip; a comment's author is its id, in words.
+
+**The catch-up's numbers, 2026-11-30 (t-2482).** The big form of `catchup` leads with what happened in its period, as
+exact counts of loom's own records, and states the period from the reader's clock ("Since 12:00 AM today", "since
+… yesterday", or the day). One server field, `catchupNumbers(since)` (`core/data/catchup-numbers.ts`), one aggregate
+statement a figure, each record by its own table's rule (policy.ts) and nothing wider: pull requests (`changes`)
+opened and merged in the period; review rounds finished in it (`change_review_rounds`, read with their pull request
+and their job as the review history reads them; each seat of a high tier is a round), CLEAR and BLOCKING; referee
+rulings, SHIP and FIX; handed-off sessions that ran in it (a `jobs` turn placed and not ended before the period, in a
+`handoff` conversation that is not a frozen review: a work role such as a build session, a Codex brief or another
+agent's handoff), each once, by its latest turn: done, failed (failed or lost), stopped, running; tickets closed in it
+and still closed; approval cards a person answered in it (a standing rule's answer has nobody who decided it) and
+cards waiting now. Loom keeps no record of installs, so there is no figure for them. The tiles are PRs merged (with
+how many opened), review rounds, referee rulings, sessions, tickets closed, approvals answered and approvals waiting;
+the two approvals tiles place the `approvals` brick (`answered`, `pending`); the others place nothing, there being no
+brick that lists them for a period. When nothing happened it says "Quiet night — nothing happened" (for `today`;
+"Quiet — nothing happened in 3 days" for the others), still showing a session running or a card waiting. **Reads:** a
+third live read, relaxed, in the big form only (paused in the others); loading draws nothing for it and a failure
+says "The numbers are unavailable." with the rest drawn as before. Checked: `core/data/catchup-numbers.test.ts` counts
+fixture rows for a member, another member and a household owner, a member's private session, round and card counted
+for that member alone; `bricks-catchup-queries.test.ts` runs the page's query against the served field;
+`bricks-catchup.test.tsx` checks the tiles, singulars, placements, the quiet night, loading, unavailable and the
+period's words.
 
 `trend`'s backlog history is the desktop's `projectBacklogWindow` (`core/data/backlog-window.ts`, the desktop's
 `pieces/work/backlog-window.tsx`) for the project and the window the chart shows: from the start of the first of its
