@@ -132,7 +132,10 @@ export function jobWord(db: DataDatabase, job: { id: string; agent: string; conv
 /** The member's chain a job is on (core/conversations/wakes.ts, memberChain), read from the very mail its word is
  * read from. Nothing for a job on no chain: one a schedule nobody in a chain asked for woke, a guest's, a bridge's. */
 export function jobMemberChain(db: DataDatabase, work: { job: { id: string; agent: string; conversation: string | null }; cv: Pick<typeof conversations.$inferSelect, 'id' | 'venue' | 'member'> }): Chain | undefined {
-  return memberChain(db, work.cv, offered(db, work.job).room().mail ?? []);
+  const offer = offered(db, work.job);
+  const room = offer.room();
+  if (offer.word(room).woke === 'others') return undefined;
+  return memberChain(db, work.cv, room.mail ?? []);
 }
 
 /** Register only a pending card owned by the job's authenticated conversation. */

@@ -389,7 +389,7 @@ export function approvalWake(db: DataDatabase, trigger: typeof triggers.$inferSe
     eq(triggerLog.event, 'observed'), eq(triggerLog.note, event))).get()) return;
   const decision = card.overriddenBy ? db.select().from(approvals).where(eq(approvals.id, card.overriddenBy)).get() : card;
   if (!decision?.decidedBy || !decision.decidedAt) return;
-  const outcome = card.overriddenBy ? 'overridden' : card.state === 'denied' ? 'deny' : ['allowed', 'used', 'expired'].includes(card.state) ? 'allow' : undefined;
+  const outcome = card.overriddenBy ? 'overridden' : card.state === 'denied' ? 'deny' : ['allowed', 'used', 'expired', 'withdrawn'].includes(card.state) ? 'allow' : undefined;
   if (!outcome) return;
   const reason = outcome === 'deny' ? db.select({ why: inbox.why }).from(inbox)
     .innerJoin(inboxRefs, eq(inboxRefs.item, inbox.id)).where(and(eq(inboxRefs.ref, id), eq(inbox.toKind, 'agent'),

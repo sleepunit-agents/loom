@@ -152,7 +152,7 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
         }
         if (row.agent !== agent || !['pending', 'allowed'].includes(row.state)) throw new Error('Approval cannot be withdrawn');
         db.update(approvals).set({ state: 'withdrawn', expiresAt: null }).where(eq(approvals.id, id)).run();
-        stopApprovalWatch(db, now(), id);
+        if (row.state === 'pending') stopApprovalWatch(db, now(), id);
         mail.resolve('approval', id, reason || 'Withdrawn');
         record(row, 'withdraw', reason); return get(id);
       });

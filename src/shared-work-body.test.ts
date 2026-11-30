@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials as raw,credentialHash as hash} from '../test/fixtures/conversation-body.js';
 import {approvalWatchId, logWoke, WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {jobMemberChain} from './shared-place-mail.js';
 import * as s from './core/data/schema.js';
 const clean:(()=>void|Promise<void>)[]=[];afterEach(async()=>{for(const stop of clean.splice(0).reverse())await stop();});
 const change='github:acme/app#1',head='a'.repeat(40),target={kind:'merge' as const,target:change+'@'+head};
@@ -333,6 +334,32 @@ it.each(['allow','deny'] as const)('wakes the asking conversation once for the o
  expect(markers).toHaveLength(1);
  expect(JSON.parse(markers[0].tool!)).toMatchObject({event:'approval',approval,outcome:answer,answeredBy:'pat',word:'alice',number:1});
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,trigger)).get()).toMatchObject({enabled:false,state:'fired'});
+});
+
+it('delivers the recorded allowance with its withdrawn state after a pause', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging.','member-start');
+ const id = await f.ask();
+ const tempo = f.root.services.tempo;
+ tempo.triggers.pause('art');
+ expect((await f.call('answer',{id,answer:'allow'},'decision',f.owner)).status).toBe(200);
+ expect((await f.call('withdraw',{id},'withdraw-unused')).status).toBe(200);
+ tempo.sources.recover();
+ tempo.triggers.resume('art');
+ const wakes = f.db.select().from(s.inbox).all().filter(item => item.source === 'trigger');
+ expect(wakes).toHaveLength(1);
+ expect(wakes[0].words).toContain('"state":"withdrawn","answer":"allow"');
+ expect((await (await f.call('use',{id,...target})).json()).value).toEqual({id,used:false});
+});
+
+it('keeps outside mail mixed with a member request off the approval watch', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging.','member-start');
+ f.root.services.conversations.send({conversation:f.thread.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'outside-request',fromKind:'schedule',words:'Outside request',onWordKind:'outside',onWord:'discord:guest'});
+ const job = f.db.select().from(s.jobs).where(eq(s.jobs.id,'job')).get()!;
+ const cv = f.root.services.conversations.conversation(f.thread.conversation);
+ expect(jobMemberChain(f.db,{job,cv})).toBeUndefined();
+ expect((await f.call('request',request)).status).toBe(403);
 });
 
 it('holds an approval answer at the hourly cap and never admits the old reply in its place', async () => {
