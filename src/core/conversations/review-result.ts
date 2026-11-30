@@ -13,7 +13,7 @@ import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
-import { familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, RELEASED_REVIEW_STOP, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { blockingCitations, changePaths, citedLine, familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, RELEASED_REVIEW_STOP, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
 import { loopStopCard } from '../../apps/approval-answer.js';
@@ -378,6 +378,9 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.
     const lines=!referee&&ending.verdict!=='NONE'&&answer!==undefined?findingLines(answer):undefined;
     const counted=lines&&answer!==undefined?severityCounts(answer):undefined;
+    // Loom's churn measure: which of the change's files each CRITICAL and MAJOR finding cites (review-loop.ts, CITED_FILES),
+    // kept in loom's own line on the round, so the next step can tell whittling from churn without opening sealed words.
+    const cited=lines&&target.change?blockingCitations(lines,changePaths(db,target.change)):undefined;
     // Its finding lines, sealed, so a referee is given them by loom and not by the session (review-loop.ts, heldFindings).
     const evidence=referee&&answer&&ending.verdict!=='NONE'?refereeLines(answer):lines?.map(one=>one.line);
     const openFindings=evidence?.length?await sealHandoff(service.key,JSON.stringify(evidence),service.now(),commsKeepDays(db)):undefined;
@@ -393,7 +396,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     // Encryption yields: another seat can finish before this write. Compare the whole loop snapshot
     // inside the write and prepare again if it moved, so exactly the final seat announces completion.
     const snapshot=loop&&target.change?loopSnapshot(target.change):undefined;
-    const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...asFiled}):undefined;
+    const steps=loop&&target.change?loopSteps(db,target.change,{job:job.id,verdict,ruling:null,critical:null,major:null,minor:null,nit:null,...asFiled,...(cited?{cited}:{})}):undefined;
     const told=steps&&loop?await loopTold(service,target,steps,{job:job.id,step:loop.step,family:kept.family,lines:(lines??[]).map(one=>one.line)}):undefined;
     const deciding = steps?.at(-1);
     // The owner can request another round while this one runs. Its result may already be filed by the
@@ -438,7 +441,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       const at=service.now();
       db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
-      const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`;
+      const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`+(cited?citedLine(cited):'');
       // Reserve the first line for the coordinator even if a job's diagnostic text happens to begin with it.
       const findings = line.startsWith(RELEASED_REVIEW_STOP) ? 'Review result: ' + line : line;
       const store=changeReviewStore(db,service.now);

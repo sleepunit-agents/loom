@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { blockingCitations, carriesMigration, citedFiles, citedLine, CITED_FILES, converging, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -37,6 +37,11 @@ function household() {
 }
 const sev = (critical: number, major: number, minor = 0, nit = 0) => ({ critical, major, minor, nit });
 const step = (n: number, value: Partial<Step> = {}): Step => ({ step: n, kind: 'review', head, requestedAt: `2026-11-28T12:0${n}:00.000Z`, pending: false, outcome: 'BLOCKING', severity: sev(0, 1), families: ['codex'], ...value });
+
+/** Rounds whose CRITICAL and MAJOR findings each cite `files` (one finding a file). */
+const citing = (...files: string[]) => ({ severity: sev(0, files.length), cited: files.map(file => [file]) });
+/** Two rounds that churned: the second's findings are all in files the first's did not cite, and the count held. */
+const churned = () => [step(1, citing('a.ts', 'a.ts', 'a.ts')), step(2, citing('b.ts', 'c.ts', 'd.ts'))];
 
 describe('counting and convergence', () => {
   it('counts findings by the severity word that starts their line, and nothing in a fence, a quote or the verdict line', () => {
@@ -141,23 +146,50 @@ describe('when loom calls the referee', () => {
     expect(nextStep([step(1, { pending: true, outcome: null })])).toEqual({ kind: 'pending' });
     expect(nextStep([step(1, { outcome: 'CLEAR' })])).toEqual({ kind: 'done', outcome: 'CLEAR', head });
   });
-  it('calls it from round 2 at the first round that does not converge', () => {
-    expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 2) })]).kind).toBe('review');
-    const stalled = nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) })]);
-    expect(stalled).toMatchObject({ kind: 'referee' });
-    expect(stalled.kind === 'referee' && stalled.why).toContain('Round 2 did not converge');
-    expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 2) }), step(3, { severity: sev(0, 3) })]).kind).toBe('referee');
+  it('calls it at round 2 when the round churns: different problems in different files, the count not dropping (t-2483)', () => {
+    const churn = nextStep(churned());
+    expect(churn).toMatchObject({ kind: 'referee', retry: false });
+    expect(churn.kind === 'referee' && churn.why).toContain('Round 2 churned: CRITICAL+MAJOR went from 3 to 3');
+    // A count that rose is churn too, when its findings are elsewhere.
+    expect(trend([step(1, citing('a.ts'))], step(2, citing('b.ts', 'c.ts')))).toBe('churn');
+    // A file cited in any earlier round is not new: findings back in round 1's files after round 2 moved away are not churn.
+    expect(trend([step(1, citing('a.ts', 'b.ts')), step(2, citing('c.ts', 'c.ts'))], step(3, citing('a.ts', 'b.ts', 'd.ts')))).toBe('stalled');
   });
-  it('calls it after round 3 without CLEAR, even when every round converged', () => {
-    const three = [step(1, { severity: sev(1, 4) }), step(2, { severity: sev(1, 2) }), step(3, { severity: sev(0, 1) })];
-    expect(nextStep(three.slice(0, 2)).kind).toBe('review');
-    expect(nextStep(three)).toMatchObject({ kind: 'referee', why: 'Round 3 ended without CLEAR.' });
+  it('keeps going while the rounds whittle the same problems down: overlapping files, the count not dropping (t-2483)', () => {
+    const whittling = [step(1, citing('a.ts', 'b.ts', 'c.ts')), step(2, citing('a.ts', 'b.ts', 'e.ts')), step(3, citing('a.ts', 'x.ts', 'b.ts'))];
+    expect(trend(whittling.slice(0, 1), whittling[1])).toBe('whittling');
+    expect(nextStep(whittling.slice(0, 2))).toEqual({ kind: 'review', mustFix: false, retry: false });
+    expect(nextStep(whittling)).toEqual({ kind: 'review', mustFix: false, retry: false });
+    // Exactly half overlapping is most enough to keep going.
+    expect(trend([step(1, citing('a.ts', 'b.ts'))], step(2, citing('a.ts', 'z.ts')))).toBe('whittling');
+    // A finding citing two files overlaps by either.
+    expect(trend([step(1, citing('a.ts'))], step(2, { severity: sev(0, 1), cited: [['q.ts', 'a.ts']] }))).toBe('whittling');
+  });
+  it('keeps going at round 2 when it cannot tell, and calls it from round 3 at the first round that does not converge', () => {
+    // Rounds filed before the measure (no citations), or findings citing none of the change's files: neither whittling nor churn.
+    expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) })]).kind).toBe('review');
+    expect(nextStep([step(1, citing('a.ts')), step(2, { severity: sev(0, 2), cited: [[], []] })]).kind).toBe('review');
+    expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 2) })]).kind).toBe('review');
+    const third = nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 2) }), step(3, { severity: sev(0, 3) })]);
+    expect(third).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 3 did not converge: CRITICAL+MAJOR went from 2 to 3') });
+    // Round 3 churning goes to the referee as churn.
+    expect(nextStep([...churned().slice(0, 1), step(2, citing('a.ts', 'a.ts')), step(3, citing('k.ts', 'l.ts'))]))
+      .toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 3 churned') });
+  });
+  it('lets converging rounds run, and calls it after REVIEW_ROUNDS_MAX rounds whatever they did (t-2483)', () => {
+    expect(REVIEW_ROUNDS_MAX).toBe(6);
+    const dropping = Array.from({ length: 6 }, (_, i) => step(i + 1, { head: String(i + 1).repeat(40), severity: sev(0, 9 - i) }));
+    for (let n = 1; n < 6; n++) expect(nextStep(dropping.slice(0, n))).toEqual({ kind: 'review', mustFix: false, retry: false });
+    expect(nextStep(dropping)).toMatchObject({ kind: 'referee', why: expect.stringContaining('6 review rounds are the most loom runs before a referee') });
+    const whittling = Array.from({ length: 6 }, (_, i) => step(i + 1, citing('a.ts', 'b.ts')));
+    expect(nextStep(whittling.slice(0, 5)).kind).toBe('review');
+    expect(nextStep(whittling)).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 6 ended without CLEAR') });
   });
   it('does not count a round that gave no verdict', () => {
     expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { outcome: 'NONE', severity: sev(0, 0) }), step(3, { severity: sev(0, 2) })]).kind).toBe('review');
     // It is asked again, as the step it was: a review, or a referee.
     expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { outcome: 'NONE' })])).toEqual({ kind: 'review', mustFix: false, retry: true });
-    expect(nextStep([step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) }), step(3, { kind: 'referee', outcome: 'NONE' })])).toMatchObject({ kind: 'referee', retry: true });
+    expect(nextStep([...churned(), step(3, { kind: 'referee', outcome: 'NONE' })])).toMatchObject({ kind: 'referee', retry: true });
     // A CLEAR followed by a round that gave none is not done: the latest step decides.
     expect(nextStep([step(1, { outcome: 'CLEAR' }), step(2, { outcome: 'NONE' })])).toEqual({ kind: 'review', mustFix: false, retry: true });
   });
@@ -173,20 +205,28 @@ describe('when loom calls the referee', () => {
     // However many there are, never another review job.
     expect(nextStep(Array.from({ length: 50 }, (_, i) => none(i + 1))).kind).toBe('approval');
   });
-  it('bounds ordinary rounds across pushes at five, while CLEAR and SHIP may finish', () => {
-    const pushed = Array.from({ length: 5 }, (_, i) => step(i + 1, { head: String(i + 1).repeat(40), severity: sev(0, 6 - i) }));
-    expect(nextStep(pushed.slice(0, 4)).kind).toBe('referee');
-    expect(nextStep(pushed)).toEqual({ kind: 'approval', why: '5 review rounds since the last CLEAR or SHIP ended without completing the review.' });
-    expect(nextStep([...pushed.slice(0, 4), step(5, { outcome: 'CLEAR' })])).toEqual({ kind: 'done', outcome: 'CLEAR', head });
-    expect(nextStep([...pushed, step(6, { kind: 'referee', outcome: 'SHIP' })])).toEqual({ kind: 'done', outcome: 'SHIP', head });
+  it('bounds every review step of a stretch across pushes, past any run the rules reach, while CLEAR and SHIP may finish', () => {
+    // Six rounds, two that gave no verdict among them, and the round on a referee's MUST-FIX list: still a referee.
+    expect(ORDINARY_ROUNDS_MAX).toBe(10);
+    const none = (n: number) => step(n, { outcome: 'NONE', severity: sev(0, 0) });
+    const rounds = [step(1, { severity: sev(0, 9) }), none(2), step(3, { severity: sev(0, 8) }), step(4, { severity: sev(0, 7) }), none(5),
+      step(6, { severity: sev(0, 6) }), step(7, { severity: sev(0, 5) }), step(8, { severity: sev(0, 4) })];
+    expect(nextStep(rounds)).toMatchObject({ kind: 'referee', retry: false });
+    const fixed = [...rounds, step(9, { kind: 'referee', outcome: 'FIX' })];
+    expect(nextStep(fixed)).toEqual({ kind: 'review', mustFix: true, retry: false });
+    expect(nextStep([...fixed, step(10, { severity: sev(0, 1) })])).toMatchObject({ kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.' });
+    // A run past the bound, however it came to be, is an owner's.
+    const pushed = Array.from({ length: 10 }, (_, i) => step(i + 1, { head: String(i + 1).repeat(40), severity: sev(0, 1) }));
+    expect(nextStep(pushed)).toEqual({ kind: 'approval', why: '10 review rounds since the last CLEAR or SHIP ended without completing the review.' });
+    expect(nextStep([...pushed.slice(0, 9), step(10, { outcome: 'CLEAR' })])).toEqual({ kind: 'done', outcome: 'CLEAR', head });
+    expect(nextStep([...pushed, step(11, { kind: 'referee', outcome: 'SHIP' })])).toEqual({ kind: 'done', outcome: 'SHIP', head });
   });
-  it('resets the ordinary round budget at a referee SHIP too: a SHIP, a CI failure and a push start a fresh run (t-2450 item 2)', () => {
+  it('resets the round budget at a referee SHIP too: a SHIP, a CI failure and a push start a fresh run (t-2450 item 2)', () => {
     const shipped = [step(1, { severity: sev(0, 3) }), step(2, { severity: sev(0, 3) }), step(3, { kind: 'referee', outcome: 'SHIP' })];
-    const next = Array.from({ length: 5 }, (_, i) => step(i + 4, { head: String(i + 1).repeat(40), severity: sev(0, 9 - i) }));
-    // Two before the SHIP and three after would have been five against the old whole-history count.
-    expect(nextStep([...shipped, ...next.slice(0, 3)])).toMatchObject({ kind: 'referee', why: 'Round 3 ended without CLEAR.' });
-    expect(nextStep([...shipped, ...next.slice(0, 4)]).kind).toBe('referee');
-    expect(nextStep([...shipped, ...next])).toEqual({ kind: 'approval', why: '5 review rounds since the last CLEAR or SHIP ended without completing the review.' });
+    const next = Array.from({ length: 6 }, (_, i) => step(i + 4, { head: String(i + 1).repeat(40), severity: sev(0, 9 - i) }));
+    // Two before the SHIP and five after would have been seven against a whole-history count.
+    expect(nextStep([...shipped, ...next.slice(0, 5)]).kind).toBe('review');
+    expect(nextStep([...shipped, ...next])).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 6 ended without CLEAR') });
   });
   it('counts referees and reviews from the last CLEAR or SHIP: only a second FIX within one stretch is an owner approval (t-2450 item 2)', () => {
     const fix = (n: number) => step(n, { kind: 'referee', outcome: 'FIX' });
@@ -195,8 +235,8 @@ describe('when loom calls the referee', () => {
     const later = 'c'.repeat(40);
     // The first round after it is an ordinary round of its own stretch, not "the round on the referee's MUST-FIX list".
     expect(nextStep([...cleared, step(5, { head: later, severity: sev(0, 2) })])).toEqual({ kind: 'review', mustFix: false, retry: false });
-    const stalled = [...cleared, step(5, { head: later, severity: sev(0, 2) }), step(6, { head: later, severity: sev(0, 2) })];
-    expect(nextStep(stalled)).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 2 did not converge') });
+    const stalled = [...cleared, step(5, { head: later, ...citing('a.ts', 'a.ts') }), step(6, { head: later, ...citing('b.ts', 'b.ts') })];
+    expect(nextStep(stalled)).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 2 churned') });
     // This stretch's first FIX is one more round, never the "second referee FIX" approval.
     expect(nextStep([...stalled, fix(7)])).toEqual({ kind: 'review', mustFix: true, retry: false });
     const again = [...stalled, fix(7), step(8, { head: later, severity: sev(0, 1) })];
@@ -208,11 +248,12 @@ describe('when loom calls the referee', () => {
     expect(nextStep([...shipped, step(6, { head: later })])).toEqual({ kind: 'review', mustFix: false, retry: false });
     expect(nextStep([...shipped, step(6, { head: later, severity: sev(0, 2) }), step(7, { head: later, severity: sev(0, 2) }), fix(8)])).toEqual({ kind: 'review', mustFix: true, retry: false });
   });
-  it('resets the ordinary round budget at the last CLEAR', () => {
-    const first = Array.from({ length: 4 }, (_, i) => step(i + 1));
-    const cleared = [...first, step(5, { outcome: 'CLEAR' })];
-    const next = Array.from({ length: 5 }, (_, i) => step(i + 6, { head: String(i + 1).repeat(40) }));
-    expect(nextStep([...cleared, ...next.slice(0, 4)]).kind).toBe('referee');
+  it('resets the round budget at the last CLEAR', () => {
+    const first = Array.from({ length: 9 }, (_, i) => step(i + 1));
+    const cleared = [...first, step(10, { outcome: 'CLEAR' })];
+    const next = Array.from({ length: 10 }, (_, i) => step(i + 11, { head: String(i + 1).repeat(40), severity: sev(0, 20 - i) }));
+    expect(nextStep([...cleared, ...next.slice(0, 5)]).kind).toBe('review');
+    expect(nextStep([...cleared, ...next.slice(0, 6)]).kind).toBe('referee');
     expect(nextStep([...cleared, ...next]).kind).toBe('approval');
   });
   it('SHIP is done; FIX is one round on the MUST-FIX list, then a second referee, whose FIX is an approval and never a fifth round', () => {
@@ -225,6 +266,35 @@ describe('when loom calls the referee', () => {
     expect(nextStep(again)).toMatchObject({ kind: 'referee', why: 'The round on the referee\'s MUST-FIX list was not CLEAR.' });
     expect(nextStep([...again, step(5, { kind: 'referee', outcome: 'FIX' })])).toEqual({ kind: 'approval', why: 'A second referee ruled FIX.' });
     expect(nextStep([...again, step(5, { kind: 'referee', outcome: 'SHIP' })]).kind).toBe('done');
+  });
+});
+
+describe('the churn measure (t-2483)', () => {
+  const paths = ['src/core/conversations/review-loop.ts', 'src/core/conversations/handoff.ts', 'src/x.ts', 'lib/x.ts', 'Makefile'];
+  it('reads the change\'s files a finding cites by path, container path or unique-enough file name, nothing else', () => {
+    expect(citedFiles('MAJOR: `src/core/conversations/review-loop.ts:74` miscounts.', paths)).toEqual(['src/core/conversations/review-loop.ts']);
+    expect(citedFiles('MAJOR: /review/tree/src/core/conversations/handoff.ts:12 and review-loop.ts:9.', paths))
+      .toEqual(['src/core/conversations/handoff.ts', 'src/core/conversations/review-loop.ts']);
+    // A bare file name two files share cites both; a path ending in another directory cites only that one.
+    expect(citedFiles('MAJOR: x.ts:3 is wrong.', paths)).toEqual(['lib/x.ts', 'src/x.ts']);
+    expect(citedFiles('MAJOR: src/x.ts:3 is wrong.', paths)).toEqual(['src/x.ts']);
+    expect(citedFiles('MAJOR: other/x.ts:3 and x.tsx and handoff.tsx are wrong.', paths)).toEqual([]);
+    // A name with no extension is cited only by its path.
+    expect(citedFiles('MAJOR: the Makefile target is wrong.', paths)).toEqual(['Makefile']);
+    expect(citedFiles('MAJOR: unrelated words.', paths)).toEqual([]);
+  });
+  it('keeps one list a CRITICAL or MAJOR finding in loom\'s line of the round, and reads it back', () => {
+    const found = findingLines('CRITICAL: src/x.ts:1 leaks.\nMINOR: lib/x.ts:2 style.\nMAJOR: nothing cited.\nVERDICT: BLOCKING');
+    const cited = blockingCitations(found, paths);
+    expect(cited).toEqual([['src/x.ts'], []]);
+    const findings = 'VERDICT BLOCKING. Loom counted 1 CRITICAL, 1 MAJOR, 1 MINOR and 0 NIT. Sealed.' + citedLine(cited);
+    expect(findings.split('\n')[1]).toBe(CITED_FILES + '[["src/x.ts"],[]]');
+    expect(readCited(findings)).toEqual(cited);
+    expect(readCited(RELEASED_REVIEW_STOP + '\n' + findings)).toEqual(cited);
+    expect(citedLine([])).toBe('');
+    expect(readCited('VERDICT BLOCKING. Loom counted 0 CRITICAL, 1 MAJOR, 0 MINOR and 0 NIT.')).toBeUndefined();
+    expect(readCited('x\n' + CITED_FILES + '[1]')).toBeUndefined();
+    expect(readCited(null)).toBeUndefined();
   });
 });
 
@@ -420,6 +490,25 @@ describe('what a step allows for merging', () => {
     round(1, { tier: 'high', seat: 1, verdict: 'CLEAR', critical: 0, major: 0, family: 'codex' });
     round(1, { tier: 'high', seat: 2, verdict: 'BLOCKING', critical: 0, major: 2, family: 'gemini' });
     expect(loopSteps(db, id)).toMatchObject([{ step: 1, outcome: 'BLOCKING', severity: sev(0, 2), families: ['codex', 'gemini'] }]);
+  });
+  it('reads each step\'s citations from loom\'s line on its rounds, and decides churn from them (t-2483)', () => {
+    const { db, round } = household();
+    round(1, { major: 2, family: 'codex', findings: 'Loom\'s line.' + citedLine([['src/a.ts'], ['src/a.ts']]) });
+    round(2, { major: 2, family: 'gemini', findings: 'Loom\'s line.' + citedLine([['src/b.ts'], ['src/c.ts']]) });
+    // A round with no CRITICAL or MAJOR finding cites nothing; one with some and no line (before the measure) is unknown.
+    round(3, { major: 0, minor: 1, family: 'codex' });
+    round(4, { major: 1, family: 'codex' });
+    const steps = loopSteps(db, id);
+    expect(steps.map(one => one.cited)).toEqual([[['src/a.ts'], ['src/a.ts']], [['src/b.ts'], ['src/c.ts']], [], undefined]);
+    expect(nextStep(steps.slice(0, 2))).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 2 churned') });
+  });
+  it('reads a round being filed with its citations (review-result.ts tells the asker before the write)', () => {
+    const { db, round } = household();
+    round(1, { major: 2, family: 'codex', findings: 'Loom\'s line.' + citedLine([['src/a.ts'], ['src/a.ts']]) });
+    const job = round(2, { completedAt: null, verdict: null, findings: null });
+    const filing = { job, verdict: 'BLOCKING' as const, ruling: null, critical: 0, major: 2, minor: 0, nit: 0, family: 'gemini' };
+    expect(nextStep(loopSteps(db, id, { ...filing, cited: [['src/a.ts'], ['src/z.ts']] }))).toEqual({ kind: 'review', mustFix: false, retry: false });
+    expect(nextStep(loopSteps(db, id, { ...filing, cited: [['src/y.ts'], ['src/z.ts']] })).kind).toBe('referee');
   });
   it('does not count a family whose round gave no verdict as having reviewed the change (ruling 6)', () => {
     const { db, round } = household();

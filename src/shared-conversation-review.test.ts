@@ -18,6 +18,7 @@ import {reportReviewEnd,FROZEN_FINDINGS_SEALED,FROZEN_NO_ANSWER,FROZEN_NO_TREE,F
 import {currentKitJob} from './shared-kit-access.js';
 import {sharedCredentials} from './shared-credentials.js';
 import {FROZEN_REVIEW_CALLS,FROZEN_REVIEW_REPLY} from './core/conversations/review-confinement.js';
+import {CITED_FILES} from './core/conversations/review-loop.js';
 import {handoffWatchId,wakeFacts} from './core/conversations/wakes.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
@@ -163,13 +164,15 @@ it.each([
  const verdict=mode==='clear'?'CLEAR':mode==='blocking'?'BLOCKING':'NONE';
  expect(filed).toMatchObject({verdict});expect(filed.completedAt).not.toBeNull();
  expect(record(f,assignment.id)).toMatchObject({verdict,answer:null});
- // The round holds loom's own words; the reviewer's are kept only sealed, in the relayed message.
- expect(filed.findings).not.toContain('No findings');expect(filed.findings).not.toContain('pump');expect(filed.findings).not.toContain('Looks fine');
+ // The round holds loom's own words; the reviewer's are kept only sealed, in the relayed message. Of a CRITICAL or MAJOR
+ // finding loom keeps only which of the change's files it cites (review-loop.ts, CITED_FILES; t-2483).
+ const own=filed.findings.split('\n').filter(line=>!line.startsWith(CITED_FILES)).join('\n');
+ expect(own).not.toContain('No findings');expect(own).not.toContain('pump');expect(own).not.toContain('Looks fine');
  if(verdict!=='NONE'){
   expect(words.startsWith(`Frozen review of acme/app@${head.slice(0,12)}: VERDICT ${verdict}.`)).toBe(true);
   // Loom's count of the answer's findings is its own line, and the loop's record of the round (review-loop.ts).
   const major=mode==='blocking'?1:0;
-  expect(filed.findings).toBe(`VERDICT ${verdict}. Loom counted 0 CRITICAL, ${major} MAJOR, 0 MINOR and 0 NIT. ${FROZEN_FINDINGS_SEALED}`);
+  expect(filed.findings).toBe(`VERDICT ${verdict}. Loom counted 0 CRITICAL, ${major} MAJOR, 0 MINOR and 0 NIT. ${FROZEN_FINDINGS_SEALED}`+(major?'\n'+CITED_FILES+'[["src/pump.ts"]]':''));
   expect(filed).toMatchObject({kind:'review',step:1,seat:1,family:harness,critical:0,major,minor:0,nit:0,ruling:null});
   expect(words).toContain(mode==='clear'?'Review loop: CLEAR on '+head.slice(0,12):'Review loop: fix what is real');
  }else{

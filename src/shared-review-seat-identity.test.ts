@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import {heldFindings} from './core/conversations/review-loop.js';
+import {heldFindings,ORDINARY_ROUNDS_MAX} from './core/conversations/review-loop.js';
 import {fileLoopApproval} from './core/conversations/review-result.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
@@ -17,11 +17,11 @@ import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
 const base='b'.repeat(40),change='github:acme/app#3',ticket='t-1781';
-const heads=['a','c','d','e','f','9','8'].map(c=>c.repeat(40));
+const heads=['a','c','d','e','f','9','8','7','6','5','4','3'].map(c=>c.repeat(40));
 const CONTRACT='CONTRACT: ticket t-1781 says the pump rate doubles and nothing else changes.';
 const role={agent:'art',id:'review',description:'Review the supplied change for correctness and repository standards.',models:['rev-claude','rev-codex','rev-gemini']};
 const buildToken='body_'+'b'.repeat(64);
-const files=[{path:'src/pump.ts',additions:2,deletions:1}];
+const files=[{path:'src/pump.ts',additions:2,deletions:1},{path:'src/valve.ts',additions:1,deletions:0}];
 
 /** A household whose agent has three model families, a pull request of its own for ticket t-1781, and a build session for
  * that ticket, running, that drives the pull request's loop. `families` names the harnesses signed in on the worker. */
@@ -186,7 +186,8 @@ async function mergeStillAsks(f:F,key:string){
 async function oversizedReferee(f:F){
  const reply=Array.from({length:12},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`).join('\n')+'\nVERDICT: BLOCKING';
  await round(f,{},reply,'large-first');
- f.push();await round(f,{},reply,'large-second');
+ // The second round's findings are all in another file: the rounds churn, so a referee is due (t-2483).
+ f.push();await round(f,{},reply.replaceAll('src/pump.ts','src/valve.ts'),'large-second');
  const notes=Array.from({length:12},(_,i)=>({finding:i+1,note:'A counterargument. '.repeat(40)}));
  // The two answers and notes alone exceed the bound, even before loom adds numbering and quoting.
  expect(reply.length*2+notes.reduce((sum,n)=>sum+n.note.length,0)).toBeGreaterThan(16000);
@@ -366,18 +367,19 @@ it('keeps no receipt on the shared stop card for a request its write would refus
  const again=await retry.json();
  expect(retry.status,JSON.stringify(again)).toBe(409);expect(again.value).toBeUndefined();
 });
-it('ends five ordinary reviews across five heads with an owner card and refuses a sixth round',async()=>{
+it('ends ORDINARY_ROUNDS_MAX ordinary reviews across as many heads with an owner card and refuses another round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;
- for(let i=0;i<5;i++){
+ // Each round at a new head: a due referee waits for an ordinary round of the head it judges, so only the bound ends it.
+ for(let i=0;i<ORDINARY_ROUNDS_MAX;i++){
   if(i)f.push();
   last=await round(f,{},blocking(1),'bounded-'+i);
   expect(last.receipt.kind).toBe('review');
  }
- expect(last.words).toContain('5 review rounds since the last CLEAR or SHIP');
+ expect(last.words).toContain(`${ORDINARY_ROUNDS_MAX} review rounds since the last CLEAR or SHIP`);
  expect(last.words).toContain('Loom filed the merge as an approval for an owner and runs no further round');
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`,conversation:f.build}]);
- expect((await f.ask({},'sixth-same-head')).status).toBe(409);
- f.push();expect((await (await f.ask({},'sixth-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
+ expect((await f.ask({},'another-same-head')).status).toBe(409);
+ f.push();expect((await (await f.ask({},'another-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'bounded-new-head');
 });
 it('does not claim an oversized-payload approval was filed when storage fails, and can retry after repair',async()=>{
