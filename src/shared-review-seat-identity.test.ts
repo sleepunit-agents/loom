@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import {heldFindings,FINDING_LINE_MAX} from './core/conversations/review-loop.js';
+import {heldFindings,FINDING_LINE_MAX,ORDINARY_ROUNDS_MAX} from './core/conversations/review-loop.js';
 import {fileLoopApproval,REFEREE_FILE_UNREADABLE,unseenRuling} from './core/conversations/review-result.js';
 import {LOOP_STOPPED} from './core/conversations/review-loop.js';
 import {escalationKeyOf} from './core/conversations/handoff.js';
@@ -21,11 +21,11 @@ import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
 const base='b'.repeat(40),change='github:acme/app#3',ticket='t-1781';
-const heads=['a','c','d','e','f','9','8'].map(c=>c.repeat(40));
+const heads=['a','c','d','e','f','9','8','7','6','5','4','3'].map(c=>c.repeat(40));
 const CONTRACT='CONTRACT: ticket t-1781 says the pump rate doubles and nothing else changes.';
 const role={agent:'art',id:'review',description:'Review the supplied change for correctness and repository standards.',models:['rev-claude','rev-codex','rev-gemini']};
 const buildToken='body_'+'b'.repeat(64);
-const files=[{path:'src/pump.ts',additions:2,deletions:1}];
+const files=[{path:'src/pump.ts',additions:2,deletions:1},{path:'src/valve.ts',additions:1,deletions:0}];
 
 /** A household whose agent has three model families, a pull request of its own for ticket t-1781, and a build session for
  * that ticket, running, that drives the pull request's loop. `families` names the harnesses signed in on the worker. */
@@ -191,7 +191,8 @@ async function oversizedReferee(f:F){
  const lines=Array.from({length:24},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`);
  const reply=lines.join('\n')+'\nVERDICT: BLOCKING';
  await round(f,{},reply,'large-first');
- f.push();await round(f,{},reply,'large-second');
+ // The second round's findings are all in another file: the rounds churn, so a referee is due (t-2483).
+ f.push();await round(f,{},reply.replaceAll('src/pump.ts','src/valve.ts'),'large-second');
  const notes=Array.from({length:12},(_,i)=>({finding:i+1,note:'A counterargument. '.repeat(40)}));
  // The findings alone exceed the bound, as loom keeps them (each line cut at FINDING_LINE_MAX), before any note,
  // numbering or quoting (step 4, Codex MINOR).
@@ -259,8 +260,12 @@ async function floodedReferee(expireStepOne:boolean){
  // Two rounds of short MAJOR lines: each answer within a message's bound, together past the findings file's.
  const reply=Array.from({length:12000},()=>'MAJOR x').join('\n')+'\nVERDICT: BLOCKING';
  expect(reply.length).toBeLessThan(100_000);
+ // Each round's findings cite another of the change's files (`x`, then `y`): the rounds churn, so a referee is due at
+ // round 2 (t-2483), with lines as short as before.
+ const flooded=[...files,{path:'x',additions:1,deletions:0},{path:'y',additions:1,deletions:0}];
+ f.put(fixtureChange({files:flooded}));
  await round(f,{},reply,'flood-first');
- f.push();await round(f,{},reply,'flood-second');
+ f.push({files:flooded});await round(f,{},reply.replaceAll('MAJOR x','MAJOR y'),'flood-second');
  const asked=await f.ask({},'flood-referee');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
  const receipt=(await asked.json()).value;
  expect(receipt).toMatchObject({kind:'referee',step:3,commit:f.head()});
@@ -482,7 +487,7 @@ it('takes only loom\'s own stop card, never a body\'s card in its words, as the 
 });
 /** Five ordinary rounds without CLEAR: the loop's own owner card, pending on the head of the fifth. */
 async function fiveRoundStop(f:F){
- for(let i=0;i<5;i++){if(i)f.push();await round(f,{},blocking(1),'stop-'+i);}
+ for(let i=0;i<ORDINARY_ROUNDS_MAX;i++){if(i)f.push();await round(f,{},blocking(1),'stop-'+i);}
  const [card]=f.db.select().from(s.approvals).all();
  expect(card).toMatchObject({state:'pending',target:`${change}@${f.head()}`,conversation:f.build});
  return card;
@@ -519,17 +524,18 @@ for(const state of ['merged','closed'] as const)it(`withdraws a pending loop car
  expect((await f.ask({},'after-'+state)).status).not.toBe(200);
  expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
 });
-it('ends five ordinary reviews across five heads with an owner card and refuses a sixth round',async()=>{
+it('ends ORDINARY_ROUNDS_MAX ordinary reviews across as many heads with an owner card and refuses another round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;
- for(let i=0;i<5;i++){
+ // Each round at a new head: a due referee waits for an ordinary round of the head it judges, so only the bound ends it.
+ for(let i=0;i<ORDINARY_ROUNDS_MAX;i++){
   if(i)f.push();
   last=await round(f,{},blocking(1),'bounded-'+i);
   expect(last.receipt.kind).toBe('review');
  }
- expect(last.words).toContain('5 review rounds since the last CLEAR or SHIP');
+ expect(last.words).toContain(`${ORDINARY_ROUNDS_MAX} review rounds since the last CLEAR or SHIP`);
  expect(last.words).toContain('Loom filed the merge as an approval for an owner and runs no further round');
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`,conversation:f.build}]);
- expect((await f.ask({},'sixth-same-head')).status).toBe(409);
- f.push();expect((await (await f.ask({},'sixth-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
+ expect((await f.ask({},'another-same-head')).status).toBe(409);
+ f.push();expect((await (await f.ask({},'another-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'bounded-new-head');
 });

@@ -196,7 +196,11 @@ export class Dispatcher {
           never=taken?[taken]:[];
         }
         const decide=(input:typeof candidates)=>decidePlacement(this.db,input);
-        const {placement,decision,signInBlocked,heldUntil,readingFailed}=pairing?.placement?pairing:families?placeByFamily(decide,candidates,families,never):decide(candidates);
+        // A family that is only busy holds a loop review for REVIEW_USAGE_WAIT_MS at most; past that, any family in the
+        // order that can run it now takes it, the author's own last (review-families.ts; t-2483). Only a loop review has
+        // `families`, so no other job is placed by family, or affected by this bound.
+        const patient=Date.parse(at)-Date.parse(job.queuedAt)<REVIEW_USAGE_WAIT_MS;
+        const {placement,decision,signInBlocked,heldUntil,readingFailed}=pairing?.placement?pairing:families?placeByFamily(decide,candidates,families,never,patient):decide(candidates);
         if (!placement) {
           const exhausted = loop?.seat === 2 && never.length > 0 && candidates.roles.every(role => never.includes(familyOf(role.harness) ?? ''));
           const reason = exhausted

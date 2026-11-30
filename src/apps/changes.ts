@@ -68,6 +68,7 @@ export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () =
       checks: c.checks.state, review: c.review.state, mergeable: c.mergeable, waitingOn,
       openedAt: new Date(c.created).toISOString(), updatedAt: new Date(c.updated).toISOString(), closedAt: c.closed ? new Date(c.closed).toISOString() : null,
     };
+    const before = db.select({ head: changes.headCommit }).from(changes).where(eq(changes.id, id)).get()?.head;
     db.insert(changes).values(row).onConflictDoUpdate({ target: changes.id, set: row }).run();
     withdrawStaleMergeCards(db, now, id);
     if (c.submittedReviews !== undefined) {
@@ -82,11 +83,12 @@ export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () =
     for (const name of c.checks.running) checks.set(name, 'running');
     for (const name of c.checks.failing) checks.set(name, 'failing');
     for (const [name, state] of checks) db.insert(changeChecks).values({ change: id, name, state }).run();
-    // A read that did not ask for the files keeps those stored.
-    if (c.files !== undefined) {
-      db.delete(changeFiles).where(eq(changeFiles.change, id)).run();
-      for (const f of c.files) db.insert(changeFiles).values({ change: id, ...f }).run();
-    }
+    // A read that did not ask for the files keeps those stored, while the head is the one they were read with. A read
+    // that moves the head without them drops them: the files stored are always the stored head's, or none (t-2483: the
+    // review loop matches a round's citations against them, and an empty list is a change loom has not read, which
+    // carriesMigration takes to carry one until the files are read again).
+    if (c.files !== undefined || before !== undefined && before !== c.head.id) db.delete(changeFiles).where(eq(changeFiles.change, id)).run();
+    if (c.files !== undefined) for (const f of c.files) db.insert(changeFiles).values({ change: id, ...f }).run();
     db.delete(changePeople).where(eq(changePeople.change, id)).run();
     const roles = changePeople.role.enumValues;
     for (const p of [...c.people, { login: c.author.login, role: 'author' }]) {
