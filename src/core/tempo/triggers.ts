@@ -89,10 +89,12 @@ export interface TriggerEffects {
   knows?(name: string): boolean;
   /** Resolve relative household repository files; no runtime home is read here. */
   instructions?(file: string): string;
-  /** Asked of an event-watching trigger before a new event is logged `observed` for it, in the same transaction: why it
-   * may no longer see that event at all, or nothing. With a reason the trigger is stopped and the event id is never
-   * written to its log, which whoever reads the trigger reads too (t-2466: a member who has lost the record since). */
+  /** Why an event-watching trigger may no longer see what it watches, or nothing (t-2466: a member who has lost the record
+   * since). Asked before a new event is logged `observed` for it, which then drops the event with nothing written and the
+   * trigger left as it was; and by `stopUnseen`, which alone stops such a trigger. Pure: no write, no word to anybody. */
   observes?(trigger: Trigger): string | undefined;
+  /** Told once `stopUnseen` has stopped a trigger for `observes`'s reason, in the same transaction. */
+  lapsed?(trigger: Trigger, reason: string): void;
   changed?(): void;
 }
 
@@ -350,15 +352,28 @@ export class TriggerEngine {
           .where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline', 'baseline-spent']))).all();
         const spent = Math.max(0, ...rows.filter(row => row.event === 'baseline-spent').map(row => row.seq));
         if (rows.some(row => row.note === eventId && (row.event === 'observed' || (row.event === 'baseline' && row.seq > spent)))) continue;
-        const refused = this.effects.observes?.(t);
-        if (refused !== undefined) {
-          this.db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: this.now() }).where(eq(triggers.id, t.id)).run();
-          this.log(t.id, 'stopped', refused);
-          continue;
-        }
+        // One that may no longer see the event drops it: nothing is logged, and it is not stopped here. Stopping it, or
+        // telling anybody, at this moment would date the very event it may not see (a job's source emits only as the job
+        // ends). `stopUnseen` stops it on a write of its own, when the access is lost (t-2466).
+        if (this.effects.observes?.(t) !== undefined) continue;
         this.log(t.id, 'observed', eventId);
       }
     }); this.tick();
+  }
+  /** Stop every event watch that may no longer see what it watches (TriggerEffects.observes), telling `lapsed`. Run
+   * after each committed write and at start (tempo.ts), before any source is recovered: so a watch whose member loses the
+   * record is stopped by the write that took it away, never by the record's own event, which `event` drops unseen. */
+  stopUnseen(): void {
+    if (this.closed || !this.effects.observes) return;
+    this.db.transaction(() => {
+      for (const t of this.active().filter(t => t.sourceKind !== 'time' && t.conversation)) {
+        const reason = this.effects.observes!(t);
+        if (reason === undefined) continue;
+        this.db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: this.now() }).where(eq(triggers.id, t.id)).run();
+        this.log(t.id, 'stopped', reason);
+        this.effects.lapsed?.(t, reason);
+      }
+    });
   }
   runNow(id: string): void {
     this.open();

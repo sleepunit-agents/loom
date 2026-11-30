@@ -61,10 +61,12 @@ export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: Te
     }
     case 'pause': case 'resume': return directs(access.agent);
     // Setting, rewording and starting are policy.ts's ("Scheduled work"). Stopping is the read rule: whoever sees a trigger may stop it.
-    case 'edit': return maySetTrigger(viewer, access.trigger, sharing);
-    case 'stop': case 'start': case 'runNow': {
+    // Every one of them first reads the stored trigger, by the rule its list is read by (a member's private loom
+    // conversation's included): one the caller does not see is refused as a missing id is, so neither tells them apart.
+    case 'edit': case 'stop': case 'start': case 'runNow': {
       const stored = db.select().from(triggers).where(eq(triggers.id, access.trigger.id)).get();
-      return !!stored && holds(rules.trigger, viewer, stored, sharing, conversationOf(db)) && (access.action === 'stop' || mayStartTrigger(viewer, stored, sharing));
+      if (!stored || !holds(rules.trigger, viewer, stored, sharing, conversationOf(db))) return false;
+      return access.action === 'edit' ? maySetTrigger(viewer, access.trigger, sharing) : access.action === 'stop' || mayStartTrigger(viewer, stored, sharing);
     }
     // Judged as it will be recorded: see recordedTrigger.
     case 'set': {

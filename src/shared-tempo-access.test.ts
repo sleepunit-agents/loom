@@ -171,3 +171,14 @@ it('lets nobody watch a job they cannot read: a household owner cannot watch a j
  expect(f.can('member','owner',watch('missing'))).toBe(false);
  expect(f.can('member','owner',{action:'set',trigger:{...watch('room').trigger,watches:null}})).toBe(false);
 });
+it('lets nobody edit a trigger they cannot read: a household owner may not touch the watch in another member\'s private conversation (t-2466)',()=>{
+ const f=fixture();
+ f.client.prepare(`INSERT INTO conversations(id,agent,member,venue,place,label,direct,started_at,last_at,turn_count) VALUES('cv-other','art','other','loom','p-other','',0,?,?,0)`).run(f.now(),f.now());
+ f.client.prepare(`INSERT INTO triggers(id,owner_kind,owner,source_kind,watches,lifespan,target_kind,to_kind,"to",conversation,asked_by_kind,asked_by,asked_at,note,enabled,state,created_at,changed_at)
+  VALUES('h-watch','agent','art','job','job:j-1','once','inbox','agent','art','cv-other','member','other',?,'Watch',1,'standing',?,?)`).run(f.now(),f.now(),f.now());
+ const trigger=f.db.select().from(triggers).get()!;
+ // The full owner directs art and so could set such a trigger, yet reads none in other's private conversation: edit is
+ // refused as stop is, and as an id that names nothing is, so a no-op edit cannot tell a hidden watch from a missing one.
+ for(const action of ['edit','stop','start','runNow'] as const)expect([action,f.can('member','owner',{action,trigger})]).toEqual([action,false]);
+ expect(f.can('member','owner',{action:'edit',trigger:{...trigger,id:'missing'}})).toBe(false);
+});

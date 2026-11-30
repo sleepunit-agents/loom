@@ -38,9 +38,9 @@ export interface TempoOptions {
      * drawn once the mail is written (with the mail's id) or, for a wake that is `held`, with none: a held wake sends no
      * mail, so no turn runs. */
     chain?: { chain: string[]; startedAt: string }; held?: true; drew?(item: string | null, at: string): void };
-  /** For a trigger that names a conversation, asked before an event it watches is logged: why it may no longer see that
-   * event (its member has lost the record it watches) and whom to tell, or nothing. The trigger is then stopped with no
-   * event recorded (TriggerEffects.observes). */
+  /** For a trigger that names a conversation: why it may no longer see what it watches (its member has lost the record)
+   * and whom to tell, or nothing. Its events are then dropped unlogged, and it is stopped and they are told only after a
+   * committed write, apart from those events (TriggerEffects.observes, stopUnseen). */
   placeObserves?(trigger: Trigger): { stop: string; tell: string[] } | undefined;
   /** Read Changes' persisted occurrence revision during source recovery. */
   changeRevision?(id: string): string | undefined;
@@ -98,12 +98,11 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
       options.conversations.send({ toKind: t.toKind!, to: t.to!, conversation, source: 'trigger', sourceId: occurrence,
         fromKind: 'schedule', fromId: t.owner ?? undefined, member: t.toKind === 'person' ? t.to! : member, words, project: t.project, agent: t.toKind === 'agent' ? t.to! : undefined, refs: [t.id] });
     },
-    observes(t) {
+    observes: t => (t.conversation ? options.placeObserves?.(t) : undefined)?.stop,
+    lapsed(t, reason) {
       const how = t.conversation ? options.placeObserves?.(t) : undefined;
-      if (!how) return undefined;
-      for (const member of how.tell) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: `place-trigger-stopped:${t.id}:unread`, fromKind: 'schedule',
-        words: `A schedule was stopped and did not fire: ${how.stop}. Its note, in the words of whoever set it and not loom's: ${JSON.stringify(t.note)}`, refs: [t.id] });
-      return how.stop;
+      for (const member of how?.tell ?? []) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: `place-trigger-stopped:${t.id}:unread`, fromKind: 'schedule',
+        words: `A schedule was stopped and did not fire: ${reason}. Its note, in the words of whoever set it and not loom's: ${JSON.stringify(t.note)}`, refs: [t.id] });
     },
     program: options.program,
     operation(name, t, occurrence) {
@@ -123,7 +122,7 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
   return {
     triggers: engine, inbox: settled, volume: settled.volume, sweep, sources,
     /** Start after all sweep contributors and operation targets are installed. */
-    start() { if (closed) return; sources.recover(options.changeRevision); if (!closed) engine.tick(); },
+    start() { if (closed) return; engine.stopUnseen(); sources.recover(options.changeRevision); if (!closed) engine.tick(); },
     /** Call after committed Inbox writes or a runtime capacity change. */
     changed() { if (closed || db.$client.inTransaction) return; settled.changed(); if (!closed) options.changed?.(); },
     /** Shared writer's post-commit hook: recover watched source outcomes, then
@@ -133,6 +132,8 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
     committed() {
       if (closed) return;
       if (db.$client.inTransaction) throw new Error('Refresh Tempo after commit');
+      // First the watches that lost what they watch to this write, before any event it ended is recovered (stopUnseen).
+      engine.stopUnseen();
       sources.recover(options.changeRevision);
       if (!closed) engine.tick();
     },

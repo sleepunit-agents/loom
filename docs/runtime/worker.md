@@ -2704,10 +2704,13 @@ result with no watch behind it cannot start one.
   record, and the door refuses that just as it refuses a record the caller may not read. The body must be on the member's chain, as
   for a role handoff or a review. What it watches must be a record the conversation's member
   reads themself: the door judges it as theirs, so a watch set on an owner's chain, where the
-  body has the agent's reach, watches nothing the member could not. It is judged again when it
-  fires: if the member no longer reads the record by then, the watch stops and wakes nothing,
-  and the member is told it stopped. It is stopped before the end is logged, so the trigger's
-  log, which the member reads with the trigger, holds nothing of how the record ended. A trigger
+  body has the agent's reach, watches nothing the member could not. It is judged again after
+  every write loom commits: once the member no longer reads the record, the write that took it
+  away stops the watch, which wakes nothing, and the member is told it stopped. An end that
+  arrives first is dropped with nothing written, and the stop waits for a write of its own, so
+  neither the stop, its notice nor the trigger's log (which the member reads with the trigger)
+  dates or describes the end. Only someone who can see a trigger may edit it, as for stopping
+  it: a trigger they cannot see is refused as a missing one is. A trigger
   that names a member's private loom conversation (this watch, and a handoff's) is read with that
   conversation: by its member, and by the agent where it shows them, never by a household owner or
   the agent's other owners, who do not read the conversation either. So nobody else reads what it

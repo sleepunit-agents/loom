@@ -93,15 +93,49 @@ it('wakes nobody when the member can no longer read what the watch names by the 
  tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
  expect(wakes(f,f.thread.conversation)).toHaveLength(0);
  expect(markers(f,f.thread.id)).toEqual([]);
- // Stopped before the end was logged: the trigger's log, which alice reads with it, holds nothing of how #7 ended.
+ // The end is dropped with nothing written: the trigger, its log and alice's inbox are as they were before #7 merged, so
+ // nothing alice reads dates the end she may no longer see.
  const id=(await set.json()).value.id as string;
+ const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().map(item=>item.words).join('\n');
+ const events=()=>f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all();
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'standing',enabled:true});
+ expect(events().map(row=>row.event).filter(event=>event!=='chain'&&event!=='baseline')).toEqual(['set']);
+ expect(notices()).not.toContain('no longer reads');
+ // A committed write stops it, apart from the end: alice is told it stopped, and why, and its log holds nothing of #7's end.
+ tempo.committed();
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'stopped',enabled:false});
- const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all();
+ const log=events();
  expect(log.map(row=>row.event).filter(event=>event!=='chain'&&event!=='baseline')).toEqual(['set','stopped']);
  expect(log.find(row=>row.event==='stopped')?.note).toBe('its member no longer reads what it watches');
  expect(JSON.stringify(log)).not.toContain('merged');
- // alice is told it stopped, and why.
- expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().map(item=>item.words).join('\n')).toContain('its member no longer reads what it watches');
+ expect(notices()).toContain('its member no longer reads what it watches');
+});
+
+it('stops a watch on the write that takes its record away, before that record ends',async()=>{
+ const f=await bodyFixture(clean);
+ const other=f.root.services.comms!.threads.open({member:'alice',agent:'art',project:'pond',title:'Other work'});
+ bodyFor(f,'other-job',other.conversation,'o');
+ await f.send('Tell me when the other job is done.','start');
+ const set=await post(f,'/api/tempo/set','watch-job',watch(f.thread.conversation,'job','job:other-job'));
+ expect(set.status,await set.clone().text()).toBe(200);
+ const id=(await set.json()).value.id as string;
+ // The job, still running, moves to bob's private conversation: the write that does it stops the watch.
+ const bobs=f.root.services.conversations.open({agent:'art',venue:'loom',place:'fictional-bob',label:'Bob',member:'bob'});
+ f.db.update(s.jobs).set({conversation:bobs.id,member:'bob',project:null}).where(eq(s.jobs.id,'other-job')).run();
+ const tempo=f.root.services.tempo;
+ tempo.committed();
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'stopped',enabled:false});
+ const stoppedAt=f.db.select().from(s.triggerLog).where(and(eq(s.triggerLog.trigger,id),eq(s.triggerLog.event,'stopped'))).all();
+ expect(stoppedAt).toHaveLength(1);
+ // Its end, much later, adds nothing alice reads: no second stop, no event, no further notice.
+ f.clock.advance(3_600_000);
+ f.db.update(s.jobs).set({state:'failed',endedAt:at(f)}).where(eq(s.jobs.id,'other-job')).run();
+ const told=f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().length;
+ tempo.sources.job('other-job');tempo.committed();
+ const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all();
+ expect(log.map(row=>row.event).filter(event=>event!=='chain')).toEqual(['set','stopped']);
+ expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all()).toHaveLength(told);
+ expect(wakes(f,f.thread.conversation)).toHaveLength(0);
 });
 
 it('logs no end of a watched job the member has lost by the time it ends',async()=>{
@@ -119,6 +153,8 @@ it('logs no end of a watched job the member has lost by the time it ends',async(
  const tempo=f.root.services.tempo;
  tempo.sources.job('other-job');tempo.triggers.tick();
  expect(wakes(f,f.thread.conversation)).toHaveLength(0);
+ expect(f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all().map(row=>row.event).filter(event=>event!=='chain')).toEqual(['set']);
+ tempo.committed();
  const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all();
  expect(log.map(row=>row.event).filter(event=>event!=='chain')).toEqual(['set','stopped']);
  const notes=JSON.stringify(log.map(row=>row.note));
@@ -288,6 +324,15 @@ it('lets a chain turn in the member\'s own project-less conversation file a merg
  expect((await mine({limit:1},'newest')).map(c=>c.id)).toEqual([id]);
  const pending=await mine({state:'pending',limit:50},'pending-page');
  expect(pending).toHaveLength(50);expect(pending[0].id).toBe('old-00');
+ // A later denial by another owner overrides the allowance: the card says who denied it and when, not who allowed it.
+ f.db.update(s.approvals).set({expiresAt:new Date(f.clock.now()+3_600_000).toISOString()}).where(eq(s.approvals.id,id)).run();
+ f.db.update(s.members).set({role:'owner'}).where(eq(s.members.id,'bob')).run();
+ f.clock.advance(60_000);
+ const later=f.db.insert(s.approvals).values({...filedRow,id:'a-later',state:'pending',decidedAt:null,decidedBy:null,expiresAt:null,askedAt:at(f)}).returning().get();
+ f.clock.advance(60_000);
+ f.root.services.approvals.deny(later.id,'bob');
+ const [overridden]=await mine({id},'overridden');
+ expect(overridden).toMatchObject({id,state:'denied',overriddenBy:later.id,answeredBy:'bob',answeredAt:f.db.select().from(s.approvals).where(eq(s.approvals.id,later.id)).get()!.decidedAt});
  // Another conversation's body reads none of this conversation's cards.
  expect(await mine({},'other-body',bodyCredentials.body)).toEqual([]);
  expect((await post(f,'/api/approvals/mine','other-one',{id},bodyCredentials.body)).status).toBe(403);

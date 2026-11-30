@@ -186,8 +186,11 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
     }
    }
    const cards=rows.map(row=>({row,state:cardState(row,ctx.now)}));
+   // A card a later denial overrode was answered by that denial: who gave it and when, as approvalWake reads it (wakes.ts),
+   // never the allowance it overrode.
+   const decision=(row:typeof approvals.$inferSelect)=>row.overriddenBy?db.select({decidedBy:approvals.decidedBy,decidedAt:approvals.decidedAt}).from(approvals).where(eq(approvals.id,row.overriddenBy)).get()??{decidedBy:null,decidedAt:null}:row;
    return {cards:cards.map(({row,state})=>({id:row.id,kind:row.kind,target:row.target,what:row.what,ask:row.ask,state,askedAt:row.askedAt,
-    answeredBy:row.decidedBy,answeredAt:row.decidedAt,expiresAt:row.expiresAt,usedAt:row.usedAt,overriddenBy:row.overriddenBy,
+    answeredBy:decision(row).decidedBy,answeredAt:decision(row).decidedAt,expiresAt:row.expiresAt,usedAt:row.usedAt,overriddenBy:row.overriddenBy,
     record:db.select({event:approvalRecord.event,at:approvalRecord.at,note:approvalRecord.note}).from(approvalRecord).where(eq(approvalRecord.approval,row.id)).orderBy(asc(approvalRecord.seq)).all()}))};
   },
  }));

@@ -334,13 +334,21 @@ export function recordWatchChain(db: DataDatabase, now: string, work: Work | und
   // The end the pull request already has is no wake: only an end after this write is (wakes.ts, recordChangeBaseline).
   if (trigger.watches?.startsWith('change-end:')) recordChangeBaseline(db, now, trigger.id, trigger.watches.slice('change-end:'.length));
 }
-/** Asked before Tempo logs an event of a watch into a member's private loom conversation: a member who no longer reads
- * what it watches is told it stopped, and the event (a job's end time and state, a pull request's outcome) is never
- * written to the trigger's log, which the member reads with the trigger (t-2466). The firing checks again (loomFiring). */
+/** Whether a watch into a member's private loom conversation has lost what it watches: the member no longer reads it.
+ * Tempo then drops its events unlogged (a job's end time and state, a pull request's outcome never reach the trigger's
+ * log, which the member reads with the trigger), and stops it and tells the member only after a committed write, apart
+ * from those events (triggers.ts, stopUnseen; t-2466). The firing checks again (loomFiring). */
 export function placeObserves(db: DataDatabase, trigger: Trigger): { stop: string; tell: string[] } | undefined {
   if (!trigger.conversation || (trigger.sourceKind !== 'job' && trigger.sourceKind !== 'pull-request')) return undefined;
   const cv = db.select({ venue: conversations.venue, member: conversations.member, agent: conversations.agent }).from(conversations).where(eq(conversations.id, trigger.conversation)).get();
   if (cv?.venue !== 'loom' || !cv.member) return undefined;
+  // Only a record the member can lose: a job or a pull request loom holds now. A watch of another form (a handoff's,
+  // which loom fires itself) or of a record not yet written (a session's job before it is queued) is no lost access, and
+  // asked after every write (stopUnseen) it must not be stopped for one (t-2466).
+  const watches = trigger.watches ?? '', id = watches.slice(watches.indexOf(':') + 1);
+  const held = trigger.sourceKind === 'job' ? watches.startsWith('job:') && !!db.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, id)).get()
+    : (watches.startsWith('change:') || watches.startsWith('change-end:')) && !!db.select({ id: changes.id }).from(changes).where(eq(changes.id, id)).get();
+  if (!held) return undefined;
   return watchReadable(db, addressee(cv.member), trigger.sourceKind, trigger.watches) ? undefined : { stop: 'its member no longer reads what it watches', tell: [cv.member] };
 }
 /** The end of a watched job, read from the firing's own event id (core/tempo/sources.ts, job: `["job", id, endedAt, state]`)
