@@ -52,13 +52,15 @@ export const catchupPostsQuery = `query BrickCatchUpPosts($since:String!){
 }`;
 /** The period's numbers (src/core/data/catchup-numbers.ts): exact counts, each by its own table's rule. */
 export type CatchupNumbers = {
-  pullsOpened: number; pullsMerged: number; reviews: number; reviewsClear: number; reviewsBlocking: number;
+  /** The period the counts are for, as asked: a remembered answer for another period is not drawn under this one. */
+  since: string;
+  pullsOpened: number; pullsMerged: number; reviews: number; reviewsClear: number; reviewsBlocking: number; reviewsNone: number;
   rulings: number; rulingsShip: number; rulingsFix: number;
   sessions: number; sessionsDone: number; sessionsFailed: number; sessionsStopped: number; sessionsRunning: number;
   ticketsClosed: number; approvalsAnswered: number; approvalsPending: number;
 };
 export const catchupNumbersQuery = `query BrickCatchUpNumbers($since:String!){
-  catchupNumbers(since:$since){pullsOpened pullsMerged reviews reviewsClear reviewsBlocking rulings rulingsShip rulingsFix
+  catchupNumbers(since:$since){since pullsOpened pullsMerged reviews reviewsClear reviewsBlocking reviewsNone rulings rulingsShip rulingsFix
     sessions sessionsDone sessionsFailed sessionsStopped sessionsRunning ticketsClosed approvalsAnswered approvalsPending}
 }`;
 
@@ -112,7 +114,7 @@ export function catchupTiles(c: CatchupNumbers): Tile[] {
   const parts = (pairs: [number, string][]) => pairs.filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`).join(' · ') || undefined;
   return [
     { n: c.pullsMerged, label: c.pullsMerged === 1 ? 'PR merged' : 'PRs merged', detail: `${c.pullsOpened} opened` },
-    { n: c.reviews, label: c.reviews === 1 ? 'review round' : 'review rounds', detail: parts([[c.reviewsClear, 'clear'], [c.reviewsBlocking, 'blocking']]) },
+    { n: c.reviews, label: c.reviews === 1 ? 'review round' : 'review rounds', detail: parts([[c.reviewsClear, 'clear'], [c.reviewsBlocking, 'blocking'], [c.reviewsNone, 'no verdict']]) },
     { n: c.rulings, label: c.rulings === 1 ? 'referee ruling' : 'referee rulings', detail: parts([[c.rulingsShip, 'ship'], [c.rulingsFix, 'fix']]) },
     { n: c.sessions, label: c.sessions === 1 ? 'session' : 'sessions', detail: parts([[c.sessionsDone, 'done'], [c.sessionsFailed, 'failed'], [c.sessionsStopped, 'stopped'], [c.sessionsRunning, 'running']]), still: true },
     { n: c.ticketsClosed, label: c.ticketsClosed === 1 ? 'ticket closed' : 'tickets closed' },
@@ -123,10 +125,13 @@ export function catchupTiles(c: CatchupNumbers): Tile[] {
 /** Nothing happened in the period: every figure but the cards still waiting, and the sessions still running, is nought. */
 const quiet = (c: CatchupNumbers) => !c.pullsOpened && !c.pullsMerged && !c.reviews && !c.rulings && !c.ticketsClosed && !c.approvalsAnswered
   && c.sessions === c.sessionsRunning;
-function Numbers({ read, period, since }: { read: { status: string; data?: { catchupNumbers: CatchupNumbers | null } | null }; period: string; since: Since }) {
+function Numbers({ read, from, period, since }: { read: { status: string; data?: { catchupNumbers: CatchupNumbers | null } | null }; from: string; period: string; since: Since }) {
   if (read.status === 'loading') return null;
   const c = read.status === 'live' ? read.data?.catchupNumbers : null;
   if (!c) return <Note>The numbers are unavailable.</Note>;
+  // The read keeps its last answer while a new period's is fetched (`keep`): another period's counts are never drawn
+  // under this period's words, so until this period's answer comes nothing is drawn, as while loading.
+  if (c.since !== from) return null;
   const tile = (t: Tile) => {
     const body = <><span className="board-tile-n board-number">{t.n}</span><span className="board-tile-label">{t.label}</span>{t.detail && <span className="board-tile-detail">{t.detail}</span>}</>;
     return <li key={t.label}>{t.place ? <button type="button" className="board-tile" data-place={JSON.stringify(t.place)}>{body}</button> : <div className="board-tile">{body}</div>}</li>;
@@ -229,7 +234,7 @@ export function Catchup({ params, form }: { params: Params; form: Form }) {
     <>
       <Lead>{total}</Lead>
       {others}
-      <Numbers read={numbers} period={catchupPeriod(from, now, zone)} since={since} />
+      <Numbers read={numbers} from={from} period={catchupPeriod(from, now, zone)} since={since} />
       {noPosts}
       {groups.length ? groups.map(({ project, items }) => (
         <Section key={project.id} title={project.name}>

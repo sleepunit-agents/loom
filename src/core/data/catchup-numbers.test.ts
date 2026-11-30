@@ -47,6 +47,7 @@ beforeEach(()=>{
   job('l1','build-lee','lee','done',day(20,1),day(20,2));
   job('r1','review-sam','sam','done',day(20,5),day(20,6));
   job('r2','review-sam','sam','done',day(20,6),day(20,7));
+  job('r3','review-sam','sam','failed',day(20,7),day(20,8));
   job('h1','relay','sam','running',day(19),null);
   job('o1','old','sam','done',day(10),day(11));
   job('t1','thread','sam','done',day(20,1),day(20,2));
@@ -59,6 +60,8 @@ beforeEach(()=>{
     job,change,headCommit:'a'.repeat(40),tier:'medium',round:1,requestedAt:completedAt,completedAt,verdict,findings:'',kind,ruling}).run();
   round('r1','review',day(20,6),'CLEAR');
   round('r2','referee',day(20,7),'NONE','SHIP');
+  // A review whose reviewer gave no verdict: in the total, as no verdict.
+  round('r3','review',day(20,8),'NONE');
   round('lr','review',day(20,8),'BLOCKING');
   round('old-r','review',day(10),'BLOCKING');
 
@@ -83,7 +86,7 @@ afterEach(()=>client.close());
 it('counts exactly what happened in the period, of what Sam may read, and none of Lee\'s private work', ()=>{
   expect(catchupNumbers(db,sam,since)).toEqual({since,
     pullsOpened:1,pullsMerged:1,
-    reviews:1,reviewsClear:1,reviewsBlocking:0,rulings:1,rulingsShip:1,rulingsFix:0,
+    reviews:2,reviewsClear:1,reviewsBlocking:0,reviewsNone:1,rulings:1,rulingsShip:1,rulingsFix:0,
     // Sam's build session once (by its failed latest turn) and the relay still running; not the review, the thread, the old session or Lee's.
     sessions:2,sessionsDone:0,sessionsFailed:1,sessionsStopped:0,sessionsRunning:1,
     ticketsClosed:2,

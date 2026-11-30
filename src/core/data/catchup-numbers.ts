@@ -13,8 +13,9 @@ export type CatchupNumbers = {
   since:string;
   /** Pull requests loom follows: opened in the period, and merged in it. */
   pullsOpened:number; pullsMerged:number;
-  /** Review rounds finished in the period (each seat of a high tier is one), by verdict. */
-  reviews:number; reviewsClear:number; reviewsBlocking:number;
+  /** Review rounds finished in the period (each seat of a high tier is one), by verdict: CLEAR, BLOCKING, or none (the
+   * reviewer gave no verdict loom could file). The three add up to `reviews`. */
+  reviews:number; reviewsClear:number; reviewsBlocking:number; reviewsNone:number;
   /** Referee rounds finished in the period with a ruling, by ruling. */
   rulings:number; rulingsShip:number; rulingsFix:number;
   /** Handed-off sessions (a work role, a build session, a Codex brief or another agent's handoff; not a frozen review,
@@ -50,6 +51,7 @@ export function catchupNumbers(db:DataDatabase,viewer:Viewer,since:string):Catch
     reviews:sql<number>`coalesce(sum(${rounds.kind} = 'review'),0)`,
     clear:sql<number>`coalesce(sum(${rounds.kind} = 'review' and ${rounds.verdict} = 'CLEAR'),0)`,
     blocking:sql<number>`coalesce(sum(${rounds.kind} = 'review' and ${rounds.verdict} = 'BLOCKING'),0)`,
+    none:sql<number>`coalesce(sum(${rounds.kind} = 'review' and ${rounds.verdict} = 'NONE'),0)`,
     rulings:sql<number>`coalesce(sum(${rounds.kind} = 'referee' and ${rounds.ruling} is not null),0)`,
     ship:sql<number>`coalesce(sum(${rounds.kind} = 'referee' and ${rounds.ruling} = 'SHIP'),0)`,
     fix:sql<number>`coalesce(sum(${rounds.kind} = 'referee' and ${rounds.ruling} = 'FIX'),0)`,
@@ -84,7 +86,7 @@ export function catchupNumbers(db:DataDatabase,viewer:Viewer,since:string):Catch
 
   return {since,
     pullsOpened:n(pulls?.opened),pullsMerged:n(pulls?.merged),
-    reviews:n(review?.reviews),reviewsClear:n(review?.clear),reviewsBlocking:n(review?.blocking),
+    reviews:n(review?.reviews),reviewsClear:n(review?.clear),reviewsBlocking:n(review?.blocking),reviewsNone:n(review?.none),
     rulings:n(review?.rulings),rulingsShip:n(review?.ship),rulingsFix:n(review?.fix),
     sessions:n(session?.sessions),sessionsDone:n(session?.done),sessionsFailed:n(session?.failed),sessionsStopped:n(session?.stopped),sessionsRunning:n(session?.running),
     ticketsClosed:n(ticket?.closed),
@@ -93,7 +95,7 @@ export function catchupNumbers(db:DataDatabase,viewer:Viewer,since:string):Catch
 
 export function catchupNumbersFields(db:DataDatabase):GraphQLFieldConfigMap<unknown,{viewer:Viewer}> {
   const int={type:new GraphQLNonNull(GraphQLInt)};
-  const names=['pullsOpened','pullsMerged','reviews','reviewsClear','reviewsBlocking','rulings','rulingsShip','rulingsFix',
+  const names=['pullsOpened','pullsMerged','reviews','reviewsClear','reviewsBlocking','reviewsNone','rulings','rulingsShip','rulingsFix',
     'sessions','sessionsDone','sessionsFailed','sessionsStopped','sessionsRunning','ticketsClosed','approvalsAnswered','approvalsPending'] as const;
   return {catchupNumbers:{
     type:new GraphQLObjectType({name:'CatchupNumbers',fields:{since:{type:new GraphQLNonNull(GraphQLString)},...Object.fromEntries(names.map(name=>[name,int]))}}),

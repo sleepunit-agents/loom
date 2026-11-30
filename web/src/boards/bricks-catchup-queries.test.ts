@@ -127,5 +127,7 @@ it('reads the catch-up\'s numbers through the server\'s own field, by the tasks 
   const numbers = async (viewer: Viewer) => (await read(served(), viewer, catchupNumbersQuery, { since: day(19, 0) })).catchupNumbers;
   expect(await numbers(sam)).toMatchObject({ ticketsClosed: 1, pullsMerged: 0, reviews: 0, sessions: 0, approvalsPending: 0 });
   expect(await numbers(lee)).toMatchObject({ ticketsClosed: 0 });
-  expect(Object.keys(await numbers(owner)).length).toBe(16);
+  // The answer says the period it is for, which the page checks before drawing it.
+  expect(await numbers(owner)).toMatchObject({ since: day(19, 0) });
+  expect(Object.keys(await numbers(owner)).length).toBe(18);
 });

@@ -949,7 +949,7 @@ exact counts of loom's own records, and states the period from the reader's cloc
 … yesterday", or the day). One server field, `catchupNumbers(since)` (`core/data/catchup-numbers.ts`), one aggregate
 statement a figure, each record by its own table's rule (policy.ts) and nothing wider: pull requests (`changes`)
 opened and merged in the period; review rounds finished in it (`change_review_rounds`, read with their pull request
-and their job as the review history reads them; each seat of a high tier is a round), CLEAR and BLOCKING; referee
+and their job as the review history reads them; each seat of a high tier is a round), CLEAR, BLOCKING and no verdict (the three add up to the total); referee
 rulings, SHIP and FIX; handed-off sessions that ran in it (a `jobs` turn placed and not ended before the period, in a
 `handoff` conversation that is not a frozen review: a work role such as a build session, a Codex brief or another
 agent's handoff), each once, by its latest turn: done, failed (failed or lost), stopped, running; tickets closed in it
@@ -960,11 +960,12 @@ the two approvals tiles place the `approvals` brick (`answered`, `pending`); the
 brick that lists them for a period. When nothing happened it says "Quiet night — nothing happened" (for `today`;
 "Quiet — nothing happened in 3 days" for the others), still showing a session running or a card waiting. **Reads:** a
 third live read, relaxed, in the big form only (paused in the others); loading draws nothing for it and a failure
-says "The numbers are unavailable." with the rest drawn as before. Checked: `core/data/catchup-numbers.test.ts` counts
+says "The numbers are unavailable." with the rest drawn as before. The answer says the period it counts (`since`); one for another period,
+as the read keeps while a changed period's answer is fetched, is drawn as loading, never under the new period's words. Checked: `core/data/catchup-numbers.test.ts` counts
 fixture rows for a member, another member and a household owner, a member's private session, round and card counted
 for that member alone; `bricks-catchup-queries.test.ts` runs the page's query against the served field;
-`bricks-catchup.test.tsx` checks the tiles, singulars, placements, the quiet night, loading, unavailable and the
-period's words.
+`bricks-catchup.test.tsx` checks the tiles, singulars, placements, the quiet night, loading, unavailable, the
+period's words, and a period switched with its answer still pending.
 
 `trend`'s backlog history is the desktop's `projectBacklogWindow` (`core/data/backlog-window.ts`, the desktop's
 `pieces/work/backlog-window.tsx`) for the project and the window the chart shows: from the start of the first of its
