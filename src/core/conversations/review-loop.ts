@@ -42,7 +42,8 @@ const SEVERITY = /^(critical|major|minor|nit)(?!_*[\p{L}\p{N}-])/iu;
 const NONE = /^(?:(?:issues?|findings?)\s*:\s*)?\(?(?:none(?:\s+(?:found|identified))?|no\s+(?:issues?|findings?|problems?)(?:\s+(?:found|identified))?|nothing(?:\s+(?:found|identified|to\s+report))?|n\/a|0)\)?[.!]?\s*$/iu;
 /** The longest finding line loom keeps for a referee; a longer one is cut, saying so, and never dropped. */
 export const FINDING_LINE_MAX = 400;
-export interface Finding { severity: keyof Severity; line: string }
+/** `full`: the whole line, when `line` was cut at FINDING_LINE_MAX (the churn measure reads its citations from all of it). */
+export interface Finding { severity: keyof Severity; line: string; full?: string }
 /** An answer's findings: a finding is a line whose first word, past a list mark, a heading mark or emphasis, is a
  * severity word (combinations of those marks are allowed; SEVERITY: `**Major**` and `major:` are, `MAJOR-ish` is not).
  * Lines inside a fenced block, quoted lines
@@ -63,7 +64,7 @@ export function findingLines(answer: string): Finding[] {
     const rest = severity ? word.slice(severity.length).replace(/^[*_`\])\s:–—-]+/u, '') : '';
     const none = NONE.test(rest.replace(/[*_`]+$/u, '').trimEnd());
     if (severity && !none) found.push({ severity: severity.toLowerCase() as keyof Severity,
-      line: line.length > FINDING_LINE_MAX ? line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]' : line });
+      ...(line.length > FINDING_LINE_MAX ? { line: line.slice(0, FINDING_LINE_MAX) + ' [cut by loom]', full: line } : { line }) });
   }
   return found;
 }
@@ -81,22 +82,26 @@ export function severityCounts(answer: string): Severity {
  * order the reviewer gave them. Only paths of the change's own files are kept (`changeFiles`, which loom already holds
  * unsealed), so the line says nothing of the reviewer's words. A round with no CRITICAL or MAJOR finding has no line. */
 export const CITED_FILES = 'Files of the change its CRITICAL and MAJOR findings cite, one list a finding (loom\'s churn measure): ';
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** The change's files a finding line cites: by its path in the repository (or the frozen copy's), or by its file name
- * alone when that name has an extension and is the name of exactly one of the change's files (a name several share is
- * ambiguous, and cites none of them). A name that is the end of another directory's path (`lib/x.ts` for `src/x.ts`)
- * is not a citation of it. */
+/** The change's files a finding line cites. Each path-like word of it (a run of letters, digits, `.`, `_`, `/` and
+ * `-`; a frozen-copy prefix `/review/tree/` and a leading `./` dropped, a trailing `.` too) cites the file whose path in
+ * the repository it is exactly; a word that is no such path, and has no directory, cites the one file of the change
+ * with that name, when exactly one has it and the name has an extension. An exact path always wins: `index.ts:12`, with
+ * both `index.ts` and `src/index.ts` changed, cites `index.ts`; a name several files share and none is exactly cites
+ * none of them. A word ending another directory's path (`lib/x.ts` for `src/x.ts`) cites nothing. */
 export function citedFiles(line: string, paths: readonly string[]): string[] {
-  const text = line.replaceAll('/review/tree/', '');
-  const cites = (name: string) => new RegExp(`(?<![\\w./-])${escaped(name)}(?![\\w/-]|\\.\\w)`, 'u').test(text);
-  return [...new Set(paths.filter(path => {
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    return cites(path) || name.includes('.') && paths.filter(other => other.slice(other.lastIndexOf('/') + 1) === name).length === 1 && cites(name);
-  }))].sort();
+  const exact = new Set(paths), byName = new Map<string, string[]>();
+  for (const path of paths) { const name = path.slice(path.lastIndexOf('/') + 1); byName.set(name, [...byName.get(name) ?? [], path]); }
+  const cited = new Set<string>();
+  for (const raw of line.replaceAll('/review/tree/', ' ').match(/[\p{L}\p{N}._\/-]+/gu) ?? []) {
+    const word = raw.replace(/^\.\//, '').replace(/\.+$/, '');
+    if (exact.has(word)) cited.add(word);
+    else if (!word.includes('/') && word.includes('.') && byName.get(word)?.length === 1) cited.add(byName.get(word)![0]);
+  }
+  return [...cited].sort();
 }
 /** The cited files of each CRITICAL and MAJOR finding of an answer's finding lines, in order (citedFiles). */
 export function blockingCitations(found: readonly Finding[], paths: readonly string[]): string[][] {
-  return found.filter(finding => finding.severity === 'critical' || finding.severity === 'major').map(finding => citedFiles(finding.line, paths));
+  return found.filter(finding => finding.severity === 'critical' || finding.severity === 'major').map(finding => citedFiles(finding.full ?? finding.line, paths));
 }
 /** The line loom adds to a round's `findings` (CITED_FILES), or nothing for a round with no CRITICAL or MAJOR finding. */
 export const citedLine = (cited: readonly (readonly string[])[]) => cited.length ? '\n' + CITED_FILES + JSON.stringify(cited) : '';
@@ -109,13 +114,16 @@ export function readCited(findings: string | null | undefined): string[][] | und
     return Array.isArray(parsed) && parsed.every(one => Array.isArray(one) && one.every(path => typeof path === 'string')) ? parsed as string[][] : undefined;
   } catch { return; }
 }
-/** The paths of a change's files at `head`, as loom read them; undefined when the change's head is no longer `head`.
- * Loom keeps one file list a change, the one read with its current head, so a review of a head the change has since
- * moved from has no list of its own: its citations are unknown, never matched against another head's files. */
+/** The paths of a change's files at `head`, as loom read them; undefined when loom cannot show the list is `head`'s.
+ * Loom keeps one file list a change, and only ever the current head's (apps/changes.ts drops it when a read moves the
+ * head without files), so it is `head`'s exactly when the change's head is still `head` and the list is not empty.
+ * A review of a head the change has moved from, or whose files loom has not read, has unknown citations: never matched
+ * against another head's files. */
 export function changePaths(db: DataDatabase, change: string, head: string): string[] | undefined {
   const current = db.select({ head: changes.headCommit }).from(changes).where(eq(changes.id, change)).get()?.head;
   if (current !== head) return;
-  return db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all().map(row => row.path);
+  const paths = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all().map(row => row.path);
+  return paths.length ? paths : undefined;
 }
 
 /** A referee's ruling, by the same rule as a reviewer's verdict: the last line alone, exactly `VERDICT: SHIP` or

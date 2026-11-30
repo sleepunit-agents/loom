@@ -2455,13 +2455,18 @@ session may merge. Each rule, and why it is so:
   the same things, so they are not added.
 - **Churn or whittling** (`trend`, t-2483). When a round is filed, loom notes which
   of the change's own files (`change_files`, the paths it already holds unsealed)
-  each CRITICAL and MAJOR finding cites, by its repository path, its frozen-copy
-  path, or its file name when that has an extension, no other directory precedes
-  it, and exactly one of the change's files has that name (a name several share
-  cites none of them) (`citedFiles`). Loom holds one file list a change, the one
-  read with its current head, so a round whose reviewed head the change has moved
-  from by the time it is filed keeps no line: its citations are unknown, never
-  matched against another head's files. The lists go in loom's own line on the round, after the counts
+  each CRITICAL and MAJOR finding cites, read from the whole line (not the 400
+  characters kept of it): a word that is exactly one of the change's paths (its
+  frozen-copy path too) cites that file; a word with no directory that is exactly
+  one changed file's name, with an extension, cites that file; an exact path always
+  wins over a name (`index.ts:12` with `index.ts` and `src/index.ts` changed cites
+  `index.ts`), and a name several files share cites none of them (`citedFiles`).
+  Loom holds one file list a change, and only ever its current head's: a read that
+  moves the head without the files drops the stored list (`src/apps/changes.ts`),
+  so a change whose files are not yet read at a new head has none (and is taken to
+  carry a migration until they are). A round is matched only when the change's head
+  is still the reviewed head and its list is not empty; otherwise it keeps no line:
+  its citations are unknown, never matched against another head's files. The lists go in loom's own line on the round, after the counts
   (`Files of the change its CRITICAL and MAJOR findings cite, one list a finding
   (loom's churn measure): [["src/x.ts"],[]]`, `CITED_FILES`); nothing else of the
   reviewer's words, and no path that is not one of the change's files, is kept

@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { blockingCitations, carriesMigration, citedFiles, citedLine, CITED_FILES, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { blockingCitations, carriesMigration, changePaths, citedFiles, citedLine, CITED_FILES, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -289,6 +289,21 @@ describe('the churn measure (t-2483)', () => {
     expect(citedFiles('MAJOR: the Makefile target is wrong.', paths)).toEqual(['Makefile']);
     expect(citedFiles('MAJOR: unrelated words.', paths)).toEqual([]);
   });
+  it('lets an exact repository path win over a file name: `index.ts:12` with index.ts and src/index.ts changed cites index.ts', () => {
+    const both = ['index.ts', 'src/index.ts', 'src/only.ts'];
+    expect(citedFiles('MAJOR: index.ts:12 drops the rate.', both)).toEqual(['index.ts']);
+    expect(citedFiles('MAJOR: src/index.ts:12 drops the rate.', both)).toEqual(['src/index.ts']);
+    expect(citedFiles('MAJOR: ./src/index.ts:3 and only.ts:4.', both)).toEqual(['src/index.ts', 'src/only.ts']);
+    // With no root index.ts, the bare name is one changed file's and cites it.
+    expect(citedFiles('MAJOR: index.ts:12 drops the rate.', ['src/index.ts', 'lib/other.ts'])).toEqual(['src/index.ts']);
+  });
+  it('reads a finding\'s citations from all of it, past the 400 characters loom keeps of its line', () => {
+    const long = `MAJOR: src/x.ts:1 ${'is wrong because '.repeat(30)} and so is src/core/conversations/handoff.ts:9.`;
+    const [found] = findingLines(long + '\nVERDICT: BLOCKING');
+    expect(found.line).toContain('[cut by loom]');
+    expect(found.line).not.toContain('handoff.ts');
+    expect(blockingCitations([found], paths)).toEqual([['src/core/conversations/handoff.ts', 'src/x.ts']]);
+  });
   it('keeps one list a CRITICAL or MAJOR finding in loom\'s line of the round, and reads it back', () => {
     const found = findingLines('CRITICAL: src/x.ts:1 leaks.\nMINOR: lib/x.ts:2 style.\nMAJOR: nothing cited.\nVERDICT: BLOCKING');
     const cited = blockingCitations(found, paths);
@@ -529,6 +544,29 @@ describe('what a step allows for merging', () => {
     const steps = loopSteps(db, id);
     expect(steps.map(one => one.cited)).toEqual([[['src/a.ts'], ['src/a.ts']], [['src/b.ts'], ['src/c.ts']], [], undefined]);
     expect(nextStep(steps.slice(0, 2))).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 2 churned') });
+  });
+  it('matches citations only against a file list read with the reviewed head: a head read without files is unknown (t-2483)', () => {
+    const { db, round } = household();
+    const changes = changeService(db, () => undefined), later = 'c'.repeat(40);
+    expect(changePaths(db, id, head)).toEqual(['src/pump.ts']);
+    expect(changePaths(db, id, later)).toBeUndefined();
+    // A read at the same head without its files keeps the list, which is still that head's.
+    changes.put(fixtureChange());
+    expect(changePaths(db, id, head)).toEqual(['src/pump.ts']);
+    // A read that moves the head without its files drops the list: what is stored is never another head's.
+    changes.put(fixtureChange({ head: { id: later, ref: 'art/t17' } }));
+    expect(db.select().from(changeFiles).all()).toEqual([]);
+    expect(changePaths(db, id, later)).toBeUndefined();
+    // So a round of the new head filed now keeps no citations, and is neither churn nor whittling: another round.
+    round(1, { major: 2, family: 'codex', findings: 'Loom\'s line.' + citedLine([['src/pump.ts'], ['src/pump.ts']]) });
+    round(2, { major: 2, family: 'gemini', headCommit: later });
+    const steps = loopSteps(db, id);
+    expect(steps[1].cited).toBeUndefined();
+    expect(trend(steps.slice(0, 1), steps[1])).toBe('stalled');
+    expect(nextStep(steps).kind).toBe('review');
+    // Its files read with that head: they are its list again.
+    changes.put(fixtureChange({ head: { id: later, ref: 'art/t17' }, files: [{ path: 'src/valve.ts', additions: 1, deletions: 0 }] }));
+    expect(changePaths(db, id, later)).toEqual(['src/valve.ts']);
   });
   it('reads a round being filed with its citations (review-result.ts tells the asker before the write)', () => {
     const { db, round } = household();
