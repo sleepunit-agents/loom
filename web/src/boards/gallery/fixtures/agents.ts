@@ -181,17 +181,25 @@ const sessionData = (state: string, over: { queued?: number; detail?: object; ve
 /** A session that said things as it worked (schema 55): its own words and readable reasoning between its tool calls,
  * in the order they came. Each entry is a step as above, or `[kind, words, minutes ago]` for one of the agent's own. */
 type Spoken = ['words' | 'reasoning', string, number];
-const talkFrom = (items: (Said | Spoken)[]): TraceStep[] => items.map((item, n) => item.length === 3
-  ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'words' ? 'Words' : 'Reasoning', cardState: 'done', words: item[1], kind: item[0], clientId: `${sessionJob}:${item[0] === 'words' ? 'say' : 'think'}.${n + 1}` }
+/** Loom's own steps in a session: a note the member sent it as it worked (`conversation.sessionNote`), and loom's line. */
+type Loom = ['note' | 'mark', string, number];
+const talkFrom = (items: (Said | Spoken | Loom)[]): TraceStep[] => items.map((item, n) => item.length === 3
+  ? item[0] === 'note' || item[0] === 'mark'
+    ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'note' ? 'Session note' : 'Session', cardState: 'done', kind: 'tool', clientId: item[0] === 'note' ? `session-note:${n + 1}` : 'session-fresh',
+        words: item[0] === 'note' ? 'Quoted note from member sam:\n' + JSON.stringify(item[1]) : item[1] }
+    : { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'words' ? 'Words' : 'Reasoning', cardState: 'done', words: item[1], kind: item[0], clientId: `${sessionJob}:${item[0] === 'words' ? 'say' : 'think'}.${n + 1}` }
   : { ...stepsFrom([item])[0], seq: n + 1, kind: 'tool', clientId: `${sessionJob}:pair.${hex(item[0])}.${item[1] ? hex(item[1]) : '-'}.${n + 1}` });
-const talkSaid: (Said | Spoken)[] = [
-  ['reasoning', 'The survey is the source of truth for lengths; last winter’s note settles the spacing. Read the plan first, then measure, then price.', 47],
-  ['words', 'I’ll start from the current plan and the survey, then work out the posts before pricing anything.', 47],
+const talkSaid: (Said | Spoken | Loom)[] = [
+  ['mark', 'Started fresh: loom handed this job no session to continue.', 46],
+  ['reasoning', 'The survey is the source of truth for lengths; last winter’s note settles the spacing. Read the plan first, then measure, then price.', 46],
+  ['words', 'I’ll start from the current plan and the survey, then work out the posts before pricing anything.', 46],
   ...said.slice(0, 8),
   ['words', 'The north bed is **45.7 m** of fence. At 1.8 m spacing that is 27 posts, four of them corners and two for the gate.', 41],
   ['reasoning', 'Two suppliers: ask a subagent to fetch both prices so the plan edit can go on meanwhile.', 41],
   ...said.slice(8, 15),
   ['words', 'Timber Yard North can deliver all 27; The Yard is cheaper but has only 19 in stock. Writing that into the plan now.', 35],
+  ['note', 'Use `house/garden/suppliers/` for the price notes, not the plan itself.', 34],
+  ['words', 'Will do: the prices go in `house/garden/suppliers/2026-11-posts.md` and the plan links to them.', 34],
   ...said.slice(15, 21),
   ['words', 'The lint caught a table with five cells in a four-column row. Fixed, and it passes.', 30],
   ...said.slice(21, 27),
