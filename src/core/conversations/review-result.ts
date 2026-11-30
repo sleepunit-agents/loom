@@ -370,6 +370,8 @@ async function refereeUnseen(service:CommsMessages,cv:typeof conversations.$infe
   const parts=refereeParts(words);
   return parts?unseenBlocking(parts.findings):undefined;
 }
+/** The ruling loom keeps for the CRITICAL and MAJOR findings a referee's file left out (refereeUnseen): MUST-FIX, not seen. */
+export const unseenRuling=(unseen:string)=>`${unseen}: MUST-FIX, not seen: the referee's findings file left them out, so loom files its ruling as FIX.`;
 /** A frozen review's ending, filed and relayed once its job has ended, whichever way it ended (Jobs.end tells loom of
  * every one: shared-root.ts, jobEnded; and recentReviewEnds after a restart). Its verdict is decided here and nowhere
  * else (frozenReviewEnding), filed on its round when it has one and on its own record always, and relayed to the asking
@@ -411,7 +413,9 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const lines=!referee&&ending.verdict!=='NONE'&&answer!==undefined?findingLines(answer):undefined;
     const counted=lines&&answer!==undefined?severityCounts(answer):undefined;
     // Its finding lines, sealed, so a referee is given them by loom and not by the session (review-loop.ts, heldFindings).
-    const evidence=referee&&answer&&ending.verdict!=='NONE'?refereeLines(answer):lines?.map(one=>one.line);
+    // A SHIP filed as FIX keeps the findings its file left out as its MUST-FIX list, whatever lines the referee gave.
+    const evidence=referee&&answer&&ending.verdict!=='NONE'
+      ?[...(typeof unseen==='string'?[unseenRuling(unseen)]:[]),...refereeLines(answer)]:lines?.map(one=>one.line);
     const openFindings=evidence?.length?await sealHandoff(service.key,JSON.stringify(evidence),service.now(),commsKeepDays(db)):undefined;
     const kept={family:familyOf(job.harness),...(counted??{}),...(openFindings?{openFindings}:{}),...(ending.verdict==='SHIP'||ending.verdict==='FIX'?{ruling:ending.verdict}:{})};
     // Where the asker is told: its thread, or the build session that asked (review-place.ts, reviewSession), as mail that

@@ -221,7 +221,8 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  const mustFix=await round(f,{contract:'MUST-FIX: src/pump.ts:10 a real defect.'},blocking(1),'mf');
  expect(mustFix.receipt.kind).toBe('review');
  expect(mustFix.words).toContain('loom calls a referee next. The round on the referee\'s MUST-FIX list was not CLEAR.');
- const secondRulings=['F1 — MUST-FIX: the defect remains.', '**F2** MUST-FIX: retain the evidence.'];
+ // Findings that share a ruling share a line, as the brief allows, and are kept all the same (t-2462, step 9).
+ const secondRulings=['F1 — MUST-FIX: the defect remains.', '**F2** MUST-FIX: retain the evidence.', 'F3 to F5, F7: MUST-FIX, the same defect in four places.'];
  const second=await round(f,{},[...secondRulings,'VERDICT: FIX'].join('\n'),'ref-2');
  expect(second.words).toContain('A second referee ruled FIX. Loom filed the merge as an approval for an owner and runs no further round');
  expect(second.words).not.toContain('ask conversation.review again');

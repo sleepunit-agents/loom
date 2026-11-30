@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {heldFindings,FINDING_LINE_MAX} from './core/conversations/review-loop.js';
-import {fileLoopApproval,REFEREE_FILE_UNREADABLE} from './core/conversations/review-result.js';
+import {fileLoopApproval,REFEREE_FILE_UNREADABLE,unseenRuling} from './core/conversations/review-result.js';
 import {LOOP_STOPPED} from './core/conversations/review-loop.js';
 import {escalationKeyOf} from './core/conversations/handoff.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
@@ -279,8 +279,12 @@ async function floodedReferee(expireStepOne:boolean){
  const told=await opened(f,receipt.conversation);
  expect(told).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT FIX\./);
  expect(told).toMatch(/\[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings it could not rule on\. Loom files its ruling as FIX, and the MUST-FIX list is those findings: F\d+/);
- const ruled=f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get();
- expect(ruled).toEqual({ruling:'FIX',verdict:'BLOCKING'});
+ const ruled=f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict,sealed:s.changeReviewRounds.openFindings}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get()!;
+ expect({ruling:ruled.ruling,verdict:ruled.verdict}).toEqual({ruling:'FIX',verdict:'BLOCKING'});
+ // The evidence kept is the MUST-FIX list the session is told: the findings left out, and the referee's grouped line (step 9).
+ const kept=JSON.parse(await f.key.open(Buffer.from(handoffEnvelope(ruled.sealed)!.cipher,'base64'))) as string[];
+ const unseen=/the MUST-FIX list is those findings: (.+?)\. Answer each of them/.exec(told)![1];
+ expect(kept).toEqual([unseenRuling(unseen),'- F1 to F24000: POLISH, the same nit restated.']);
 }
 /** A referee's job, asked and claimed, with its sealed handoff: the inbox row the worker's fetch reads. */
 async function claimedReferee(f:F,id:string){
