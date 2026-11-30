@@ -41,6 +41,9 @@ type EndedJob = Pick<typeof jobs.$inferSelect,'state'|'exitCode'|'exitBy'|'faile
 export type FrozenEnding = { verdict: 'CLEAR' | 'BLOCKING' | 'SHIP' | 'FIX' } | { verdict: 'NONE'; reason: string };
 /** Why a referee has no ruling: its answer's last line is not `VERDICT: SHIP` or `VERDICT: FIX`. */
 export const NO_RULING = 'The referee did not return a final ruling.';
+/** Why a referee's SHIP is no ruling: loom can no longer read the findings file it was given, so cannot show it saw
+ * every CRITICAL and MAJOR finding (reportFrozenReviewEnd). The loop asks a referee again. */
+export const REFEREE_FILE_UNREADABLE = 'The referee ruled SHIP, but loom can no longer read the findings file it was given, so it cannot show the referee saw every CRITICAL and MAJOR finding. Loom asks a referee again.';
 /** `referee`: the review is a referee's (review-loop.ts), whose last line is `VERDICT: SHIP` or `VERDICT: FIX` and nothing
  * else; every other rule is the same. */
 export function frozenReviewEnding(job: EndedJob, tree: string | null, answer: string | undefined, zone: string, referee = false): FrozenEnding {
@@ -394,14 +397,14 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const given:FrozenEnding=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
       :unreadable?{verdict:'NONE',reason:FROZEN_ANSWER_UNREADABLE}:frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db),referee);
     // A referee cannot clear findings it was not given: when the file it was given left out a CRITICAL or MAJOR finding
-    // (review-brief.ts, refereeFindings), its SHIP is filed as FIX, and the answer relayed says why. Read from its own
-    // sealed handoff, the file as it was given, never rebuilt from what loom holds now: findings can outlive the keep
-    // time while it runs. A handoff loom can no longer read cannot show what it was given, so its SHIP is not taken.
+    // (review-brief.ts, refereeFindings), its SHIP is filed as FIX, with those findings as the MUST-FIX list, and the
+    // answer relayed says why. Read from its own sealed handoff, the file as it was given, never rebuilt from what loom
+    // holds now: findings can outlive the keep time while it runs. A handoff loom can no longer read cannot show what it
+    // was given: the SHIP is no ruling, and the loop asks a referee again (a new handoff), never a MUST-FIX round with
+    // nothing on its list.
     const unseen=referee&&given.verdict==='SHIP'?await refereeUnseen(service,cv):undefined;
-    const ending:FrozenEnding=unseen!==undefined?{verdict:'FIX'}:given;
-    if(unseen!==undefined&&answer!==undefined)answer=(unseen===null
-      ?'[loom: this referee ruled SHIP, but loom can no longer read the findings file it was given, so it cannot show the referee saw every CRITICAL or MAJOR finding. Loom files its ruling as FIX.]'
-      :`[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings it could not rule on. Loom files its ruling as FIX, and the MUST-FIX list is those findings: ${unseen}. Answer each of them, with the referee's MUST-FIX lines if it gave any.]`)+`\n\n${answer}`;
+    const ending:FrozenEnding=unseen===null?{verdict:'NONE',reason:REFEREE_FILE_UNREADABLE}:unseen!==undefined?{verdict:'FIX'}:given;
+    if(typeof unseen==='string'&&answer!==undefined)answer=`[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings it could not rule on. Loom files its ruling as FIX, and the MUST-FIX list is those findings: ${unseen}. Answer each of them, with the referee's MUST-FIX lines if it gave any.]\n\n${answer}`;
     const verdict=storedVerdict(ending.verdict);
     // What the loop keeps of the round: who reviewed (the harness the job ran on), and the findings loom counted in a
     // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.

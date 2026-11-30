@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {heldFindings,FINDING_LINE_MAX} from './core/conversations/review-loop.js';
-import {fileLoopApproval} from './core/conversations/review-result.js';
+import {fileLoopApproval,REFEREE_FILE_UNREADABLE} from './core/conversations/review-result.js';
 import {LOOP_STOPPED} from './core/conversations/review-loop.js';
 import {escalationKeyOf} from './core/conversations/handoff.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
@@ -293,6 +293,24 @@ async function claimedReferee(f:F,id:string){
  const handoff=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,receipt.conversation),eq(s.inbox.source,'handoff'))).get()!;
  return {receipt,assignment,handoff};
 }
+it('takes no ruling from a referee whose brief loom can no longer read, and asks a referee again (t-2462, step 8)',async()=>{
+ const f=await fixture(),{receipt,assignment,handoff}=await claimedReferee(f,'unreadable-referee');
+ await runBody(f,assignment,'- F1 to F48: POLISH, the same nit restated.\nVERDICT: SHIP');
+ // The brief outlives its keep time while the referee runs: loom cannot show what the referee was given.
+ const words=await f.key.open(Buffer.from(handoffEnvelope(handoff.words)!.cipher,'base64'));
+ f.db.update(s.inbox).set({words:await sealHandoff(f.key,words,'2000-01-01T00:00:00.000Z',1)}).where(eq(s.inbox.id,handoff.id)).run();
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'unreadable-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ const told=await opened(f,receipt.conversation);
+ expect(told).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: NO VERDICT\./);expect(told).toContain(REFEREE_FILE_UNREADABLE);
+ expect(f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get()).toEqual({ruling:null,verdict:'NONE'});
+ // Not a MUST-FIX round with nothing on its list: the referee again.
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+ const again=await f.ask({},'unreadable-again');
+ expect(again.status,JSON.stringify(await again.clone().json())).toBe(200);
+ expect((await again.json()).value).toMatchObject({kind:'referee',commit:f.head()});
+});
 it('runs a referee queued before the findings file with its findings inline, writing no file (t-2462)',async()=>{
  const f=await fixture(),{receipt,assignment,handoff}=await claimedReferee(f,'legacy-referee');
  // The handoff as a loom from before the file sealed it: the findings in the brief itself, with no mark.

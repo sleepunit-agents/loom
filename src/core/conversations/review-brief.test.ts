@@ -171,3 +171,9 @@ it('names every CRITICAL or MAJOR finding a cut leaves out, so loom can refuse a
   expect(findingNames([3, 4, 5, 9])).toBe('F3 to F5, F9');
   expect(findingNames(Array.from({ length: 30 }, (_, i) => i * 2 + 1))).toBe(Array.from({ length: 20 }, (_, i) => `F${i * 2 + 1}`).join(', ') + ' and 10 more');
 });
+
+it('lets findings that share a ruling share a line, so a referee of many findings can answer within its bound (t-2462, step 8)', () => {
+  const { brief } = refereeBrief({ ...refereeInput, findings: [finding(1)], notes: new Map() });
+  expect(brief).toContain('may share a line, named as a run or a list (`F3 to F9, F12: POLISH, the same nit restated.`)');
+  expect(brief).toContain('within its bound of 100,000 characters');
+});

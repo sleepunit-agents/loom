@@ -2482,8 +2482,10 @@ session may merge. Each rule, and why it is so:
   files the referee's SHIP as FIX, and the answer relayed says why. Loom reads
   that from the file as it was given (its own line naming them, in the sealed
   handoff), never from what it holds when the referee ends, since findings can
-  outlive the keep time while the referee runs; a handoff it can no longer read
-  takes no SHIP either. A worker removes a copy that failed or was cancelled
+  outlive the keep time while the referee runs. A SHIP from a referee whose
+  handoff loom can no longer read is no ruling, and the loop asks a referee
+  again. The brief lets findings that share a ruling share a line, so a referee
+  of many findings answers within a reply's bound. A worker removes a copy that failed or was cancelled
   while being written, findings file and all. No size of
   the findings stops the loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
   family reported four or five MAJOR every round and the other CLEAR, so the

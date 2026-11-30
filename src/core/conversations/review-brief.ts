@@ -6,6 +6,7 @@
  * own reasoning into them; it can and does see that nothing else of the author's is added. */
 import type { ReviewTarget } from './review-place.js';
 import type { HeldFinding } from './review-loop.js';
+import { MESSAGE_WORDS_MAX } from './words.js';
 
 /** Where the worker puts the frozen copy in the body's container (runtime/review-snapshot.ts). */
 export const REVIEW_MOUNT = '/review';
@@ -205,7 +206,7 @@ export function refereeBrief(input: RefereeBriefInput): { brief: string; finding
     '- MUST-FIX: a real defect a user, an attacker or an operator would hit, or a breach of the contract.',
     '- POLISH: true, but not worth another round.',
     '- WRONG: not a defect, or already fixed in this commit.',
-    'Give each ruling on its own line with the finding it is about and one sentence of why, citing files by their path in the repository with the line (`src/x.ts:93`), never by their path in this container.',
+    `Give each ruling on its own line with the finding it is about and one sentence of why, citing files by their path in the repository with the line (\`src/x.ts:93\`), never by their path in this container. Findings that share a ruling and its reason may share a line, named as a run or a list (\`F3 to F9, F12: POLISH, the same nit restated.\`), so your answer stays within its bound of ${MESSAGE_WORDS_MAX.toLocaleString('en-US')} characters however many findings there are.`,
     'Raise no new findings of your own unless one is a MUST-FIX by the definition above.',
     'End your answer with one final line, exactly `VERDICT: SHIP` (no MUST-FIX is left) or `VERDICT: FIX` (at least one is). Only that last line of your final answer is read for your ruling. An answer without it is recorded as no ruling.',
   ].join('\n');
