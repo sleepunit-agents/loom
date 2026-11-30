@@ -140,7 +140,7 @@ export async function startSharedHome(options:{home:string;program?:string;host?
   if(program.adapters){privateBytes(program.adapters).fill(0);const module=await import(pathToFileURL(program.adapters).href);if(typeof module.default!=='function')throw Error('Shared adapters must export a factory');adapters=await (module.default as SharedStartupFactory)({db,clock,home});}
   if(program.secretHolder){
    if(adapters.secretWrites||adapters.secretInputs)throw Error('Shared Secret holder ports already configured');
-   holder=await startSharedHolder(join(realpathSync(home),'secret-holder'),clock);
+   holder=await startSharedHolder(join(realpathSync(home),'secret-holder'),clock,{note:line=>{process.stderr.write('loom: '+line+'\n');}});
   }
   const configuredBridges=adapters.bridges;
   const bridges:RootOptions['bridges']=configuredBridges?{

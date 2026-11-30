@@ -4,8 +4,9 @@ import { eq, notInArray, sql } from 'drizzle-orm';
 import { createDataSchema } from '../core/data/database.js';
 import { Conversations } from '../core/conversations/index.js';
 import { agents, members, projects, triggers, boxes, agentModels, agentRunSettings, conversations, inbox, jobNeeds, jobs, modelAccounts, modelAccountWindows, threads as threadRows } from '../core/data/schema.js';
-import { Jobs, QUEUE_DEADLINE_MS, agentMailAdmission } from './jobs.js';
-import { BODY_EXIT, LOOM_EXIT, exitStage } from './job-exit.js';
+import { Jobs, QUEUE_DEADLINE_MS, INPUT_RETRY_MS, agentMailAdmission } from './jobs.js';
+import { INPUT_FAILURE_NOTICE, INPUT_FAILURE_NOTICE_AFTER } from './input-notice.js';
+import { BODY_EXIT, LOOM_EXIT, WORKER_EXIT, exitStage } from './job-exit.js';
 import { LIMIT_HOLD_MAX_MS, RATE_LIMIT_HOLD_MS, USAGE_LIMIT_HOLD_MS } from './limit-hold.js';
 import { FakeClock } from '../core/clock.js';
 import { SettledInbox } from '../core/tempo/settle.js';
@@ -123,6 +124,24 @@ it('retries a failed start three times as new linked jobs, without retrying the 
   expect(f.runtime.admit(f.conversation.id)).toBeUndefined();
   f.tick(1); f.send();
   expect(f.runtime.admit(f.conversation.id)?.state).toBe('queued');
+});
+it('spreads the retries of a start that failed at the worker input stage over minutes, not seconds (t-2465)', () => {
+  const f = fixture(); f.send();
+  let job = f.runtime.admit(f.conversation.id)!;
+  for (let n = 0; n < 4; n++) {
+    expect(f.runtime.claim(job.id, 'worker')?.state).toBe('starting');
+    const result = f.runtime.finish(job.id, 'worker', WORKER_EXIT.input, 'Worker could not start the body: input', 'worker');
+    expect(result.job).toMatchObject({ state: 'failed', exitCode: WORKER_EXIT.input, exitBy: 'worker' });
+    if (n === 3) { expect(result.retry).toBeUndefined(); break; }
+    // Loom could not hand over credentials: every job shares that, so a retry seconds later fails the same way.
+    const wait = INPUT_RETRY_MS[n];
+    expect(wait).toBeGreaterThanOrEqual(30_000);
+    expect(result.retry).toMatchObject({ retryOf: job.id, state: 'queued', retryAt: new Date(Date.parse(f.now()) + wait).toISOString() });
+    f.tick(wait - 1); expect(f.runtime.claim(result.retry!.id, 'worker')).toBeUndefined();
+    f.tick(1); job = result.retry!;
+  }
+  // Three retries now cover minutes: a short stall is outlasted instead of spending every attempt.
+  expect(INPUT_RETRY_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(5 * 60_000);
 });
 it('tries a body that failed after starting again only for mail it left unconfirmed, and no more than the same three times', () => {
   const f = fixture(); f.send();
@@ -657,4 +676,105 @@ it('tries a limit again at the normal backoff and holds the attempt\'s account u
   }
   // A job with no account (never placed on one) holds nothing.
   expect(failedRun(fixture(), { reason: 'usage-limit', resetsAt: iso(60_000) }).job.limitedUntil).toBeNull();
+});
+/** t-2465: jobs failing one after another at their input stage tell the owners once, whatever the cause; one
+ * getting past it settles that. Read from the jobs' ends, so a notice that could not be written is raised later. */
+function inputRun(f: ReturnType<typeof fixture>, step = 1000) {
+  let n = 0;
+  // Each job its own conversation, so that every one is a first attempt rather than a retry of the last.
+  const start = () => {
+    const c = f.comms.open({ agent: 'art', venue: 'wake', place: `run-${++n}`, label: 'Run', project: 'pond', member: null });
+    f.comms.send({ toKind: 'agent', to: 'art', conversation: c.id, source: 'trigger', fromKind: 'agent', fromId: 'art', words: 'Hello' });
+    const job = f.runtime.admit(c.id)!; expect(f.runtime.claim(job.id, 'worker')).toBeDefined(); return job.id;
+  };
+  const end = (exitCode: number, exitBy: 'worker' | 'body' | 'runner') => { const id = start(); if (exitBy === 'body') f.runtime.started(id, 'worker', 'image'); f.tick(step); f.runtime.finish(id, 'worker', exitCode, '', exitBy); };
+  const input = () => end(WORKER_EXIT.input, 'worker');
+  const notices = () => f.db.select().from(inbox).where(eq(inbox.source, 'notice')).all().filter(row => row.sourceId?.startsWith(INPUT_FAILURE_NOTICE));
+  return { end, input, notices };
+}
+it('raises one notice for the owners after a run of jobs fail at their input stage, and settles it when one gets past', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  // A failure at another worker stage says nothing either way about the inputs.
+  r.end(WORKER_EXIT.build, 'worker');
+  expect(r.notices()).toEqual([]);
+  r.input();
+  expect(r.notices()).toMatchObject([{ toKind: 'person', to: 'owner', state: 'waiting', words: "Jobs can't read their credentials" }]);
+  r.input(); r.input();
+  expect(r.notices()).toHaveLength(1);
+  r.end(0, 'body');
+  expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
+  // The run is over: it takes a new run for a new notice.
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices().filter(row => row.state === 'waiting')).toEqual([]);
+  r.input();
+  expect(r.notices().filter(row => row.state === 'waiting')).toHaveLength(1);
+});
+it('a job that reached its body breaks the run, so failures on either side of it raise nothing', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  r.end(BODY_EXIT.stopped + 1, 'body');
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toEqual([]);
+});
+it('a notice that could not be sent when the run reached its length is sent at the next input failure, once', () => {
+  const f = fixture(), r = inputRun(f);
+  f.db.update(members).set({ role: 'member' }).where(eq(members.id, 'owner')).run();
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toEqual([]);
+  f.db.update(members).set({ role: 'owner' }).where(eq(members.id, 'owner')).run();
+  r.input();
+  expect(r.notices()).toHaveLength(1);
+  r.input();
+  expect(r.notices()).toHaveLength(1);
+});
+it('a job that failed at a worker stage after its inputs (enroll, release, reap) breaks the run and settles the notice; build and launch do not', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  r.end(WORKER_EXIT.enroll, 'worker'); r.input();
+  expect(r.notices()).toEqual([]);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+  r.end(WORKER_EXIT.launch, 'worker'); r.end(WORKER_EXIT.build, 'worker');
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+  r.end(WORKER_EXIT.release, 'worker');
+  expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
+});
+it('counts the run in the order jobs end, even when they end in the same millisecond, and once per job', () => {
+  const f = fixture(), r = inputRun(f, 0);
+  r.end(0, 'body');
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+  r.end(WORKER_EXIT.release, 'worker');
+  expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
+});
+it('a program runner exit or a killed body ends the run: both got past their inputs', () => {
+  for (const [code, by] of [[1, 'runner'], [WORKER_EXIT.killed, 'worker']] as const) {
+    const f = fixture(), r = inputRun(f);
+    for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+    r.end(code, by); r.input();
+    expect(r.notices()).toEqual([]);
+  }
+});
+it('an end whose transaction was undone does not move the run, a success or a failure', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  // A success, and then an input failure, each ended in a transaction that is then undone.
+  for (const [code, by] of [[0, 'body'], [WORKER_EXIT.input, 'worker']] as const)
+    expect(() => f.db.transaction(() => { r.end(code, by); throw Error('undone'); })).toThrow('undone');
+  expect(r.notices()).toEqual([]);
+  // The third committed failure in a row raises it.
+  r.input();
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+});
+it('a dismissed notice is not sent again in the same outage, and the next outage gets a new one', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  f.db.update(inbox).set({ state: 'done' }).where(eq(inbox.sourceId, INPUT_FAILURE_NOTICE)).run();
+  r.input(); r.input();
+  expect(r.notices()).toHaveLength(1);
+  r.end(0, 'body');
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices().filter(row => row.state === 'waiting')).toHaveLength(1);
+  expect(r.notices()).toHaveLength(2);
 });
