@@ -11,7 +11,7 @@ import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
-import { familyOf, findingLines, heldFindings, listedFindings, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
 import { loopStopCard } from '../../apps/approval-answer.js';
@@ -21,7 +21,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, briefWord, chainColumns, deliverWake, onward, sessionEndWords, stopHandoffWatch, type WakeFacts } from './wakes.js';
+import { briefChain, briefWord, chainColumns, deliverWake, onward, sessionPulls, sessionEndWords, stopHandoffWatch, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -274,13 +274,19 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
     :(()=>{const reason=reviewEndReason(job,householdTimezone(db));
       const placementReason=job.exitBy==='loom'&&job.exitCode===LOOM_EXIT.unplaced&&(job.endedNote===REVIEW_ROLE_CHANGED||job.endedNote===reviewBriefExpired(cv))?job.endedNote:undefined;
       return worker+' returned no result for “'+cv.label+'”'+(placementReason?'. '+placementReason:' ('+reason+').');})();
-  const actions=end.pulls.filter(p=>p.state==='open').map(p=>{
+  const actions=end.pulls.flatMap(p=>{
     const row=db.select().from(changes).where(eq(changes.id,p.id)).get();
-    if(!row || !loopMergeAllowance(db,row.id,row.headCommit).may) return '';
-    const install=row.repository==='sleepunit-agents/loom' && row.baseBranch==='next'
+    if(!row || !ownChange(db,cv,row.id) || !sessionPulls(db,cv,row.headCommit).some(pull=>pull.id===row.id)) return [];
+    const steps=loopSteps(db,row.id), next=nextStep(steps);
+    if(next.kind!=='done' || next.head!==row.headCommit) return [];
+    const allowed=loopMergeAllowance(db,row.id,row.headCommit,steps);
+    if(!allowed.may && (allowed.approval || !row.draft && row.checks==='passing')) return [];
+    const ready=row.draft?'The reviewed pull request is still a draft. If authorized to mark it ready, do so at this head, then recheck CI and the rule. ':'';
+    const ci=row.checks==='passing'?'':'Watch CI on this exact head in this turn. Recheck approvals.rule when CI is green. ';
+    const install=row.id.startsWith('github:sleepunit-agents/loom#') && row.baseBranch==='next'
       ? ' When authorized to install, set conversation.installAfterMerge for this PR number and head before merging.' : '';
-    return 'Check approvals.rule for kind merge and target '+mergeTargetFor(row.id,row.headCommit)+'. On do, carry out the authorized merge at this exact head.'+install+' A squash merge needs no follow-on session to bring in the base.';
-  }).filter(Boolean);
+    return [ready+ci+'Check approvals.rule for kind merge and target '+mergeTargetFor(row.id,row.headCommit)+'. On do, carry out the authorized merge at this exact head.'+install+' A squash merge needs no follow-on session to bring in the base.'];
+  });
   const deliver=await prepareSessionEnd(service,cv,thread,job,[end.words,...actions,said].join('\n\n'),facts);
   // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
   commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,job);}});

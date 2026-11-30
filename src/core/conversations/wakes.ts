@@ -216,14 +216,14 @@ export const recordTriggerChain = (db: DataDatabase, at: string, trigger: string
 /** The pull requests a session asked loom to review: the changes its own jobs asked a frozen review of. That is the one
  * record that ties a pull request to the session itself (loom does not see who pushed a branch, and a ticket or an
  * agent is shared with other sessions); a session that asked no review has none. */
-export function sessionPulls(db: DataDatabase, session: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'startedAt'>): { id: string; number: number; repository: string; state: string; checks: string }[] {
+export function sessionPulls(db: DataDatabase, session: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'startedAt'>, reviewedHead?: string): { id: string; number: number; repository: string; state: string; checks: string }[] {
   const asked = new Set(db.select({ id: jobs.id }).from(jobs).where(eq(jobs.conversation, session.id)).all().map(row => row.id));
   if (!asked.size) return [];
   const ids = new Set<string>();
   for (const cv of db.select({ venue: conversations.venue, place: conversations.place }).from(conversations).where(and(eq(conversations.agent, session.agent),
     eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), gte(conversations.startedAt, session.startedAt))).all()) {
-    const change = frozenReview(cv)?.change, parent = reviewRequest(cv)?.parent;
-    if (change && parent && asked.has(parent)) ids.add(change);
+    const target = frozenReview(cv), parent = reviewRequest(cv)?.parent;
+    if (target?.change && (!reviewedHead || target.head === reviewedHead) && parent && asked.has(parent)) ids.add(target.change);
   }
   return ids.size ? db.select({ id: changes.id, number: changes.number, repository: changes.repository, state: changes.state, checks: changes.checks })
     .from(changes).where(inArray(changes.id, [...ids])).orderBy(asc(changes.id)).all() : [];

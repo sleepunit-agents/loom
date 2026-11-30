@@ -113,7 +113,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const project=merge(context,input.kind,input.target,true).project;
    const denied=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny';
    // The review loop (core/conversations/review-loop.ts, loopMergeRule): for every caller of a pull request with a
-   // step in the loop, the loop's answer is final. Only its own build session receives `do`: the latest step is CLEAR
+   // step in the loop, the loop's answer is final. Its build session or the parent turn holding its end wake may receive `do`: the latest step is CLEAR
    // or referee SHIP on this head, CI green, no migration or approval, and the job woke on an owner's word; `ask` otherwise, and
    // no standing rule is read after it. An owner's deny still answers ask.
    if(input.kind==='merge'){

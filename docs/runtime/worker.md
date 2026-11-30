@@ -2523,8 +2523,9 @@ session may merge. Each rule, and why it is so:
   4. The change carries a schema migration, or loom cannot tell that it does not:
      no, it is an approval (below).
   5. CI is not green on the head: not yet.
-  6. The caller is not the pull request's own build session, or its job was not
-     woken on an owner's word (`ownerWoken`): no.
+  6. The job must run on an owner's word (`ownerWoken`). It must belong to the
+     pull request's own build session, or to its parent conversation and hold the
+     actual end wake from that session, which asked for a review of this head.
   7. Otherwise: `{"tier":"do","scope":"review-loop"}`.
 
   A target an owner denied answers `ask`. Every no is `ask`, and **no standing rule
@@ -2538,7 +2539,7 @@ session may merge. Each rule, and why it is so:
   filtered by agent: a pull request in a repository loom does not read can be named
   by any agent, and an owner's No on it binds all of them (F3). A standing `do` does not override an approval the loop
   requires, a newer round, or a FIX. Only a change with no step in the loop is
-  answered by the standing rules as before. Terminals, owner threads, non-build
+  answered by the standing rules as before. Terminals, unrelated owner turns, non-build
   sessions and unrelated build sessions receive `ask` for a loop change. The
   session merges with nobody looking: the merge power is for the session, and loom
   itself merges nothing. *Why:* Jonathan's ruling (2026-11-28): a referee SHIP merges

@@ -1,3 +1,4 @@
+import {chainColumns,setHandoffWatch} from './core/conversations/wakes.js';
 import {loopMergeAllowance} from './core/conversations/review-loop.js';
 import {roleRevision} from './runtime/work-roles.js';
 import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
@@ -727,6 +728,55 @@ async function wakeWithoutOwner(f:F){
  });
  expect(jobWord(f.db,{id:'build-job',agent:'art',conversation:f.build}).woke).toBe('others');
 }
+
+it.each(['ready','draft','checking'] as const)('permits the parent holding its build-end wake after an exact-head review (%s)',async state=>{
+ const draft=state==='draft';
+ const f=await fixture(), reviewed=await round(f,{},'VERDICT: CLEAR','parent-clear');
+ const asking=f.root.services.conversations.conversation(f.thread.conversation);
+ const build=f.root.services.conversations.conversation(f.build);
+ const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,asking.id),eq(s.inbox.source,'thread'))).get()!;
+ const chain={chain:[asking.id],startedAt:original.at};
+ setHandoffWatch(f.db,f.now(),asking,build,chain);
+ const brief=f.root.services.conversations.send({conversation:build.id,toKind:'agent',to:build.agent,fromKind:'agent',fromId:build.agent,
+  source:'handoff',sourceId:'build-brief',words:await sealHandoff(f.key,'Build the pump',f.now(),7),...chainColumns(chain,'alice')});
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,'build-job')).run();
+ if(draft)f.put(fixtureChange({files,draft:true}));
+ if(state==='checking')f.put(fixtureChange({files,checks:{state:'running',failing:[],running:['unit'],total:1}}));
+ await reportAgain(f,'build-job');
+ const end=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,asking.id),eq(s.inbox.sourceId,'review:'+build.id))).get()!;
+ expect(end).toBeDefined();
+ const words=await f.key.open(Buffer.from(handoffEnvelope(end.words)!.cipher,'base64'));
+ const target=change+'@'+f.head();
+ expect(words).toContain('Check approvals.rule for kind merge and target '+target);
+ expect(words.includes('If authorized to mark it ready')).toBe(draft);
+ expect(words.includes('Watch CI on this exact head in this turn')).toBe(state==='checking');
+ expect(words).toContain('A squash merge needs no follow-on session');
+ const token=mergeCaller(f,'owner-thread');
+ const rule=(target:string,id:string)=>f.op('approvals.rule',{kind:'merge',target},id,token).then(r=>r.body.value?.tier);
+ expect(await rule(target,'turn-without-wake')).toBe('ask');
+ f.db.update(s.inbox).set({state:'taken',job:'job'}).where(eq(s.inbox.id,end.id)).run();
+ if(state!=='ready'){
+  expect(await rule(target,'before-ready-and-green')).toBe('ask');
+  f.put(fixtureChange({files,draft:false}));
+ }
+ expect(await rule(target,'turn-with-wake')).toBe('do');
+ const card=await f.op('approvals.request',mergeRequest(target),'wake-allow',token);
+ expect(card.body.value?.state).toBe('allowed');
+ // Another PR with the same commit, author and ticket can have its own CLEAR.
+ // Move the filed round there without changing the immutable target of the child's frozen review.
+ const other='github:acme/app#4';
+ f.put(fixtureChange({id:other,number:4,files}));
+ f.db.update(s.changeReviewRounds).set({change:other}).where(eq(s.changeReviewRounds.change,change)).run();
+ expect(loopMergeAllowance(f.db,other,f.head()).may).toBe(true);
+ expect(await rule(other+'@'+f.head(),'unrelated-pr')).toBe('ask');
+ // A CLEAR on a new head from a different reviewing session gives no power to this old wake.
+ const newer=f.push();
+ f.db.update(s.changeReviewRounds).set({change,headCommit:newer}).where(eq(s.changeReviewRounds.change,other)).run();
+ expect(reviewRequest(f.root.services.conversations.conversation(reviewed.receipt.conversation))?.target?.head).not.toBe(newer);
+ expect(loopMergeAllowance(f.db,change,newer).may).toBe(true);
+ expect(await rule(change+'@'+newer,'unrelated-head')).toBe('ask');
+});
 
 it.each(mergeCallers)('never falls through to standing rules for a loop change from %s',async(caller)=>{
  const f=await fixture();

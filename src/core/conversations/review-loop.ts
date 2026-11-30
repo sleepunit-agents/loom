@@ -297,28 +297,28 @@ export function loopMergeAllowance(db: DataDatabase, change: string, head: strin
 }
 /** Only the parent's turn holding the actual end-of-build wake can continue the build's merge.
  * An unrelated turn in the same owner's thread gets no allowance. */
-function holdsBuildWake(db: DataDatabase, parent: string, job: string, change: string) {
+function holdsBuildWake(db: DataDatabase, parent: string, job: string, change: string, head: string) {
   const rows = db.select({marker:messages}).from(inbox).innerJoin(messages,eq(messages.inboxItem,inbox.id))
     .where(and(eq(inbox.job,job),eq(inbox.conversation,parent),eq(inbox.source,'handoff'),eq(messages.kind,'notice'))).all();
   return rows.some(({marker})=>{
     const facts=wakeFacts(marker);
     if (facts?.event!=='ended'||!facts.session||!facts.word) return false;
     const child=db.select().from(conversations).where(eq(conversations.id,facts.session)).get();
-    return !!child && buildSession(child) && reviewThread(db,child)?.conversation===parent &&
-      sessionPulls(db,child).some(pull=>pull.id===change);
+    return !!child && ownChange(db,child,change) && reviewThread(db,child)?.conversation===parent &&
+      sessionPulls(db,child,head).some(pull=>pull.id===change);
   });
 }
 /** What approvals.rule answers every agent caller for merging a pull request (shared-work-body.ts). The loop has no
  * say on a change with no step: the household's standing rules answer as before. Once it has one, the loop's answer is
- * final for every caller: `do` only for the change's own build session when loopMergeAllowance allows it and its job was woken on
+ * final for every caller: `do` for the change's own build session or the parent turn holding its end wake, when loopMergeAllowance allows it and its job was woken on
  * an owner's word (`ownerWoken`, the same test an owner's thread is held to); otherwise `ask`, and no standing rule is
  * read after it, so a standing `do` never overrides an approval the loop requires, a newer round, or a FIX. */
 export function loopMergeRule(db: DataDatabase, cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'> | undefined, change: string, head: string, ownerWoken: boolean, job?: string):
   { tier: 'do' | 'ask'; reason?: string } | undefined {
   const steps = loopSteps(db, change);
   if (!steps.length) return;
-  if (!cv || !(ownChange(db, cv, change) || cv.venue==='loom' && job && holdsBuildWake(db,cv.id,job,change)))
-    return { tier: 'ask', reason: "Only this pull request's own build session may merge on the review loop." };
+  if (!cv || !(ownChange(db, cv, change) || cv.venue==='loom' && job && holdsBuildWake(db,cv.id,job,change,head)))
+    return { tier: 'ask', reason: "A loop merge requires the pull request’s build session or the parent turn holding its end wake for this head." };
   const allowed = loopMergeAllowance(db, change, head, steps);
   if (!allowed.may) return { tier: 'ask', reason: allowed.reason };
   return ownerWoken ? { tier: 'do' } : { tier: 'ask', reason: 'This job was not woken on an owner\'s word.' };
