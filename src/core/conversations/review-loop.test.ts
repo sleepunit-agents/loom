@@ -364,6 +364,27 @@ describe('families', () => {
     // Codex has no machine and account that could run it at all: the next family is tried.
     expect(run('gone')).toMatchObject({ found: { placement: { harness: 'claude' } }, tried: ['codex', 'codex+anySlot', 'claude'] });
   });
+  it('stops waiting for a busy family after the bound and places the round in the next that can run it, the author\'s last (t-2483)', () => {
+    const roles = [{ model: 'o', provider: 'openai', harness: 'codex', series: 'o' }, { model: 'g', provider: 'google', harness: 'agy', series: 'g' },
+      { model: 'c', provider: 'anthropic', harness: 'claude', series: 'c' }];
+    const input = { agent: 'art', now: at, roles };
+    type Asked = { roles: readonly { harness: string }[]; anySlot?: boolean };
+    const none = { decision: [], signInBlocked: false, quotaLimited: false };
+    const busy = { ...none, quotaLimited: true, quotaWaitReason: 'Its quota window leaves too little room.' };
+    const here = (harness: string) => ({ ...none, placement: { box: 'box', model: harness[0], account: 'a', harness } });
+    // Codex and Gemini both out of quota; Claude, the author's, has room.
+    const has = (asked: Asked, harness: string) => asked.roles.some(role => role.harness === harness);
+    const decide = (asked: Asked) => has(asked, 'claude') ? here('claude') : busy;
+    expect(placeByFamily(decide as never, input, ['codex', 'gemini', 'claude']).placement).toBeUndefined();
+    expect(placeByFamily(decide as never, input, ['codex', 'gemini', 'claude'], [], false).placement?.harness).toBe('claude');
+    // Past the bound, a family other than the author's that has room still comes first.
+    const geminiFree = (asked: Asked) => has(asked, 'agy') ? here('agy') : has(asked, 'claude') ? here('claude') : busy;
+    expect(placeByFamily(geminiFree as never, input, ['codex', 'gemini', 'claude'], [], false).placement?.harness).toBe('agy');
+    // Nothing can run it now: it still waits, as any job does.
+    expect(placeByFamily((() => busy) as never, input, ['codex', 'gemini', 'claude'], [], false).placement).toBeUndefined();
+    // A second seat still never takes the first seat's family.
+    expect(placeByFamily(decide as never, input, ['gemini', 'claude'], ['claude'], false).placement).toBeUndefined();
+  });
   it('never places a second seat in the first seat\'s family, not even as the fallback (ruling 8)', () => {
     const roles = [{ model: 'o', provider: 'openai', harness: 'codex', series: 'o' }, { model: 'c', provider: 'anthropic', harness: 'claude', series: 'c' }];
     const offered: string[][] = [];

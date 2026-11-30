@@ -2406,6 +2406,12 @@ session may merge. Each rule, and why it is so:
   referee of #2398): the family's account is there and signed in, only loom cannot
   count its room until the next reading, and skipping it fell to the author's own
   family. A seat still blocked by a failed usage reading after 15 minutes in the queue ends with the reason in its result.
+  The wait for a busy family is bounded the same way: once a review has been queued
+  15 minutes (`REVIEW_USAGE_WAIT_MS`), a family that is only busy no longer holds it,
+  and the first family in the order that can run it now takes it, the author's own
+  last; when none can, it waits as any job does. *Why:* Jonathan (2026-11-30,
+  t-2483): a round falls back to the author's family rather than stall the loop
+  behind another family's quota window.
 - **A high tier is two reviewers.** It is only ever an owner's explicit choice: loom
   never raises a round to it, and a build session that asks for it is refused (only the owner's own thread can). `tier: "high"` opens two reviews of the same
   commit and brief (the second under `<clientId>#2`, returned as `second`). The
