@@ -663,3 +663,26 @@ it('logs the old server’s fixed watched-thing refusal once and keeps sending r
   expect(send).toHaveBeenCalledTimes(3);
   expect(f.error.mock.calls.flat()).toEqual(['Worker machine check: Machine watched thing limit exceeded\n']);
 });
+
+it.each([
+  ['gemini-household', 'gemini-household', true],
+  ['gemini-household', 'another-account', false],
+  [undefined, 'another-account', false],
+] as const)('Google helper for %s receives request for %s only on an exact match', async (configuredAccount, account, allowed) => {
+  const f = fixture(), finished = Promise.withResolvers<void>();
+  const configured = { provider: 'google', command: plan, account: configuredAccount };
+  f.read.mockImplementation(async path => path === '/config'
+    ? JSON.stringify({ ...config, accountSignIn: { programs: [configured] } }) : 'private-token');
+  const request = { id: 'request', provider: 'google', owner: 'owner', account };
+  const done = vi.fn(async () => { finished.resolve(); });
+  const relaySignIn = vi.fn(async () => { finished.resolve(); });
+  f.run.mockImplementation(async () => finished.promise);
+  expect(await workerProgram({ ...f, relaySignIn, signInRemote: () => ({
+    next: async () => request, done, page: vi.fn(), take: vi.fn(), code: vi.fn(),
+  }) })).toBe(0);
+  if (allowed) expect(relaySignIn).toHaveBeenCalledOnce();
+  else {
+    expect(relaySignIn).not.toHaveBeenCalled();
+    expect(done).toHaveBeenCalledWith({ id: request.id, signedIn: false, why: 'no-program' });
+  }
+});

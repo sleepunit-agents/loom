@@ -209,7 +209,7 @@ these records, and a token label is never ownership.
 
 `runtime.accountSignIn {account, box}` asks the worker on that machine to run
 the provider's sign-in program (`accountSignIn.programs` in the worker's config,
-one per provider). This is the one way a worker signs an account in. The program is started in a private directory and talks to
+selected by provider and optionally by account ID). This is the one way a worker signs an account in. The program is started in a private directory and talks to
 the worker through files there: it writes `link` (the page to open) and, for a
 device flow, `user-code`; for a paste-code flow the worker writes `code`. Exit 0
 means the provider's own program says the account is signed in.
@@ -286,7 +286,7 @@ What is learned, and from where:
   two reads in a row found it gone, so a file being replaced is not a sign-out.
   A sign-in the worker no longer names is no longer watched, and a worker that
   only reports says what it watches too. The harness is one of those whose
-  files a worker can read (`claude`, `codex`); loom refuses any other name.
+  files a worker can read (see [the worker's login readers](../../src/runtime/account-login-check.ts)); loom refuses any other name.
 - A job that got words back from the model confirms the house sign-in it ran
   under. This is the only evidence that a provider still honours a sign-in; the
   files cannot say a sign-in was withdrawn early. It never changes a known end.

@@ -742,10 +742,7 @@ built again each week, from the engine's cache.
 builds of Node and Claude Code. On another architecture the core does not build
 and every job fails as a failed build (exit code 22).
 
-**Not in the core: `agy`.** Neither of the household's houses installed it, and
-there is no pinned install to copy. Adding it needs a download of one stated
-version with a published checksum, a way to point it at a mounted sign-in
-directory, a body file, and its name in the label.
+For the pinned agy install and household sign-in setup, see [Gemini Neon frozen reviews](gemini-reviews.md).
 
 ### The layout of every house
 
