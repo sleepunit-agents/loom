@@ -13,6 +13,8 @@ import { inbox, inboxRefs, messages, threads, triggerAcceptances } from '../data
 import { mailWords } from './volume.js';
 import { CommsMessages } from './messages.js';
 import { commsKeepDays } from '../data/comms-days.js';
+import { reviewRequest } from './review-place.js';
+import { refereeParts } from './review-brief.js';
 
 type Item = typeof inbox.$inferSelect;
 export type Delivery = { item: Item; words: string | null; answerContext?:AnswerContext; history?:HistoryLine[] };
@@ -48,6 +50,7 @@ export class ConversationMail {
       .orderBy(asc(inboxRefs.item), asc(inboxRefs.ref)).all() : [];
     const beforeRefs = refs();
     const prepared = new Map<string, string | null>();
+    const referee = reviewRequest(conversations.conversation(conversation))?.loop?.kind === 'referee';
     for (const item of items) {
       if (!item.thread) {
         if(hasPrivateInboxPayload(db,item)){
@@ -55,7 +58,10 @@ export class ConversationMail {
           prepared.set(item.id,privateInboxDeadline(item,keepDays())>Date.parse(now())?await key.open(Buffer.from(envelope.cipher,'base64')):null);continue;
         }
         const envelope=item.source==='handoff'?handoffEnvelope(item.words):undefined;
-        prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await key.open(Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);continue;
+        const opened=envelope&&handoffDeadline(item,keepDays())>Date.parse(now())?await key.open(Buffer.from(envelope.cipher,'base64')):null;
+        // A referee's body is given its brief alone: its findings are a file of its copy (review-brief.ts, refereeHandoff).
+        const words=opened!==null&&referee?refereeParts(opened)?.brief??opened:opened;
+        prepared.set(item.id,envelope?words:item.source==='handoff'?null:item.words);continue;
       }
       const row = privateRows.get(item.id);
       if (!row || row.conversation !== conversation || row.message.thread !== item.thread || row.message.seq !== item.messageSeq) throw new Error('Private mail reference differs');

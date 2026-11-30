@@ -396,9 +396,10 @@ export function containerWorkerExecutor(config: {
      * nowhere else. Nothing here blocks: the worker goes on reporting on the job while it waits. A job
      * that has waited the build limit fails with BuildTimeError; whatever else goes wrong fails it as a
      * failed build, in one sentence, because git's and the engine's own words may name the repository. */
-    build(job, signal, repositoryInput, reviewInput) {
+    build(job, signal, repositoryInput, reviewInput, findings) {
       const reviewCommit = job.coldReview?.headCommit;
       if (reviewInput && !job.frozenReview) throw new UnservedJobError('Only a frozen review is given a review fetch credential');
+      if (!!findings !== !!job.frozenReview?.findings) throw new UnservedJobError('Only a referee\'s frozen review is given a findings file, and a referee always is');
       if (job.coldReview) {
         if (!reviewCommit || job.house.file !== '' || job.program || repositoryInput)
           throw new UnservedJobError('Cold reviews require a pinned, copy-only house without an agent credential');
@@ -442,7 +443,7 @@ export function containerWorkerExecutor(config: {
             await forget(job.id);
             const path = join(reviews, job.id);
             await removeReviewSnapshot(path); await mkdir(reviews, { recursive: true, mode: 0o700 });
-            const before = await Promise.race([writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal }), ended]);
+            const before = await Promise.race([writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal, ...(findings ? { findings } : {}) }), ended]);
             snapshots.set(job.id, { path, before, head: frozen.head });
           }
           held = undefined;

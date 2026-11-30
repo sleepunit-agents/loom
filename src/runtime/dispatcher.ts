@@ -43,6 +43,8 @@ export class Dispatcher {
   private readonly coldReviewBoxes = new Set<string>();
   /** Boxes whose worker gives a frozen review its read-only copy (runtime/review-snapshot.ts). Only they take one. */
   private readonly frozenReviewBoxes = new Set<string>();
+  /** Boxes whose worker also writes a referee's findings file into its copy (runtime.reviewFindings). A referee waits for one. */
+  private readonly reviewFindingsBoxes = new Set<string>();
   private readonly reviewBoxes = new Set<string>();
   private readonly programBoxes = new Set<string>();
   /** `cannotRun` answers whether a harness would refuse a job with this room (harnessCannotRun in
@@ -80,8 +82,9 @@ export class Dispatcher {
    * `ended` is given the id of each job this poll ended as one no harness can hold. The caller tells of those
    * ends once the write is committed, as of any job's end: one job holds one asker's mail, so another asker's
    * mail may be waiting behind such a job for a job of its own. */
-  next(box: string, facts?: readonly string[], ended?: string[], slots?: number, programs = false, poll?: { stampOnly?: boolean }, reviewResults = false, coldReviews = false, pairEvents = false, frozenReviews = false) {
+  next(box: string, facts?: readonly string[], ended?: string[], slots?: number, programs = false, poll?: { stampOnly?: boolean }, reviewResults = false, coldReviews = false, pairEvents = false, frozenReviews = false, reviewFindings = false) {
     if(frozenReviews)this.frozenReviewBoxes.add(box);else this.frozenReviewBoxes.delete(box);
+    if(frozenReviews&&reviewFindings)this.reviewFindingsBoxes.add(box);else this.reviewFindingsBoxes.delete(box);
     if(pairEvents)this.pairingBoxes.add(box);else this.pairingBoxes.delete(box);
     const { stampOnly } = this.machines.report(box, facts, slots ?? null), written = rowsWritten(this.db);
     if (coldReviews) this.coldReviewBoxes.add(box); else this.coldReviewBoxes.delete(box);
@@ -149,6 +152,9 @@ export class Dispatcher {
         // without one. It waits for such a worker, like a job no machine can take yet.
         const frozen=review?.target;
         if (frozen && !this.frozenReviewBoxes.has(box)) continue;
+        // A referee's findings are a file of its copy: only a worker that writes it takes one.
+        const findings=!!frozen&&review?.loop?.kind==='referee';
+        if (findings && !this.reviewFindingsBoxes.has(box)) continue;
         const selected=review?.role;
         const workRole=selected && this.workRoles.find(role=>role.agent===job.agent && role.id===selected.id && (frozen ? matchesFrozenRole(role,selected.revision) : roleRevision(role)===selected.revision));
         if(selected && !workRole){
@@ -168,7 +174,7 @@ export class Dispatcher {
         const policy = jobRoom(this.db, job);
         const candidates:Parameters<typeof decidePlacement>[1] = { agent: job.agent, now: at,
           purpose: jobPurpose({round:!!round,frozen:!!frozen,review:!!review,role:workRole},roles),
-          eligibleBoxes: round ? this.coldReviewBoxes : frozen ? new Set([...this.reviewBoxes].filter(one => this.frozenReviewBoxes.has(one))) : review ? this.reviewBoxes : undefined, roles: workRole ? eligibleModels(workRole,roles,this.nativeHarnesses) : review ? roles.filter(role=>role.harness==='codex') : roles, needs, prefers: job.prefers ?? [], wants: this.wants(job.conversation),
+          eligibleBoxes: round ? this.coldReviewBoxes : frozen ? new Set([...this.reviewBoxes].filter(one => this.frozenReviewBoxes.has(one) && (!findings || this.reviewFindingsBoxes.has(one)))) : review ? this.reviewBoxes : undefined, roles: workRole ? eligibleModels(workRole,roles,this.nativeHarnesses) : review ? roles.filter(role=>role.harness==='codex') : roles, needs, prefers: job.prefers ?? [], wants: this.wants(job.conversation),
           cannotRun: harness => this.cannotRun(harness, policy) };
         // Prefer an eligible runner that can publish native work events for this room.
         const pairing = cv?.venue==='loom' && PAIR_THREAD.test(cv.place||'') && this.pairingBoxes.size
@@ -235,7 +241,7 @@ export class Dispatcher {
         if(thread)new Threads(this.db,this.now,lateMailWaits).working(thread.id,true);
 
         const venue=cv?.venue;
-        return { ...(review && {review:true}), ...(frozen && {frozenReview:{repository:frozen.repository,head:frozen.head,base:frozen.base}}), venue:venue??null, ...(cv?.venue==='discord' && { venueDescription: describePlace(this.db, cv) }), thread:thread?.id ?? null, run: { nestedContainers: settings?.nestedContainers ?? false, gpu: settings?.gpu ?? false, ports, policy }, id: claimed.id, box, agent: claimed.agent, conversation: claimed.conversation,
+        return { ...(review && {review:true}), ...(frozen && {frozenReview:{repository:frozen.repository,head:frozen.head,base:frozen.base,...(findings?{findings:true as const}:{})}}), venue:venue??null, ...(cv?.venue==='discord' && { venueDescription: describePlace(this.db, cv) }), thread:thread?.id ?? null, run: { nestedContainers: settings?.nestedContainers ?? false, gpu: settings?.gpu ?? false, ports, policy }, id: claimed.id, box, agent: claimed.agent, conversation: claimed.conversation,
           model: placement.model, account: placement.account, accountChoices: this.accountChoices(box, placement.account), harness: placement.harness,
           brief: this.jobs.workerBrief(claimed.id), house: { repository: claimed.houseRepository ?? '',
             file: claimed.houseFile ?? '', branch: claimed.houseBranch ?? '' } };
