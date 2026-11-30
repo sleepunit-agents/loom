@@ -356,9 +356,11 @@ describe('what a step allows for merging', () => {
     round(4, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b });
     round(5, { verdict: 'BLOCKING', major: 1, headCommit: b });
     round(6, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b });
-    // The session moves the branch back to the commit that was CLEAR: still no.
+    expect(loopMergeAllowance(db, id, b)).toEqual({ may: false, approval: true, reason: 'The review loop is an approval for an owner: A second referee ruled FIX.' });
+    // Moving back to an earlier CLEAR opens a new round. That old CLEAR cannot authorize a merge.
     put(head);
-    expect(loopMergeAllowance(db, id, head)).toEqual({ may: false, approval: true, reason: 'The review loop is an approval for an owner: A second referee ruled FIX.' });
+    expect(nextStep(loopSteps(db, id)).kind).toBe('review');
+    expect(loopMergeAllowance(db, id, head)).toEqual({ may: false, reason: 'The latest round of this pull request is not a CLEAR or a referee SHIP on this commit.' });
   });
   it('lets no earlier CLEAR merge while a newer round on that head runs or after it (B2)', () => {
     const { db, round } = household();
