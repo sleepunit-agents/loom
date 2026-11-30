@@ -1,13 +1,17 @@
+import { legacyLoopCard,reviewEvidence } from '../../core/conversations/review-evidence.js';
+import { parseMergeTarget } from '../../apps/merge-target.js';
+import { loopStopRecord } from '../../apps/approval-answer.js';
+import { workAnswersAllowed } from '../../shared-work-access.js';
 import { keepReadUntil } from '../../core/data/read-lease.js';
 import { commsKeepDays } from '../../core/data/comms-days.js';
 import { contractDeadline, openReviewContract } from '../../core/conversations/review-contract.js';
 import type { WordsKey } from '../../core/conversations/words.js';
 import { familyOf } from '../../core/conversations/review-loop.js';
-import { and, desc, eq, getTableColumns, lt, or } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, like, lt, or } from 'drizzle-orm';
 import { GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString, type GraphQLFieldConfigMap } from 'graphql/index.js';
 import { changeReviewStore } from '../../apps/change-reviews.js';
 import type { DataDatabase } from '../../core/data/database.js';
-import { changes, changeTasks, githubReviews, changeReviewRounds as rounds, jobs } from '../../core/data/schema.js';
+import { changes, changeTasks, githubReviews, approvals, approvalRecord, changeReviewRounds as rounds, jobs } from '../../core/data/schema.js';
 import type { Viewer } from '../../policy.js';
 import { sqlVisibility } from '../../policy-sql.js';
 
@@ -42,7 +46,38 @@ export function changeReviewFields(db: DataDatabase, words?: { key: WordsKey; no
     id:{type:text}, change:{type:text}, login:{type:GraphQLString}, submittedAt:{type:text},
     state:{type:text}, headCommit:{type:GraphQLString}, body:{type:text}, url:{type:text},
   }});
-  return { taskGithubReviews:{
+  const evidenceCard=new GraphQLObjectType({name:'LoopApprovalEvidence',fields:{approval:{type:text},words:{type:text}}});
+  return { loopApprovalEvidence:{
+    type:new GraphQLList(new GraphQLNonNull(evidenceCard)),args:{approval:{type:GraphQLString},change:{type:GraphQLString}},
+    async resolve(_,args,context){
+      const {viewer}=context;
+      const cards=()=>{
+        if(!workAnswersAllowed(db,viewer)||Boolean(args.approval)===Boolean(args.change))return [];
+        const scope=sqlVisibility(viewer,['approvals']);
+        return db.select({id:approvals.id,target:approvals.target,note:approvalRecord.note,details:approvals.details,conversation:approvals.conversation,askedFrom:approvals.askedFrom,askedAt:approvals.askedAt,agent:approvals.agent,member:approvals.member,project:approvals.project}).from(approvals)
+          .innerJoin(approvalRecord,and(eq(approvalRecord.approval,approvals.id),eq(approvalRecord.event,'request')))
+          .where(and(eq(approvals.kind,'merge'),args.approval?eq(approvals.id,args.approval):like(approvals.target,args.change+'@%'),
+            scope.approvals(getTableColumns(approvals)))).all().flatMap(card=>{
+            const change=parseMergeTarget(card.target)?.change;
+            const legacy=card.note==='';
+            const step=legacy||card.note===loopStopRecord?/Review loop step (\d+);/.exec(card.details)?.[1]:/^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
+            return change&&step&&(!args.change||change===args.change)?[{...card,legacy,change,step:Number(step)}]:[];
+          });
+      };
+      const result:{approval:string;words:string}[]=[];
+      for(const card of cards().sort((a,b)=>b.step-a.step)){
+        if(!words)break;
+        let expiry=Infinity;
+        if(card.legacy&&!await legacyLoopCard(db,words.key,words.now,card,card.step,at=>{expiry=Math.min(expiry,at);}))continue;
+        if(result.some(row=>row.approval===card.id))continue;
+        const rows=await reviewEvidence(db,words.key,words.now,card.change,card.step,true,at=>{expiry=Math.min(expiry,at);});
+        if(expiry<=Date.parse(words.now())||!cards().some(c=>c.id===card.id&&c.step===card.step))continue;
+        if(Number.isFinite(expiry))keepReadUntil(context,expiry);
+        result.push({approval:card.id,words:rows.map(r=>['Step '+r.step+' · '+r.kind+' · '+(r.family??'unknown family')+' · '+(r.verdict??'no verdict'),...r.lines].join('\n')).join('\n\n')});
+      }
+      return result;
+    },
+  }, taskGithubReviews:{
     type:new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(submitted))),
     args:{task:{type:text},beforeAt:{type:GraphQLString},beforeId:{type:GraphQLString}},
     resolve(_,args,{viewer}){

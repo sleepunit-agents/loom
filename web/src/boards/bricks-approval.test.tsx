@@ -41,6 +41,7 @@ beforeEach(() => {
   Object.assign(world, { row: approval, record: [], owner: true, viewer: 'lee', preview: null, reply: (input: { id: string }) => ({ status: 200, body: { ok: true, value: { id: input.id } } }) });
   feed.mockImplementation((query: string) => {
     const name = /^query (\w+)/.exec(query)![1];
+    if (name === 'LoopApprovalEvidence') return {status:'live',data:{loopApprovalEvidence:[{approval:'a-1',words:'F1 MUST-FIX: preserve the pressure limit.'}]}};
     if (name === 'InlineApproval') return { status: 'live', data: { approvals: world.row ? [world.row] : [], approvalRecord: world.record } };
     if (name === 'WorkAnswerOwner') return typeof world.owner === 'string' ? { status: world.owner } : { status: 'live', data: { workAnswerOwner: world.owner, workChangesRefresh: false, members: [] } };
     if (name === 'WorkViewer') return { status: 'live', data: { homeComms: { member: world.viewer } } };
@@ -87,6 +88,14 @@ it('draws Allow and Deny for a waiting request in the primary and side forms, fo
   }
   expect(sent).not.toHaveBeenCalled();
   expect(reported).not.toHaveBeenCalled();
+});
+
+it('shows the referee evidence under an owner’s merge approval',async()=>{
+  world.row={...approval,kind:'merge'};
+  world.record=[{seq:1,at:approval.askedAt,event:'request',approval:'a-1',agent:'art',note:'Review loop evidence through step 4'}];
+  await draw('primary');
+  expect(text()).toContain('F1 MUST-FIX: preserve the pressure limit.');
+  expect(feed.mock.calls.find(([query])=>query.includes('query LoopApprovalEvidence'))?.[1]).toEqual({approval:'a-1',change:null});
 });
 
 it('keeps the compact form to one line that reads the request and asks nothing about answering', async () => {

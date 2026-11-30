@@ -1,3 +1,5 @@
+import { BUILD_ROLE } from './review-place.js';
+import { refereeLines } from './review-evidence.js';
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
@@ -207,6 +209,42 @@ export function reviewEndReason(job:Pick<typeof jobs.$inferSelect,'state'|'exitC
   return job.state==='lost'?'worker contact was lost':job.state==='stopped'?'the job was stopped':stage?(why?stage+': '+why:stage):why??'the job ended without returning findings';
 }
 
+/** A build can finish its fix after the parent's once-only watch fired on an earlier turn.
+ * Tell the member when this turn received the last blocking round and never requested its successor.
+ * Read the admitted verdict mail, not the build's reply or an assumption that GitHub already saw its push. */
+function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: typeof jobs.$inferSelect) {
+  if (!cv.member || reviewRequest(cv)?.role?.id !== BUILD_ROLE) return;
+  const { db } = service;
+  // Confirmed mail stays on the attempt that read it when a retry finishes the same turn.
+  const attempts = new Set([job.id]);
+  let parent = job.retryOf;
+  while (parent && !attempts.has(parent)) {
+    const prior = db.select({ retryOf: jobs.retryOf }).from(jobs)
+      .where(and(eq(jobs.id, parent), eq(jobs.conversation, cv.id))).get();
+    if (!prior) break;
+    attempts.add(parent);
+    parent = prior.retryOf;
+  }
+  const received = db.select({ source: inbox.sourceId }).from(inbox).where(and(inArray(inbox.job, [...attempts]),
+    eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), like(inbox.sourceId, 'review:%'))).all();
+  for (const { source } of received) {
+    const child = db.select().from(conversations).where(eq(conversations.id, source!.slice('review:'.length))).get();
+    const request = child && reviewRequest(child);
+    if (!request?.loop || !request.target?.change || reviewSession(db, child!)?.id !== cv.id) continue;
+    const pull = db.select().from(changes).where(eq(changes.id, request.target.change)).get();
+    if (pull?.state !== 'open' || pull.project !== cv.project || pull.agent !== cv.agent) continue;
+    const steps = loopSteps(db, pull.id), last = steps.at(-1);
+    if (last?.step !== request.loop.step || last.outcome !== 'BLOCKING') continue;
+    const next = nextStep(steps);
+    if (next.kind !== 'review' && next.kind !== 'referee') continue;
+    service.threads.conversations.send({ toKind: 'person', to: cv.member, member: cv.member,
+      project: cv.project, agent: cv.agent, source: 'notice', fromKind: 'unknown',
+      sourceId: JSON.stringify(['review-loop-stopped', cv.id, pull.id, last.step]),
+      words: `The build session ended after receiving BLOCKING round ${last.step} for ${pull.repository}#${pull.number}. It did not request the next ${next.kind === 'referee' ? 'referee' : 'review round'}. Resume the build session to request it at the current head.`,
+      refs: [cv.id, pull.id] });
+  }
+}
+
 /** `late`: the sweep's filing of a frozen review left unfiled (unfiledFrozenReviewEnds): no verdict, whatever it says. */
 export async function reportReviewEnd(service:CommsMessages, id:string, allowed:(member:string,agent:string,project:string|null)=>boolean,
   commit:(write:()=>void)=>void, late=false) {
@@ -237,7 +275,7 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
       return worker+' returned no result for “'+cv.label+'”'+(placementReason?'. '+placementReason:' ('+reason+').');})();
   const deliver=await prepareSessionEnd(service,cv,thread,job,end.words+'\n\n'+said,facts);
   // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
-  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id)deliver();});
+  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,job);}});
 }
 
 /** A frozen review's ending, filed and relayed once its job has ended, whichever way it ended (Jobs.end tells loom of
@@ -272,7 +310,8 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const lines=!referee&&ending.verdict!=='NONE'&&answer!==undefined?findingLines(answer):undefined;
     const counted=lines&&answer!==undefined?severityCounts(answer):undefined;
     // Its finding lines, sealed, so a referee is given them by loom and not by the session (review-loop.ts, heldFindings).
-    const openFindings=lines?.length?await sealHandoff(service.key,JSON.stringify(lines.map(one=>one.line)),service.now(),commsKeepDays(db)):undefined;
+    const evidence=referee&&answer&&ending.verdict!=='NONE'?refereeLines(answer):lines?.map(one=>one.line);
+    const openFindings=evidence?.length?await sealHandoff(service.key,JSON.stringify(evidence),service.now(),commsKeepDays(db)):undefined;
     const kept={family:familyOf(job.harness),...(counted??{}),...(openFindings?{openFindings}:{}),...(ending.verdict==='SHIP'||ending.verdict==='FIX'?{ruling:ending.verdict}:{})};
     // Where the asker is told: its thread, or the build session that asked (review-place.ts, reviewSession), as mail that
     // starts that session's next job. That mail is the loop's wake-up on the review's end.
@@ -356,6 +395,7 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   const target=mergeTargetFor(a.change,a.head);
   const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id),loopStopCard(db,approvals.id)):undefined)).get();
   if(existing){
+    if(!a.why.startsWith(LOOP_STOPPED))approvalService(db,undefined,service.now).retainLoopEvidence(existing.id,loop.step);
     // Both preparations can pass admission before either writes. Keep each request's retry identity on the shared card.
     if(a.receiptKey)return approvalService(db,undefined,service.now).retainRequestReceipt(existing.id,a.receiptKey);
     return existing;
@@ -363,5 +403,5 @@ export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
   return db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
       project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
-      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`},undefined,false,a.why.startsWith(LOOP_STOPPED)));
+      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`},undefined,false,a.why.startsWith(LOOP_STOPPED),loop.step));
 }

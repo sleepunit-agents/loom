@@ -2,12 +2,12 @@
  * from the authenticated runner; installed callers use this directly. Nothing
  * here executes a process, opens credentials or invents another transport. */
 import { PAIR_THREAD } from './pair-thread.js';
-import { BUILD_ROLE, frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewSession, reviewBriefExpired, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
+import { BUILD_ROLE, frozenReview, jobMatchesConversation, reviewThread, reviewRequest, reviewSession, reviewBriefExpired, NO_SECOND_FAMILY, REVIEW_ROLE_CHANGED, REVIEW_PLACE_UNREADABLE, unrunnableReview } from '../core/conversations/review-place.js';
 import { familyOf, secondSeatFamilies } from '../core/conversations/review-loop.js';
-import { placeByFamily } from './review-families.js';
+import { placeByFamily, REVIEW_USAGE_WAIT_MS } from './review-families.js';
 import { handoffDeadline } from '../core/conversations/handoff-words.js';
 import { commsKeepDays } from '../core/data/comms-days.js';
-import {eligibleModels,rolePurpose,roleRevision,type WorkRole} from './work-roles.js';
+import {eligibleModels,frozenRoleRevision,matchesFrozenRole,rolePurpose,roleRevision,type WorkRole} from './work-roles.js';
 import { Threads } from '../core/conversations/threads.js';
 import { lateMailWaits } from '../core/conversations/index.js';
 import { describePlace, jobRoom, othersMail } from '../shared-place-mail.js';
@@ -56,7 +56,7 @@ export class Dispatcher {
   availableWorkRoles(agent:string,id?:string,frozen=false) {
     const boxes=frozen?new Set([...this.reviewBoxes].filter(box=>this.frozenReviewBoxes.has(box))):this.reviewBoxes;
     return this.workRoles.filter(role=>role.agent===agent && (id===undefined || role.id===id)).map(role=>({
-      id:role.id,description:role.description,revision:roleRevision(role),
+      id:role.id,description:role.description,revision:frozen?frozenRoleRevision(role):roleRevision(role),
       ...this.reviewAvailability(agent,eligibleModels(role,this.roles(),this.nativeHarnesses),boxes,jobPurpose({frozen,review:true,role},this.roles())),
     }));
   }
@@ -123,6 +123,8 @@ export class Dispatcher {
           if (firing?.status !== 'pending') continue;
           const { placement, decision } = decidePlacement(this.db, { agent: job.agent, now: at, roles: [],
             programBoxes: this.programBoxes, needs, prefers: job.prefers ?? [] });
+          if (!placement && JSON.stringify(job.placementDecision) !== JSON.stringify(decision))
+            this.db.update(jobs).set({ placementDecision: decision }).where(eq(jobs.id, job.id)).run();
           if (placement?.box !== box || !this.jobs.claim(job.id, box)) continue;
           this.db.update(jobs).set({ placementDecision: decision }).where(eq(jobs.id, job.id)).run();
           return { id: job.id, box, agent: job.agent, conversation: job.conversation, model: '', account: '',
@@ -147,7 +149,7 @@ export class Dispatcher {
         const frozen=review?.target;
         if (frozen && !this.frozenReviewBoxes.has(box)) continue;
         const selected=review?.role;
-        const workRole=selected && this.workRoles.find(role=>role.agent===job.agent && role.id===selected.id && roleRevision(role)===selected.revision);
+        const workRole=selected && this.workRoles.find(role=>role.agent===job.agent && role.id===selected.id && (frozen ? matchesFrozenRole(role,selected.revision) : roleRevision(role)===selected.revision));
         if(selected && !workRole){
           if(this.jobs.unplaceable(job.id,REVIEW_ROLE_CHANGED))ended?.push(job.id);
           continue;
@@ -186,7 +188,21 @@ export class Dispatcher {
           never=taken?[taken]:[];
         }
         const decide=(input:typeof candidates)=>decidePlacement(this.db,input);
-        const {placement,decision,signInBlocked,heldUntil}=pairing?.placement?pairing:families?.length?placeByFamily(decide,candidates,families,never):decide(candidates);
+        const {placement,decision,signInBlocked,heldUntil,readingFailed}=pairing?.placement?pairing:families?placeByFamily(decide,candidates,families,never):decide(candidates);
+        if (!placement) {
+          const exhausted = loop?.seat === 2 && never.length > 0 && candidates.roles.every(role => never.includes(familyOf(role.harness) ?? ''));
+          const reason = exhausted
+            ? `${NO_SECOND_FAMILY} in role ${selected!.id}. Tried ${families!.join(', ')}. Seat one used ${never.join(', ')}.`
+            : loop && readingFailed && Date.parse(at) - Date.parse(job.queuedAt) >= REVIEW_USAGE_WAIT_MS
+              ? `Review placement timed out after ${REVIEW_USAGE_WAIT_MS / 60_000} minutes in the queue because account usage could not be read.` : undefined;
+          const recorded = reason ? decision.map(entry => ({ ...entry, reason })) : decision;
+          if (JSON.stringify(job.placementDecision) !== JSON.stringify(recorded))
+            this.db.update(jobs).set({ placementDecision: recorded }).where(eq(jobs.id, job.id)).run();
+          if (reason) {
+            if (this.jobs.unplaceable(job.id, reason)) ended?.push(job.id);
+            continue;
+          }
+        }
         // A job on anybody else's word runs with loom's tools only, and a harness that always has a shell does
         // not run it. When every model the agent has is on such a harness, no machine will ever take the job:
         // it is ended now and says why. Any other job that cannot be placed waits, as before.

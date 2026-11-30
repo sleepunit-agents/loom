@@ -11,6 +11,9 @@
 import { familyOf } from '../core/conversations/review-loop.js';
 import type { decidePlacement } from './placement.js';
 
+// A failed account usage reading can hold a review seat for at most this long after queueing.
+export const REVIEW_USAGE_WAIT_MS = 15 * 60_000;
+
 type Decide = typeof decidePlacement;
 type Input = Parameters<Decide>[1];
 type Decision = ReturnType<Decide>;

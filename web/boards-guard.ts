@@ -83,6 +83,7 @@ const own = /^(access\.ts$|boards\/|pair\/|contexts\/(?:portrait\.tsx|portrait-p
 
 /** The server's files the page loads, each with why. `plain`: it must import nothing. */
 export const outside: ReadonlyMap<string, { plain?: true; why: string }> = new Map([
+  ['src/apps/loop-allowance.ts', { plain: true, why: 'the automatic review decision displayed on an approval card' }],
   ['src/core/boards/value-shape.ts', { plain: true, why: 'whether a typed name is a pasted secret value: the one test the page and boards.act use' }],
   ['src/core/hidden-characters.ts', { plain: true, why: 'the characters that reorder or hide a name: the one list the file brick\'s page and its download\'s name use' }],
   ['src/core/boards/bricks/kit.ts', { why: 'the bricks\' reference shapes (zod; value-shape.ts)' }],

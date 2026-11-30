@@ -1,3 +1,4 @@
+import { LOOP_ALLOWANCE } from '../../../../src/apps/loop-allowance';
 /** Every branch of how an approval is read and answered (./answering.ts), with no view over it. The board's brick
  * draws from these and adds no decision of its own. */
 import { afterEach, expect, it, vi } from 'vitest';
@@ -117,6 +118,7 @@ it('reads a command filed as a literal command as the full command, from the req
 it('reads who answered from the last allow or deny of this approval, in the record\'s own words where it was quoted', () => {
   const row = (seq: number, event: string, note: string, approval = 'a-1'): ApprovalRecord => ({ seq, at: base.askedAt, event, approval, agent: 'art', note });
   expect(approvalReading({ ...base, state: 'denied', decidedBy: 'sam' }, [], name)).toMatchObject({ answered: 'Answered by SAM', decision: undefined });
+  expect(approvalReading({ ...base, state: 'allowed' }, [row(2, 'allow', LOOP_ALLOWANCE)], name).answered).toBe('Answered by the review loop');
   const quoted = 'Allowed by sam through art, on their words: “Go ahead”';
   const records = [row(3, 'allow', quoted), row(1, 'request', ''), row(2, 'deny', 'sam'), row(9, 'deny', 'Denied by lee', 'a-2')];
   const r = approvalReading({ ...base, state: 'allowed', decidedBy: 'sam' }, records, name);

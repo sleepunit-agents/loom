@@ -343,6 +343,13 @@ describe('session', () => {
     expect(f.queries.filter((q) => q.query.includes('BrickSessionJob')).at(-1)).toMatchObject({ variables: { agent: 'art', id: 'j-1' }, options: { pause: false } });
     expect(JSON.stringify(tree!.toJSON())).toContain('Walk the fence line.');
   });
+  it.each(['running','done'])('sends a note when the session accepts mail with its latest job %s',async state=>{
+    data({BrickSession:live({jobs:[{...job,state}],cv:{agent:'art',venue:'handoff'},sessionAcceptsNotes:true})});
+    const {root}=await draw('session',{session:'cv-build'},'primary');
+    await act(async()=>root.findAllByType('textarea')[0].props.onChange({target:{value:'Please check the retry.'}}));
+    await act(async()=>root.findAllByType('form')[0].props.onSubmit({preventDefault(){}}));
+    expect(f.op).toHaveBeenCalledWith('conversation.sessionNote',{conversation:'cv-build',words:'Please check the retry.'});
+  });
   it('Stop asks first, then calls runtime.jobStop as a write-off and reports the act', async () => {
     data();
     f.op.mockImplementation(async () => { expect(acted).not.toHaveBeenCalled(); });

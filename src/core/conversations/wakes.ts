@@ -80,7 +80,7 @@ export function memberChain(db: DataDatabase, cv: Pick<typeof conversations.$inf
   for (const row of rows) {
     const chain = parse(row);
     if (!chain || row.onWordKind !== 'member' || row.onWord !== member || !anchored(db, chain, member)) return undefined;
-    if (cv.venue === 'handoff' && (row.source !== 'handoff' || row.fromKind !== 'agent')) return undefined;
+    if (cv.venue === 'handoff' && (row.source !== 'handoff' || !(row.fromKind === 'agent' || row.fromKind === 'person' && row.fromId === member))) return undefined;
     if (!found || chain.chain.length > found.chain.length) found = chain;
   }
   return found;

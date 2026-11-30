@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { householdId, slug } from '../slug.js';
+import { SHA256_HEX } from '../core/sha256-hex.js';
 import { lineName } from '../core/line-name.js';
 import type { ModelPurpose, ModelRole } from './placement.js';
 import { familyOf } from '../core/conversations/review-loop.js';
@@ -19,6 +20,45 @@ export function roleRevision(role: WorkRole) {
   const selectors = (values: string[]) => [...new Set(values)].sort();
   const {agent, id, description, models, providers} = role;
   return createHash('sha256').update(JSON.stringify([agent, id, description, selectors(models), selectors(providers), ...(role.tags ? [selectors(role.tags)] : [])])).digest('hex');
+}
+export function frozenRoleRevision(role: WorkRole) {
+  return JSON.stringify([roleRevision(role), [...new Set(role.models)].sort()]);
+}
+
+/** A frozen review keeps its role while that role gains models. Earlier releases kept just the
+ * hash. Check possible prior model sets without allowing a large catalog to stall dispatch. */
+export function matchesFrozenRole(role: WorkRole, revision: string) {
+  const withModels = (models: string[]) => roleRevision({ ...role, models });
+  if (SHA256_HEX.test(revision)) {
+    const models = [...new Set(role.models)];
+    if (withModels(models) === revision) return true;
+    // Preserve the cheap path for a long list with additions at the end.
+    if (models.some((_, index) => withModels(models.slice(0, index)) === revision)) return true;
+    // Legacy hashes carry no selectors. Try the smallest changes first. At the catalog
+    // maximum (32 models), an exhaustive negative lookup would take 2^32 hashes.
+    let remaining = 4096;
+    const omitted = new Set<number>();
+    function matchesSubset(start: number, count: number): boolean {
+      if (count === 0) {
+        remaining--;
+        return withModels(models.filter((_, index) => !omitted.has(index))) === revision;
+      }
+      for (let i = start; i <= models.length - count && remaining > 0; i++) {
+        omitted.add(i);
+        if (matchesSubset(i + 1, count - 1)) return true;
+        omitted.delete(i);
+      }
+      return false;
+    }
+    for (let count = 1; count < models.length && remaining > 0; count++) {
+      if (matchesSubset(0, count)) return true;
+    }
+    return false;
+  }
+  try {
+    const [prior, models] = JSON.parse(revision);
+    return Array.isArray(models) && models.every(model => role.models.includes(model)) && withModels(models) === prior;
+  } catch { return false; }
 }
 export function eligibleModels(role: WorkRole, catalog: readonly ModelRole[], native: ReadonlySet<string>) {
   return catalog.filter(model => native.has(model.harness) &&

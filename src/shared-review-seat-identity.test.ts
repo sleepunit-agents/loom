@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {fileLoopApproval} from './core/conversations/review-result.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
@@ -278,10 +279,18 @@ it('answers an exact retry of a request filed before the upgrade, both seats, fr
  const seen:string[]=[];
  vi.spyOn(f.root.services.comms!.key,'hash').mockImplementation(text=>{seen.push(text);return 'keyed:'+text;});
  const items=[receipt.item,receipt.second.item];
+ const original=f.db.select().from(s.inbox).where(eq(s.inbox.id,items[0])).get()!.reviewRequestHash;
  for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:'unrelated'}).where(eq(s.inbox.id,item)).run();
  expect((await f.ask({tier:'high',clientId:'legacy-original'},'legacy-capture')).status).toBe(409);
  // The request's own text, as the receipt check digests it (not the operation's call-id digest).
  const text=seen.find(one=>one.startsWith('{"clientId":"legacy-original"'))!;expect(text).toBeDefined();
+ const digest=(parent:string)=>createHash('sha256').update(JSON.stringify(['loom-review-request-v2',parent,JSON.parse(text)])).digest('hex');
+ expect(original).toBe(digest('build-job'));
+ f.db.update(s.inbox).set({reviewRequestHash:digest('another-job')}).where(eq(s.inbox.id,items[0])).run();
+ expect((await f.ask({tier:'high',clientId:'legacy-original'},'foreign-digest')).status).toBe(409);
+ const unscoped=createHash('sha256').update('loom-review-request-v1\0'+text).digest('hex');
+ for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:unscoped}).where(eq(s.inbox.id,item)).run();
+ expect((await f.ask({tier:'high',clientId:'legacy-original'},'unscoped-retry')).status).toBe(200);
  for(const item of items)f.db.update(s.inbox).set({reviewRequestHash:'keyed:'+text}).where(eq(s.inbox.id,item)).run();
  const retry=await f.ask({tier:'high',clientId:'legacy-original'},'legacy-retry');
  expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);expect((await retry.json()).value).toEqual(receipt);

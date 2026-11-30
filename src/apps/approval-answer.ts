@@ -23,7 +23,7 @@ export function loopStopCard(db:DataDatabase,id:string|typeof approvals.id){
   .where(and(eq(approvalRecord.approval,id),eq(approvalRecord.event,'request'),eq(approvalRecord.note,loopStopRecord))));
 }
 /** What an automatic merge allowance by the review loop records as its basis (shared-work-body.ts, approvals.request). */
-export const LOOP_ALLOWANCE='Review loop permits this exact head on the owner’s word';
+export { LOOP_ALLOWANCE } from './loop-allowance.js';
 /** Whether an allowed card is loom's own, not an owner's answer: the review loop's allowance, or a standing rule's.
  * Neither lifts an owner's denial; only an owner's explicit answer does. */
 export function automaticAllowance(card:{decidedBy:string|null}):boolean{

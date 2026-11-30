@@ -7,6 +7,7 @@
  *
  * A drawn control is not authority: `approvals.answer` rechecks every answer (src/shared-work-commands.ts). */
 import { useRef, useState } from 'react';
+import { loopAnswered } from '../../../../src/apps/loop-allowance';
 import { shellCommandRecord } from '../../../../src/apps/shell-command-record';
 import { approvalTitle, kindWord, quotedDecision, type Approval, type Record as ApprovalRecord } from './model';
 
@@ -113,7 +114,7 @@ export function approvalReading(a: Approval, records: readonly ApprovalRecord[],
     /** The stored details, where nothing above already says them. */
     details: !household && !shell && !options.change && a.details ? a.details : '',
     /** Who answered, in the record's own words where the answer was quoted from a conversation. */
-    answered: a.decidedBy ? quotedDecision(decision) ?? `Answered by ${name(a.decidedBy)}` : '',
+    answered: a.decidedBy ? quotedDecision(decision) ?? `Answered by ${name(a.decidedBy)}` : loopAnswered(decision) ? 'Answered by the review loop' : '',
   };
 }
 export type ApprovalReading = ReturnType<typeof approvalReading>;

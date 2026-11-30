@@ -1,8 +1,10 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull, like, or, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { COMMIT } from '../../apps/merge-target.js';
-import { conversations, jobs, threads } from '../data/schema.js';
+import { jobUnended } from '../data/job-states.js';
+import { changeReviewRounds, conversations, inbox, jobs, threads } from '../data/schema.js';
 
+export const NO_SECOND_FAMILY = 'No eligible family for the second review seat';
 export const REVIEW_ROLE_CHANGED = 'The requested work role changed or was removed.';
 export const reviewBriefExpired = (cv: {handoffNotBefore: string | null}) =>
   cv.handoffNotBefore ? 'The scheduled handoff brief expired.' : 'The handoff brief expired.';
@@ -132,4 +134,30 @@ export function reviewSession(db: DataDatabase, cv: typeof conversations.$inferS
   const asked = origin && reviewRequest(origin.cv);
   if (origin && asked && !asked.target && asked.role?.id === BUILD_ROLE && jobMatchesConversation(origin, origin.cv) && origin.cv.agent === cv.agent &&
       origin.cv.project === cv.project && origin.cv.member === cv.member && origin.cv.direct === cv.direct) return origin.cv;
+}
+
+/** A note can reach a running session with an originating member thread. Frozen reviews stay isolated. */
+export function acceptsSessionNotes(db:DataDatabase,cv:typeof conversations.$inferSelect){
+  const request=reviewRequest(cv);
+  return !!request&&!request.target&&!!reviewThread(db,cv);
+}
+
+/** Anchor the trace to the current turn, or the last build turn while its review or verdict mail is pending. */
+export function sessionNoteJob(db:DataDatabase,cv:typeof conversations.$inferSelect){
+  const latest=db.select({id:jobs.id,state:jobs.state}).from(jobs).where(eq(jobs.conversation,cv.id))
+    .orderBy(desc(jobs.queuedAt),desc(sql`jobs.rowid`)).limit(1).get();
+  if(!latest || jobUnended(latest.state))return latest;
+  if(reviewRequest(cv)?.role?.id!==BUILD_ROLE)return;
+  const verdict=db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,cv.id),eq(inbox.toKind,'agent'),
+    eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),like(inbox.sourceId,'review:%'),eq(inbox.state,'waiting'),isNull(inbox.job))).get();
+  if(verdict)return latest;
+  // The brief reserves the round before a reviewer has a job. Once placed, its round stays pending until filed.
+  const reviews=db.select({child:conversations}).from(conversations)
+    .innerJoin(inbox,eq(inbox.conversation,conversations.id))
+    .leftJoin(jobs,eq(jobs.conversation,conversations.id))
+    .leftJoin(changeReviewRounds,eq(changeReviewRounds.job,jobs.id))
+    .where(and(eq(conversations.agent,cv.agent),eq(conversations.venue,'handoff'),eq(inbox.source,'handoff'),
+      or(and(isNull(jobs.id),eq(inbox.state,'waiting'),isNull(inbox.job)),
+        and(sql`${changeReviewRounds.job} is not null`,isNull(changeReviewRounds.completedAt))))).all();
+  if(reviews.some(({child})=>reviewSession(db,child)?.id===cv.id))return latest;
 }

@@ -2151,7 +2151,21 @@ tickets, as for a handoff. `target.head`, with a pull request, is the head the
 asker means; one that is not loom's last read of it is refused. `notes` is only
 for a referee ("The review loop", below). The receipt is `{conversation, item,
 commit, base}`, and for a pull request also the loop's `kind` and `step`, and
-`second` for a high tier's second reviewer.
+`second` for a high tier's second reviewer. Ordinary loop rounds touching approvals,
+permissions, sign-in, credentials, migrations or review-loop code are high tier.
+Loom also requests both seats when it lacks a complete file list. A promotion
+from medium returns `tier: "high"` and a reason, including on an exact retry.
+
+The originating coordinator can send `conversation.sessionNote` with
+`{conversation, words}` to a running handed-off session. A member who can see
+the session can send a note from its brick. The session receives the note as
+quoted mail, and its trace retains the note. A build can also receive a note between turns while its review or verdict mail is pending. Frozen reviewers take no notes.
+A continuing build reads earlier rounds of its own change through
+`conversation.reviewHistory`, with `{change: "github:owner/repo#7"}`. For its
+member and project, this returns the retained contract, family, verdict,
+finding lines and referee rulings. When the loop asks for owner approval,
+the approval and pull bricks show the referee rulings and latest review’s
+finding lines to owners who may read the card.
 
 - **Which commits.** A pull request must be one the asker may read. A commit is
   reviewed only in a repository of a pull request the asker may read, the agent's
@@ -2368,14 +2382,14 @@ session may merge. Each rule, and why it is so:
   have. A failed usage reading is a wait for the same reason (t-2450, round-4
   referee of #2398): the family's account is there and signed in, only loom cannot
   count its room until the next reading, and skipping it fell to the author's own
-  family.
+  family. A seat still blocked by a failed usage reading after 15 minutes in the queue ends with the reason in its result.
 - **A high tier is two reviewers.** `tier: "high"` opens two reviews of the same
   commit and brief (the second under `<clientId>#2`, returned as `second`). The
   second waits until the first seat's job is formed and placed, then tries a family
   that is neither the author's nor the first's; when only two families are signed
   in, a fresh body of the author's family (`secondSeatFamilies`). It never takes the
   first seat's family, not even as the fallback when no family in its order is
-  workable: then it waits. *Why:* Jonathan's rulings (2026-11-28): with two
+  workable. If the role has no model outside the first seat's family, Loom records the families and role on the second job and completes the round using the first seat's verdict. A queued frozen review can use models subsequently added to its role. *Why:* Jonathan's rulings (2026-11-28): with two
   families, the second reviewer is a fresh body of the author's family, which shares
   no context with the author, rather than a second look by the same family as the
   first; and (round 1) a second seat placed before the first is formed does not know
@@ -2547,6 +2561,9 @@ session may merge. Each rule, and why it is so:
   (credentials, permission rules) follow point 5: they may merge on the loop and
   wait for Art's or Jonathan's go before they are installed, which loom does not
   enforce here.
+- When a build turn ends after receiving a BLOCKING round without asking for its
+  successor, Loom flags the member. The notice identifies the change and the missing
+  review or referee. When a change closes or merges, its pending merge cards are withdrawn.
 - **Shown on the pull brick.** Every round, the referee's included, is a row of
   "Loom's reviews" with its session chip, the reviewer's family and loom's count;
   a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No

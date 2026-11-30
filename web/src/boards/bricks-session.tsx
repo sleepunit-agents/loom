@@ -21,8 +21,8 @@ const lasted = (from: string, to: number) => { const m = Math.max(0, Math.round(
  * and its final report once there is one (the server's sessionReport read); and why it failed, where it did. */
 export function Session({ params, form, act, raise }: BodyProps) {
   const conversation = words(params.session);
-  const read = useDataQuery<{ jobs: SessionJob[]; cv: { agent: string; label: string | null; venue: string } | null }>(
-    'query BrickSession($c:String!){jobs:conversationJobUsage(conversation:$c){id title state queuedAt usage{model harness tools{name count}}} cv:conversationsSingle(where:{id:{eq:$c}}){agent label venue}}',
+  const read = useDataQuery<{ jobs: SessionJob[]; sessionAcceptsNotes:boolean; cv: { agent: string; label: string | null; venue: string } | null }>(
+    'query BrickSession($c:String!){sessionAcceptsNotes(conversation:$c) jobs:conversationJobUsage(conversation:$c){id title state queuedAt usage{model harness tools{name count}}} cv:conversationsSingle(where:{id:{eq:$c}}){agent label venue}}',
     { c: conversation }, { keep: true });
   const job = [...(read.data?.jobs ?? [])].sort((a, b) => a.queuedAt.localeCompare(b.queuedAt)).at(-1);
   const agent = read.data?.cv?.agent ?? '';
@@ -34,6 +34,7 @@ export function Session({ params, form, act, raise }: BodyProps) {
     { agent, id: job?.id ?? '' }, { keep: true, pause: !agent || !job || form !== 'primary' });
   const own = useOwnFlag(job?.state, raise, (was, now) => (!running(was) ? null : now === 'done' ? 'Finished' : now === 'stopped' ? 'Stopped' : running(now) ? null : 'Failed'));
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [note,setNote]=useState(''), [sent,setSent]=useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
   if (read.status === 'loading') return <Loading />;
@@ -82,6 +83,16 @@ export function Session({ params, form, act, raise }: BodyProps) {
         </Section>
       )}
       {!big && handoff && <SessionLatestStep conversation={conversation} job={job.id} />}
+      {big && read.data?.sessionAcceptsNotes && <form onSubmit={async e=>{
+        e.preventDefault(); if(!note.trim() || busy)return;
+        setBusy(true);setError('');setSent(false);
+        try { await memberOperation('conversation.sessionNote',{conversation,words:note});setNote('');setSent(true); }
+        catch { setError('The note could not be delivered.'); }
+        finally { setBusy(false); }
+      }}>
+        <label>Note to this session<textarea value={note} disabled={busy} onChange={e=>{setNote(e.target.value);setSent(false);}} /></label>
+        <button disabled={busy||!note.trim()}>Send note</button>{sent && <span role="status">Note delivered.</span>}
+      </form>}
       {running(job.state) && <div className="board-actions"><Confirm ask="Stop…" yes="Stop this session" no="Keep it running" busy={busy} act={stop} /></div>}
       <Problem>{error}</Problem>
     </>

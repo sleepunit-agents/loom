@@ -5,7 +5,7 @@ import { legacyStepWords, legacyToolCard } from './legacy-tool-card.js';
 import { archivedQuestionsField } from './archived-questions.js';
 import { readAll } from '../data/execution.js';
 import { readCommsFolders, readCommsThreads, readThreadUnread, readCommsRefs, readCommsPage, readCommsSet, readCommsByClientId, type CommsReadSet } from '../data/comms-read.js';
-import { reviewParent } from './review-place.js';
+import { acceptsSessionNotes, sessionNoteJob, reviewParent } from './review-place.js';
 import { selectedQueryFields } from '../data/queries.js';
 import { readCommsHome } from '../data/comms-home.js';
 import { wordsDeadline, wordsKept } from './retention.js';
@@ -85,6 +85,12 @@ export class CommsQueries {
    * null as a session with no report yet. Three statements, each on a key: the child conversation by id, the
    * parent job by id joined to its conversation's one thread (threads_conversation_unique), and the reply by
    * messages_client_id_unique. The client id names the child, so another session's reply never matches. */
+  acceptsNotes(viewer:Viewer,id:string){
+    if(viewer.kind!=='member')return false;
+    const child=this.db.select().from(conversations).where(and(eq(conversations.id,id),this.allowed(viewer))).get();
+    return !!child&&acceptsSessionNotes(this.db,child)&&!!sessionNoteJob(this.db,child);
+  }
+
   sessionReport(viewer: Viewer, conversation: string) {
     const cv = this.db.select({ venue: conversations.venue, place: conversations.place, agent: conversations.agent }).from(conversations).where(eq(conversations.id, conversation)).get();
     const parent = cv && reviewParent(cv);
@@ -224,6 +230,7 @@ export function commsQueryFields(service: CommsQueries): GraphQLFieldConfigMap<u
     commsThreads: { type: many(thread), args: { search: { type: GraphQLString }, member: { type: GraphQLString }, agent: { type: GraphQLString }, archived: { type: GraphQLBoolean }, limit: { type: GraphQLInt }, offset: { type: GraphQLInt } }, resolve: (_row, args, context) => service.list(context.viewer, args) },
     commsThread: { type: thread, args: { id }, resolve: (_row, args, context) => service.thread(context.viewer, args.id) },
     commsMessages: { type: many(message), args: { thread: id, beforeSeq: { type: GraphQLInt }, limit: { type: GraphQLInt, defaultValue: 50 } }, resolve:(_row,args,context,info)=>service.projectMessages(context.viewer,service.messages(context.viewer,args.thread,args.beforeSeq??undefined,args.limit),info,until=>keepReadUntil(context,until)) },
+    sessionAcceptsNotes:{type:GraphQLBoolean,args:{conversation:id},resolve:(_,args,ctx)=>service.acceptsNotes(ctx.viewer,args.conversation)},
     sessionReport: { type: message, args: { conversation: id }, description: 'A handed-off session\'s final report, read as a message of its originating thread; null for anybody who may not read that thread, and when there is none yet.',
       resolve: async (_row, args, context, info) => { const row = service.sessionReport(context.viewer, args.conversation); return row ? (await service.projectMessages(context.viewer, [row], info, until => keepReadUntil(context, until)))[0] ?? null : null; } },
     commsRefs: { type: many(ref), args: { thread: id, limit: { type: GraphQLInt, defaultValue: 100 } }, resolve: (_row, args, context) => service.refs(context.viewer, args.thread, args.limit) },
