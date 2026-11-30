@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNotNull, like } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { approvals, changeChecks, changes, conversations, inbox, inboxRefs, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
-import { frozenReview, reviewRequest, reviewThread } from './review-place.js';
+import { frozenReview, jobMatchesConversation, reviewRequest, reviewThread } from './review-place.js';
 import { COMMIT, parseMergeTarget } from '../../apps/merge-target.js';
 import { appendThreadMessage } from './message-store.js';
 import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/triggers.js';
@@ -305,13 +305,42 @@ export function setHandoffWatch(db: DataDatabase, at: string, parent: Pick<typeo
 export const approvalWatchId = (approval: string): string =>
   'wake-' + createHash('sha256').update('approval\0' + approval).digest('hex').slice(0, 32);
 
+/** Role handoffs name their parent in a review place. A peer-agent handoff names the sending job
+ * directly. Only a private Loom thread can send a peer brief on a member's chain (handoff.ts). */
+export function approvalHandoffThread(db: DataDatabase, cv: typeof conversations.$inferSelect, chain?: Chain) {
+  if (cv.venue !== 'handoff' || !cv.member || !chain || chain.chain.at(-1) !== cv.id || !anchored(db, chain, cv.member)) return;
+  if (reviewRequest(cv)) {
+    const brief = briefChain(db, cv.id), word = briefWord(db, cv.id);
+    if (frozenReview(cv) || !brief || word?.kind !== 'member' || word.id !== cv.member || brief.startedAt !== chain.startedAt ||
+        !brief.chain.every((id, i) => id === chain.chain[i])) return;
+    return reviewThread(db, cv);
+  }
+  const origin = db.select({ job: { id: jobs.id, agent: jobs.agent, member: jobs.member, project: jobs.project },
+    cv: conversations, thread: threads }).from(jobs)
+    .innerJoin(conversations, eq(conversations.id, jobs.conversation)).innerJoin(threads, eq(threads.conversation, conversations.id))
+    .where(eq(jobs.id, cv.place)).get();
+  if (!origin || origin.cv.venue !== 'loom' || origin.thread.archivedAt || !jobMatchesConversation(origin.job, origin.cv) ||
+      origin.cv.member !== cv.member || origin.cv.project !== cv.project || origin.cv.direct !== cv.direct || origin.cv.agent === cv.agent) return;
+  // One sending job may leave several briefs in the same peer conversation. Match the actual member chain and receipt.
+  const briefs = db.select({ sourceId: inbox.sourceId, chain: inbox.chain, chainStartedAt: inbox.chainStartedAt }).from(inbox)
+    .where(and(eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), eq(inbox.toKind, 'agent'), eq(inbox.to, cv.agent),
+      eq(inbox.fromKind, 'agent'), eq(inbox.fromId, origin.cv.agent), eq(inbox.onWordKind, 'member'), eq(inbox.onWord, cv.member),
+      eq(inbox.chainStartedAt, chain.startedAt))).all();
+  for (const row of briefs) {
+    const brief = parse(row);
+    if (!brief || brief.chain.at(-1) !== origin.cv.id || !brief.chain.every((id, i) => id === chain.chain[i])) continue;
+    try {
+      const receipt: unknown = JSON.parse(row.sourceId ?? 'null');
+      if (Array.isArray(receipt) && receipt.length === 2 && receipt[0] === origin.job.id && typeof receipt[1] === 'string') return origin.thread;
+    } catch { /* A handoff note with a different source is not this job's brief. */ }
+  }
+}
+
 /** Called in the transaction that records an ask. The chain already includes the asking conversation. */
 export function setApprovalWatch(db: DataDatabase, at: string, cv: typeof conversations.$inferSelect, approval: string, chain?: Chain): void {
   if (!cv.member || !chain || chain.chain.at(-1) !== cv.id || !anchored(db, chain, cv.member)) return;
   if (cv.venue === 'handoff') {
-    const brief = briefChain(db, cv.id), word = briefWord(db, cv.id);
-    if (!brief || word?.kind !== 'member' || word.id !== cv.member || brief.startedAt !== chain.startedAt ||
-        !brief.chain.every((id, i) => id === chain.chain[i]) || frozenReview(cv) || !reviewThread(db, cv)) return;
+    if (!approvalHandoffThread(db, cv, chain)) return;
   } else if (cv.venue !== 'loom') return;
   const id = approvalWatchId(approval);
   if (db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, id)).get()) return;
