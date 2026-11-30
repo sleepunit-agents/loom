@@ -25,9 +25,37 @@ export function installFileIdentities(home,databasePath){
   return Object.fromEntries(Object.entries(paths).map(([key,path])=>[key,fileId(path)]));
 }
 
-export async function requireSquashCommit(git,target) {
+// The last commit of a multi-commit rebase has one parent too. GitHub's ref
+// update records what next pointed at immediately before the entire PR landed.
+export async function mergeActivityBase(target,run=installCommand) {
+  const query='repos/sleepunit-agents/loom/activity?ref=refs%2Fheads%2Fnext&per_page=100&activity_type=pr_merge';
+  const seen=new Set();
+  const deadline=performance.now()+60_000;
+  let cursor='';
+  while(!seen.has(cursor)) {
+    seen.add(cursor);
+    const timeoutMs=Math.ceil(deadline-performance.now());
+    if(timeoutMs<1)break;
+    const endpoint=query+(cursor?'&after='+encodeURIComponent(cursor):'');
+    const raw=await run('gh',['api','--include',endpoint],{timeoutMs});
+    const split=/\r?\n\r?\n/.exec(raw);
+    if(!split)throw Error('Missing GitHub ref activity headers');
+    const headers=raw.slice(0,split.index);
+    const rows=JSON.parse(raw.slice(split.index+split[0].length));
+    const match=rows.find(row=>row.after===target && row.ref==='refs/heads/next' && row.activity_type==='pr_merge');
+    if(match && sha(match.before))return match.before;
+    const next=/<([^>]+)>;\s*rel="next"/i.exec(headers);
+    if(!next)break;
+    cursor=new URL(next[1]).searchParams.get('after');
+    if(!cursor)break;
+  }
+  throw Error('GitHub has not confirmed the PR merge ref update on next');
+}
+
+export async function requireSquashCommit(git,target,readBase=mergeActivityBase) {
   const [commit,...parents]=(await git('rev-list','--parents','-n','1',target)).split(/\s+/);
-  if(commit!==target || parents.length!==1 || !sha(parents[0]))throw Error('Expected a single-parent squash commit on next');
+  if(commit!==target || parents.length!==1 || !sha(parents[0]) || parents[0]!==await readBase(target))
+    throw Error('Expected the PR merge to add a single squash commit to next');
 }
 
 async function checkoutTarget(repository,target,checkout,before){

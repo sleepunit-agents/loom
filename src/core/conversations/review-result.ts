@@ -75,7 +75,7 @@ export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>
 
 /** What loom files on the change when a round's end makes the loop an owner's question (review-loop.ts): a merge
  * approval for the head, asked from the conversation that asked for the round. */
-const installBeforeMerge = ' When authorized to install this change into the household, call conversation.installAfterMerge with the PR number and full reviewed head before merging into next. Wait until the receipt’s UTC mergeNotBefore instant before issuing the exact-head merge.';
+const installBeforeMerge = ' When authorized to install this change into the household, call conversation.installAfterMerge with the PR number and full reviewed head before merging into next. Wait until the receipt’s UTC mergeNotBefore instant before issuing the exact-head merge. Use GitHub’s squash method with --squash and --match-head-commit set to the full reviewed SHA.';
 type LoopApproval = { change: string; head: string; why: string; details: string; receiptKey?: string };
 /** What the asking session is told of the loop once this round is filed, in loom's words, and what loom files with it.
  * `filing`: this round's job and finding lines, which a referee's list must hold though they are not stored yet. */
