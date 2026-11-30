@@ -78,7 +78,10 @@ export async function startSharedHolder(directory:string,clock:Clock,options:{no
     // The new child takes calls only once its fingerprint key is proven the first one's: until then every
     // call waits on this start, and a child that fails it is retired, never sent a call. It becomes `current`
     // either way, so that the next start, and close, join it at its OS close.
-    const next=launch(directory,clock);startedAt=clock.now();
+    // The attempt counts from here, so a fork that throws (EAGAIN under load) waits like any failed start.
+    startedAt=clock.now();
+    let next:Child;
+    try{next=launch(directory,clock);}catch{failedStarts=Math.min(failedStarts+1,16);throw failed();}
     const refuse=()=>{next.retire();current=next;failedStarts=Math.min(failedStarts+1,16);return failed();};
     let fresh:Uint8Array|undefined;
     try{fresh=await next.client.ready;}catch{throw refuse();}

@@ -102,3 +102,22 @@ it('sends no call to a fresh holder before its key is checked, nor to one whose 
  expect(Buffer.from(await third).toString()).toBe('value-bytes');
  expect(reads).toEqual([2]);
 });
+it('a fork that throws counts as a failed start and waits before the next',async()=>{
+ const clock=new FakeClock(),pairs:ReturnType<typeof holderChannelPair>[]=[];let throwing=false;
+ vi.mocked(fork).mockImplementation((()=>{
+  if(throwing)throw Object.assign(Error('spawn EAGAIN'),{code:'EAGAIN'});
+  const pair=holderChannelPair();pairs.push(pair);Object.assign(pair.parent,{kill:vi.fn(()=>true)});
+  queueMicrotask(()=>pair.child.send({op:'ready',key:Buffer.alloc(32,3)},()=>{}));
+  return pair.parent as unknown as ReturnType<typeof fork>;
+ }) as unknown as typeof fork);
+ const owner=await startSharedHolder('/private/home/secret-holder',clock);
+ const stalled=expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');clock.advance(5000);await stalled;
+ pairs[0].parent.emit('close',null,'SIGKILL');clock.advance(1000);
+ throwing=true;
+ await expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');
+ expect(fork).toHaveBeenCalledTimes(2);
+ // At once, and a second later, are both too soon after a start that failed.
+ await expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');
+ clock.advance(1000);await expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');
+ expect(fork).toHaveBeenCalledTimes(2);
+});

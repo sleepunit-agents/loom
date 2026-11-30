@@ -455,3 +455,11 @@ it('says storage, not denied, when the database fails before a read, and never w
  expect(lines.join('\n').split('\n').filter(line=>line.startsWith('loom: forged'))).toEqual([]);
  expect(read).not.toHaveBeenCalled();
 });
+it('says storage when the grant check cannot be answered by the database during the read',async()=>{
+ const f=fixture();f.grant();const lines:string[]=[];
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read:vi.fn(async()=>Buffer.from('PRIVATE_SOURCE_VALUE'))},write=>f.root.writes.run(write).value,{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ const grantFor=engine.requests.grantFor.bind(engine.requests);let calls=0;
+ vi.spyOn(engine.requests,'grantFor').mockImplementation((...args)=>{if(++calls>1)throw Error('database stalled');return grantFor(...args);});
+ await expect(engine.dispatch({job:'body',secret:'TOKEN',attempt:'grant-stall',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow();
+ expect(lines.at(-1)).toMatch(/failed: storage$/);
+});

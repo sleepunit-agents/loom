@@ -76,7 +76,10 @@ export class SecretPrivateInputs {
   if(!found)throw refuse('no-job','denied');
   const target=found;
   const id=secretUseId(target.agent,target.id,input.attempt);
-  const permitted=()=>this.available(current)&&this.db.select({agent:jobs.agent}).from(jobs).where(eq(jobs.id,target.id)).get()?.agent===target.agent&&!!this.requests.grantFor(input.secret,target.agent,target.id,input.request,input.standing())
+  // A grant check the database could not answer is storage's failure, not a refusal (stalled, below).
+  let stalled=false;
+  const permitted=()=>{try{return allowed();}catch(error){stalled=true;throw error;}};
+  const allowed=()=>this.available(current)&&this.db.select({agent:jobs.agent}).from(jobs).where(eq(jobs.id,target.id)).get()?.agent===target.agent&&!!this.requests.grantFor(input.secret,target.agent,target.id,input.request,input.standing())
    &&!this.db.select({id:secretWriteJournal.id}).from(secretWriteJournal).where(and(eq(secretWriteJournal.secret,input.secret),eq(secretWriteJournal.state,'prepared'))).get();
   let why:FailedUse|undefined;
   try{this.commit(()=>{
@@ -113,7 +116,7 @@ export class SecretPrivateInputs {
    // no bytes escaped. Started/failed/released IDs never dispatch again.
    // The reason is logged even when the audit row cannot be written: an IO stall can take both at once.
    try{this.commit(()=>this.db.update(secretUses).set({state:'failed'}).where(and(eq(secretUses.id,id),eq(secretUses.state,'started'))).run());}
-   finally{this.failedUse(input,id,reason);}
+   finally{this.failedUse(input,id,stalled?'storage':reason);}
    throw failed();
   }finally{expired=true;cancel();if(owned){owned.fill(0);this.bytes.delete(owned);}}
  }

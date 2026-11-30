@@ -687,7 +687,7 @@ function inputRun(f: ReturnType<typeof fixture>, step = 1000) {
     f.comms.send({ toKind: 'agent', to: 'art', conversation: c.id, source: 'trigger', fromKind: 'agent', fromId: 'art', words: 'Hello' });
     const job = f.runtime.admit(c.id)!; expect(f.runtime.claim(job.id, 'worker')).toBeDefined(); return job.id;
   };
-  const end = (exitCode: number, exitBy: 'worker' | 'body') => { const id = start(); if (exitBy === 'body') f.runtime.started(id, 'worker', 'image'); f.tick(step); f.runtime.finish(id, 'worker', exitCode, '', exitBy); };
+  const end = (exitCode: number, exitBy: 'worker' | 'body' | 'runner') => { const id = start(); if (exitBy === 'body') f.runtime.started(id, 'worker', 'image'); f.tick(step); f.runtime.finish(id, 'worker', exitCode, '', exitBy); };
   const input = () => end(WORKER_EXIT.input, 'worker');
   const notices = () => f.db.select().from(inbox).where(eq(inbox.source, 'notice')).all().filter(row => row.sourceId?.startsWith(INPUT_FAILURE_NOTICE));
   return { end, input, notices };
@@ -747,4 +747,34 @@ it('counts the run in the order jobs end, even when they end in the same millise
   expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
   r.end(WORKER_EXIT.release, 'worker');
   expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
+});
+it('a program runner exit or a killed body ends the run: both got past their inputs', () => {
+  for (const [code, by] of [[1, 'runner'], [WORKER_EXIT.killed, 'worker']] as const) {
+    const f = fixture(), r = inputRun(f);
+    for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+    r.end(code, by); r.input();
+    expect(r.notices()).toEqual([]);
+  }
+});
+it('an end whose transaction was undone does not move the run, a success or a failure', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  // A success, and then an input failure, each ended in a transaction that is then undone.
+  for (const [code, by] of [[0, 'body'], [WORKER_EXIT.input, 'worker']] as const)
+    expect(() => f.db.transaction(() => { r.end(code, by); throw Error('undone'); })).toThrow('undone');
+  expect(r.notices()).toEqual([]);
+  // The third committed failure in a row raises it.
+  r.input();
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+});
+it('a dismissed notice is not sent again in the same outage, and the next outage gets a new one', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  f.db.update(inbox).set({ state: 'done' }).where(eq(inbox.sourceId, INPUT_FAILURE_NOTICE)).run();
+  r.input(); r.input();
+  expect(r.notices()).toHaveLength(1);
+  r.end(0, 'body');
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices().filter(row => row.state === 'waiting')).toHaveLength(1);
+  expect(r.notices()).toHaveLength(2);
 });
