@@ -81,10 +81,10 @@ export const workerConfigSchema = z.object({
     .refine(ids => new Set(ids).size === ids.length).optional(),
   watchPaths: z.array(z.string().refine(watchedPath)).max(WATCHED_PATHS_MAX - 2).optional(),
   accountUsage: z.object({ readers: z.array(accountCommand).min(1).max(32), intervalMs: z.number().int().min(1_000).max(3_600_000).optional() }).strict().optional(),
-  /** Sign-ins asked for through loom: one program per provider, run on this machine with a private directory
+  /** Sign-ins asked for through loom: a provider-wide program or programs scoped to accounts, run with a private directory
    * as its last argument (see account-signin-relay.ts). Without this the worker takes no sign-in requests.
    * This is the one way a worker signs an account in. */
-  accountSignIn: z.object({ programs: z.array(z.object({ provider: z.string().trim().min(1), command }).strict()).min(1).max(32),
+  accountSignIn: z.object({ programs: z.array(z.object({ provider: z.string().trim().min(1), account: z.string().trim().min(1).max(200).optional(), command }).strict()).min(1).max(32),
     intervalMs: z.number().int().min(1_000).max(600_000).optional(), timeoutMs: z.number().int().min(10_000).max(RELAY_MS).optional() }).strict().optional(),
   container: z.object({ socket: z.string(), nestedSocket: z.string().optional(), protectedPaths: z.array(z.string()).optional(),
     runtime: z.enum(CONTAINER_RUNTIMES).optional(), podmanHelperSubid:podmanHelperSubid.optional(),
@@ -357,7 +357,10 @@ export async function workerProgram(input: {
     const signIns = signIn && remoteSignIn && poll(signIn.intervalMs ?? 10_000, signInFailureLine, async () => {
       const request = await remoteSignIn.next();
       if (!request || abort.signal.aborted) return;
-      const program = signIn.programs.find(entry => entry.provider === request.provider);
+      const forProvider = signIn.programs.filter(entry => entry.provider === request.provider);
+      // A legacy provider-wide command remains usable until this provider has an account-specific entry.
+      const program = forProvider.some(entry => entry.account !== undefined)
+        ? forProvider.find(entry => entry.account === request.account) : forProvider[0];
       if (!program) await remoteSignIn.done({ id: request.id, signedIn: false, why: 'no-program' });
       else await (input.relaySignIn ?? relaySignIn)(program.command, request, remoteSignIn, { signal: abort.signal, timeoutMs: signIn.timeoutMs });
     });

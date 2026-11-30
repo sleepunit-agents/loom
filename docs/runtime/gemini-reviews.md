@@ -4,7 +4,7 @@ The core house installs Google's Linux x86-64 agy 1.5.20 release. Its Housefile 
 
 ## Household setup
 
-Use the existing Google subscription's actual account ID in place of ACCOUNT. Provision two new directories owned by the worker, mode 0700, one for the sign-in helper's HOME and one for the household login mount. For example, with HOME at /home/art/.local/share/loom/agy-home and source at /home/art/.local/share/loom/logins/agy, create .gemini/antigravity-cli inside that dedicated HOME. Inside that subdirectory link antigravity-oauth-token to /home/art/.local/share/loom/logins/agy/antigravity-oauth-token. Leave the target absent until the owner signs in. The helper and the houses then use the same isolated credential. Keep the machine user's own home out of both settings.
+Update the server before the worker so it accepts agy in a sign-in report. Use the existing Google subscription's actual account ID in place of ACCOUNT. Provision two new directories owned by the worker, mode 0700, one for the sign-in helper's HOME and one for the household login mount. For example, with HOME at /home/art/.local/share/loom/agy-home and source at /home/art/.local/share/loom/logins/agy, create .gemini/antigravity-cli inside that dedicated HOME. Inside that subdirectory link antigravity-oauth-token to /home/art/.local/share/loom/logins/agy/antigravity-oauth-token. Leave the target absent until the owner signs in. The helper and the houses then use the same isolated credential. Keep the machine user's own home out of both settings.
 
 Add the following entries to the worker configuration, preserving its other providers. The command path assumes the household's existing ~/Art/bin/loom-signin helper and agy in /home/art/.local/bin.
 
@@ -15,7 +15,7 @@ Add the following entries to the worker configuration, preserving its other prov
   },
   "accountSignIn": {
     "programs": [{
-      "provider": "google",
+      "provider": "google", "account": "ACCOUNT",
       "command": {
         "command": "/home/art/Art/bin/loom-signin", "args": ["agy"],
         "cwd": "/home/art/.local/share/loom/agy-home",
@@ -31,7 +31,7 @@ Add the following entries to the worker configuration, preserving its other prov
 }
 ```
 
-Configure the Google account's existing usage reader with this same dedicated HOME and file-storage setting. Confirm the usage group reported for Neon before selecting the group argument for loom-agy-usage. A failed usage reading can hold placement.
+Keep the current quota reader active through sign-in. Once the owner finishes, probe loom-agy-usage separately with the dedicated HOME, file-storage setting and the usage group covering Neon. Switch the configured reader only after the probe returns a current weekly window and a valid reset time. A failed usage reading can hold placement. Configure each additional Google subscription with its own account-specific program and isolated directories; once a provider has an account-specific program, unmatched requests are refused.
 
 Append these rows beside the existing Gemini entries in the household model catalogue (adapters.mjs for the existing installation, or modelCatalogue in program.json). Review ranks are positive and unique across the catalogue. Reserve these two positions, or use the next two free positions if already assigned.
 
