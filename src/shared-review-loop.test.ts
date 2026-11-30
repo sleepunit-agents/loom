@@ -1153,6 +1153,18 @@ it('continues the loop when its verdict arrives after the build ended and the tu
  expect(f.db.select().from(s.inbox).where(eq(s.inbox.source,'notice')).all().filter(row=>row.words?.includes('BLOCKING round'))).toHaveLength(0);
 });
 
+it('continues nothing when a member stopped the build job after its push (t-2456)',async()=>{
+ const f=await fixture();await briefed(f);
+ const one=await round(f,{},blocking(1),'stopped-r1');
+ const head=f.push();
+ endBuild(f,'build-job',[mailed(f,one.receipt.conversation)[0].id]);
+ // The member pressed Stop: the job ends stopped, by them, for a stop (runtime/jobs.ts, endIfStopAsked).
+ f.db.update(s.jobs).set({state:'stopped',endedBy:'alice',endedReason:'stop',exitCode:null}).where(eq(s.jobs.id,'build-job')).run();
+ await reportAgain(f,'build-job');await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);expect(stallNotices(f)).toHaveLength(0);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,loopStallId(change,head))).get()).toBeUndefined();
+});
+
 it('continues nothing for a pull request that has merged (t-2456)',async()=>{
  const f=await fixture();await briefed(f);
  const one=await round(f,{},blocking(1),'merged-r1');

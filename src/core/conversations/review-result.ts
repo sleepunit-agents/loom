@@ -4,7 +4,7 @@ import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
-import { and, eq, gte, inArray, isNotNull, isNull, like } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, like, sql } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
 import { approvals, changes, changeReviewRounds, changeTasks, conversations, conversationTasks, frozenReviewResults, inbox, jobs, messages, triggers, triggerLog } from '../data/schema.js';
 import { jobUnended } from '../data/job-states.js';
@@ -239,6 +239,11 @@ export const loopStallId = (change: string, head: string): string =>
 export function stalledLoops(db: CommsMessages['db'], session: typeof conversations.$inferSelect): LoopStall[] {
   if (!session.member || !buildSession(session)) return [];
   if (db.select({ state: jobs.state }).from(jobs).where(eq(jobs.conversation, session.id)).all().some(row => jobUnended(row.state))) return [];
+  // Only a session whose latest job ended its work (`done`), as for the merge continuation in reportReviewEnd. A Stop
+  // pressed by a person ends it `stopped`, and loom never starts that work again on its own (runtime/jobs.ts); a job
+  // that failed or was lost is the runtime's to retry, and its end already reaches the owner's thread.
+  const latest = db.select({ state: jobs.state }).from(jobs).where(eq(jobs.conversation, session.id)).orderBy(desc(jobs.queuedAt), desc(sql`jobs.rowid`)).limit(1).get();
+  if (latest?.state !== 'done') return [];
   if (db.select({ id: inbox.id }).from(inbox).where(and(eq(inbox.conversation, session.id), eq(inbox.toKind, 'agent'), eq(inbox.state, 'waiting'), isNull(inbox.job))).limit(1).get()) return [];
   const tickets = db.select({ task: conversationTasks.task }).from(conversationTasks).where(eq(conversationTasks.conversation, session.id)).all().map(row => row.task);
   if (!tickets.length) return [];

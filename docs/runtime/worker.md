@@ -2623,7 +2623,10 @@ session may merge. Each rule, and why it is so:
   pushed and asked nothing at the new head, or a verdict came back and the turn it
   woke ended without asking. Nothing is stalled while a job of the session is
   unended or mail waits in its conversation to start the next one; that job drives
-  the loop. A stalled loop is continued once per change and head (`loopStallId`): a
+  the loop. Nothing is stalled either unless the session's latest job ended `done`,
+  as for the merge continuation: a job a person stopped (`stopped`, reason `stop`) is
+  never started again on loom's own (`runtime/jobs.ts`), and a failed or lost job is
+  the runtime's to retry. A stalled loop is continued once per change and head (`loopStallId`): a
   once-only watch on the build session's own conversation, fired in the write that
   handles the end, whose mail ("Review loop stalled at <head> …: <what is missing>")
   starts the session's next job on its brief's chain by the one rule for wakes
