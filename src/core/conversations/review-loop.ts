@@ -146,21 +146,34 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   }
   const ordered = [...byStep.values()].sort((a, b) => a.step - b.step);
   // Only the service can attach evidence to a request. A body copying its words cannot reset the budget.
-  const withdrawn = db.select({note: approvalRecord.note, details: approvals.details}).from(approvals)
+  const cards = db.select({note: approvalRecord.note, details: approvals.details, moved: movedCard().mapWith(Boolean)}).from(approvals)
     .innerJoin(approvalRecord, and(eq(approvalRecord.approval, approvals.id), eq(approvalRecord.event, 'request')))
-    .where(and(eq(approvals.state, 'withdrawn'), eq(approvals.kind, 'merge'),
-      sql`substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1) = ${change}`,
-      sql`exists (select 1 from approval_record w where w.approval = ${approvals.id} and w.event = 'withdraw' and w.note != '')`))
-    .orderBy(asc(approvalRecord.seq)).all();
-  for (const card of withdrawn) {
-    const oversized = card.note === loopStopRecord;
-    const number = oversized ? Number(/Review loop step (\d+);/.exec(card.details)?.[1]) - 1
-      : Number(/^Review loop evidence through step (\d+)$/.exec(card.note)?.[1]);
-    const step = byStep.get(number);
-    if (step && (oversized || nextStep(ordered.filter(s => s.step <= number)).kind === 'approval')) step.released = true;
+    .where(and(eq(approvals.kind, 'merge'), cardsForChange(change))).all();
+  const oversized = new Set<number>();
+  const evidence = new Map<number, boolean>();
+  for (const card of cards) {
+    if (card.note === loopStopRecord && card.moved)
+      oversized.add(Number(/Review loop step (\d+);/.exec(card.details)?.[1]) - 1);
+    const step = /^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
+    if (step) evidence.set(Number(step), card.moved || evidence.get(Number(step)) === true);
+  }
+  const pull = db.select({head: changes.headCommit}).from(changes).where(eq(changes.id, change)).get();
+  let start = 0;
+  for (const [i, step] of ordered.entries()) {
+    // If the head moved before a stopping verdict arrived, there was never an actionable card to withdraw.
+    const next = ordered[i + 1];
+    const moved = evidence.get(step.step) ?? ((!filing || !!next) && step.head !== (next?.head ?? pull?.head));
+    if (oversized.has(step.step) || moved && nextStep(ordered.slice(start, i + 1)).kind === 'approval') {
+      step.released = true;
+      start = i + 1;
+    }
   }
   return ordered;
 }
+
+// Only automatic withdrawals carry a reason. A manual withdrawal cannot restart a stopped review.
+const movedCard = () => sql`exists (select 1 from approval_record w where w.approval = ${approvals.id} and w.event = 'withdraw' and w.note != '')`;
+const cardsForChange = (change: string) => sql`substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1) = ${change}`;
 
 /** What the loop asks for next, decided from its steps alone:
  * - `pending`: a step has not ended yet; nothing more is asked until it has.
@@ -292,8 +305,7 @@ export const LOOP_STOPPED = 'Review loop stopped: ';
  * the change decides, so the reason is the same on every read. */
 export function stoppedLoop(db: DataDatabase, change: string): string | undefined {
   return db.select({why: approvals.why}).from(approvals)
-    .where(and(eq(approvals.kind, 'merge'), sql`substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1) = ${change}`,
-      sql`not exists (select 1 from approval_record w where w.approval = ${approvals.id} and w.event = 'withdraw' and w.note != '')`,
+    .where(and(eq(approvals.kind, 'merge'), cardsForChange(change), sql`not ${movedCard()}`,
       loopStopCard(db, approvals.id)))
     .orderBy(asc(approvals.askedAt), asc(approvals.id)).get()?.why;
 }

@@ -83,7 +83,8 @@ export class Conversations {
     });
   }
 
-  send(input: InboxInput): Item {
+  /** An already-delivered receipt is retained for its recipient without offering a second copy to a job. */
+  send(input: InboxInput, delivery: 'waiting' | 'done' = 'waiting'): Item {
     return this.db.transaction(() => {
       if (input.sourceId != null) {
         const existing = this.db.select().from(inbox).where(and(eq(inbox.toKind, input.toKind), eq(inbox.to, input.to), eq(inbox.source, input.source), eq(inbox.sourceId, input.sourceId))).get();
@@ -101,7 +102,7 @@ export class Conversations {
       // change of the conversation's labels.
       const item = this.db.insert(inbox).values({
         project: conversation?.project, agent: conversation?.agent, member: conversation?.member,
-        ...values, id: `in-${randomUUID()}`, seq, at, changedAt: at, state: 'waiting',
+        ...values, id: `in-${randomUUID()}`, seq, at, changedAt: at, state: delivery, doneAt: delivery === 'done' ? at : null,
       }).returning().get();
       if (conversation && item.toKind === 'agent' && item.source === 'trigger' && item.fromKind === 'schedule') {
         this.turn({ conversation: conversation.id, kind: 'wake', fromKind: item.fromKind, fromId: item.fromId }, at);

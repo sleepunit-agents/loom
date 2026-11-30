@@ -285,9 +285,10 @@ export const LOOM_WATCH_CHAIN_REFUSAL = 'A watch that wakes a loom conversation 
  * Run by hand it would be consumed with no end to tell (a pull request's checks still running), and a handoff's watch is
  * fired by its session's delivery alone. Set a new one instead. */
 export const LOOM_WATCH_RUN_REFUSAL = 'A watch that wakes a loom conversation fires only on the end it waits for, once: it cannot be run now or started again. Set a new watch instead.';
-export function loomWatchRefusal(db: DataDatabase, action: 'set' | 'edit' | 'stop' | 'start' | 'runNow', trigger: { conversation?: string | null }): string | undefined {
+export function loomWatchRefusal(db: DataDatabase, action: 'set' | 'edit' | 'stop' | 'start' | 'runNow', trigger: { conversation?: string | null; sourceKind?: string; watches?: string | null }): string | undefined {
   if ((action !== 'runNow' && action !== 'start') || !trigger.conversation) return undefined;
-  return db.select({ venue: conversations.venue }).from(conversations).where(eq(conversations.id, trigger.conversation)).get()?.venue === 'loom' ? LOOM_WATCH_RUN_REFUSAL : undefined;
+  const venue = db.select({ venue: conversations.venue }).from(conversations).where(eq(conversations.id, trigger.conversation)).get()?.venue;
+  return venue === 'loom' || venue === 'handoff' && trigger.sourceKind === 'answer' ? LOOM_WATCH_RUN_REFUSAL : undefined;
 }
 /** The chain a watch set by this body is set inside, kept in its log so its firing carries it (wakes.ts): asked as the
  * trigger is recorded. Nothing for a body on no member's chain. */

@@ -314,7 +314,8 @@ it.each(['allow','deny'] as const)('wakes the asking conversation once for the o
  await f.send('Please ask about merging the pump.','start-approval');
  const approval = await f.ask();
  const trigger = approvalWatchId(approval);
- const response = await f.call('answer',{id:approval,answer},'decision',f.owner);
+ const reason = answer === 'deny' ? 'Wait until the pump has passed inspection.' : undefined;
+ const response = await f.call('answer',{id:approval,answer,reason},'decision',f.owner);
  expect(response.status, await response.clone().text()).toBe(200);
  const card = f.root.services.approvals.get(approval);
  const tempo = f.root.services.tempo;
@@ -326,7 +327,7 @@ it.each(['allow','deny'] as const)('wakes the asking conversation once for the o
  expect(mail).toHaveLength(1);
  expect(mail[0]).toMatchObject({onWord:'alice',onWordKind:'member',chain:JSON.stringify([f.thread.conversation])});
  const facts = JSON.parse(mail[0].words!.slice(mail[0].words!.indexOf('{'), -1));
- expect(facts).toMatchObject({approval,answer,answeredBy:'pat',answeredAt:card.decidedAt,target:target.target});
+ expect(facts).toMatchObject({approval,answer,answeredBy:'pat',answeredAt:card.decidedAt,target:target.target,...(reason ? {reason} : {})});
  const markers = f.db.select().from(s.messages).all().filter(row => row.clientId === 'wake:' + trigger);
  expect(markers).toHaveLength(1);
  expect(JSON.parse(markers[0].tool!)).toMatchObject({event:'approval',approval,outcome:answer,answeredBy:'pat',word:'alice',number:1});

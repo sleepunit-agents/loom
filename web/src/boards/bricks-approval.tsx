@@ -108,7 +108,7 @@ function Card({ stored, record, form, act }: { stored: Row; record: ApprovalSnap
       )}
     </>
   );
-  const answer = <Answer key={answerKey(a)} approval={a} actions={actions} />;
+  const answer = <Answer key={JSON.stringify([answerKey(a), a.state])} approval={a} actions={actions} />;
   return (
     <>
       <Lead>{r.title}</Lead>

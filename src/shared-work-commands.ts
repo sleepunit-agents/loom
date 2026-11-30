@@ -26,7 +26,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
   const mergeTarget = (row: Approval) => {
     if (row.kind !== 'merge') return;
     const target = parseMergeTarget(row.target);
-    if (!target) throw new OperationError('conflict', 'The merge request changed. Open it again.');
+    if (!target) throw new OperationError('conflict', 'This merge request can no longer be answered.');
     // For a repository loom does not read there is no change to hold the card to: it is answered on its words.
     return readsRepository(db, target.repository) ? { id: target.change, head: target.head } : undefined;
   };
@@ -45,7 +45,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
     }
     if (!input.allow && (!row || row.state !== 'open' || row.headCommit !== input.head)) {
       try { service.deny(input.approval, member, input.basis, input.reason); }
-      catch (error) { if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message)) throw new OperationError('conflict', 'This approval cannot be answered now. Open it again.'); throw error; }
+      catch (error) { if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message)) throw new OperationError('conflict', 'This approval can no longer be answered.'); throw error; }
       ctx.changed('approvals', input.approval); if (row) ctx.changed('changes', input.id);
       return;
     }
@@ -53,7 +53,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
     try { answers.answer({ change: input.id, head: input.head, approval: input.approval, member, allow: input.allow, basis: input.basis, reason: input.reason }); }
     catch (error) {
       if (error instanceof Error && ['Change is no longer open', 'Change head has changed', 'Approval does not match this change', 'Approval is already answered', 'Approval cannot be denied now'].includes(error.message))
-        throw new OperationError('conflict', 'The merge request changed. Open it again.');
+        throw new OperationError('conflict', 'This merge request can no longer be answered.');
       throw error;
     }
     // DataWrites publishes all audit/Inbox effects in this same transaction.
@@ -149,14 +149,14 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
           throw new OperationError('conflict','The message changed. Read it again.');
       }
       const row = approval(input.id);
-      if (!row) throw new OperationError('conflict', 'The approval changed. Open it again.');
+      if (!row) throw new OperationError('conflict', 'This approval is no longer available.');
       const merge = mergeTarget(row); if (merge && input.answer !== 'deny') currentHead(merge);
     },
     run(ctx, input, prepared) {
       const proof = resolveEvidence(ctx.viewer, input.onWord, prepared);
       const basis = decisionBasis(input.answer, proof.basis);
       const row = approval(input.id);
-      if (!row) throw new OperationError('conflict', 'The approval changed. Open it again.');
+      if (!row) throw new OperationError('conflict', 'This approval is no longer available.');
       // A dangerous action cannot be put back, so allowing one takes a second, explicit yes.
       // The agent at the owner's terminal does not allow what cannot be put back: that yes is the owner's own hand.
       if (row.kind === 'dangerous' && input.answer === 'allow' && proof.verifiedOnly)
@@ -173,7 +173,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
         try { input.answer === 'allow' ? service.allow(input.id, proof.member, basis, input.review) : service.deny(input.id, proof.member, basis, input.reason); }
         catch (error) {
           if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message))
-            throw new OperationError('conflict', 'This approval cannot be answered now. Open it again.');
+            throw new OperationError('conflict', 'This approval can no longer be answered.');
           throw error;
         }
         ctx.changed('approvals', input.id);

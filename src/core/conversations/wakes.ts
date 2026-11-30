@@ -16,7 +16,7 @@
 import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNotNull, like } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { approvals, changeChecks, changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
+import { approvals, changeChecks, changes, conversations, inbox, inboxRefs, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
 import { frozenReview, reviewRequest, reviewThread } from './review-place.js';
 import { COMMIT, parseMergeTarget } from '../../apps/merge-target.js';
 import { appendThreadMessage } from './message-store.js';
@@ -340,13 +340,23 @@ export function approvalWake(db: DataDatabase, trigger: typeof triggers.$inferSe
   const id = trigger.watches.slice('approval:'.length);
   if (trigger.id !== approvalWatchId(id) || trigger.lifespan !== 'once') return;
   const card = db.select().from(approvals).where(eq(approvals.id, id)).get();
-  if (!card || card.agent !== trigger.to || card.conversation !== trigger.conversation || !card.decidedAt || !card.decidedBy || card.overriddenBy ||
-      occurrence !== trigger.id + ':' + JSON.stringify(['approval', id, card.decidedAt, card.decidedBy])) return;
+  if (!card || card.agent !== trigger.to || card.conversation !== trigger.conversation || !card.decidedAt) return;
+  if (!occurrence.startsWith(trigger.id + ':')) return;
+  const event = occurrence.slice(trigger.id.length + 1);
+  // A held watch can observe an allow followed by a denial before it runs. Deliver the current durable decision.
+  if (!db.select({ seq: triggerLog.seq }).from(triggerLog).where(and(eq(triggerLog.trigger, trigger.id),
+    eq(triggerLog.event, 'observed'), eq(triggerLog.note, event))).get()) return;
+  const decision = card.overriddenBy ? db.select().from(approvals).where(eq(approvals.id, card.overriddenBy)).get() : card;
+  if (!decision?.decidedBy || !decision.decidedAt) return;
   const outcome = card.state === 'denied' ? 'deny' : ['allowed', 'used', 'expired'].includes(card.state) ? 'allow' : undefined;
   if (!outcome) return;
+  const reason = outcome === 'deny' && !card.overriddenBy ? db.select({ why: inbox.why }).from(inbox)
+    .innerJoin(inboxRefs, eq(inboxRefs.item, inbox.id)).where(and(eq(inboxRefs.ref, id), eq(inbox.toKind, 'agent'),
+      eq(inbox.to, card.agent), eq(inbox.conversation, trigger.conversation!), inArray(inbox.source, ['answer', 'approval']),
+      eq(inbox.fromKind, 'person'), eq(inbox.fromId, decision.decidedBy), isNotNull(inbox.why))).orderBy(desc(inbox.seq)).get()?.why : undefined;
   const change = card.kind === 'merge' ? parseMergeTarget(card.target)?.change : undefined;
-  const facts: WakeFacts = { event: 'approval', outcome, approval: id, approvalKind: card.kind, answeredBy: card.decidedBy, trigger: trigger.id,
+  const facts: WakeFacts = { event: 'approval', outcome, approval: id, approvalKind: card.kind, answeredBy: decision.decidedBy, trigger: trigger.id,
     ...(change ? { change, number: Number(change.split('#').at(-1)) } : {}) };
   return { facts, what: 'the answer to approval ' + id,
-    told: '[From loom, not a person speaking: ' + JSON.stringify({ approval: id, kind: card.kind, answer: outcome, answeredBy: card.decidedBy, answeredAt: card.decidedAt, target: card.target, state: card.state }) + ']' };
+    told: '[From loom, not a person speaking: ' + JSON.stringify({ approval: id, kind: card.kind, answer: outcome, answeredBy: decision.decidedBy, answeredAt: decision.decidedAt, target: card.target, state: card.state, ...(reason ? { reason } : {}) }) + ']' };
 }

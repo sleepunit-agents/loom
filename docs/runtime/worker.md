@@ -2564,7 +2564,11 @@ session may merge. Each rule, and why it is so:
   enforce here.
 - When a build turn ends after receiving a BLOCKING round without asking for its
   successor, Loom flags the member. The notice identifies the change and the missing
-  review or referee. When a change closes or merges, its pending merge cards are withdrawn.
+  review or referee. Reading a new head withdraws pending merge cards for earlier
+  heads in the same write. Reading a close or merge withdraws all pending merge
+  cards for that pull. The card and its resolved inbox question say why. If a
+  withdrawn card stopped the review loop, the build session can request the next
+  round at the new head. An owner’s denial still stands across heads.
 - **Shown on the pull brick.** Every round, the referee's included, is a row of
   "Loom's reviews" with its session chip, the reviewer's family and loom's count;
   a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No

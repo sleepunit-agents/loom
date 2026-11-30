@@ -18,7 +18,7 @@ import {changeReviewStore} from './apps/change-reviews.js';
 import {MIGRATION_ASKS} from './core/conversations/review-loop.js';
 import {reportReviewEnd} from './core/conversations/review-result.js';
 import {LOOP_SCOPE} from './shared-work-body.js';
-import {jobWord} from './shared-place-mail.js';
+import {jobMemberChain,jobWord} from './shared-place-mail.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
@@ -275,6 +275,42 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule-2')).body.value).toMatchObject({tier:'ask'});
 });
 
+async function answerAndSpend(f:F,card:typeof s.approvals.$inferSelect,askingJob:string){
+ const conversation=card.conversation!;
+ // The asking turn has processed its earlier mail and is finished before the owner answers.
+ f.db.update(s.inbox).set({state:'done',job:askingJob}).where(and(eq(s.inbox.conversation,conversation),eq(s.inbox.toKind,'agent'),eq(s.inbox.state,'waiting'))).run();
+ expect((await f.runtime('finish',{job:askingJob,exitCode:0,exitBy:'body',logTail:''},'finish-asking-job')).status).toBe(200);
+ const answered=await f.op('approvals.answer',{id:card.id,answer:'allow'},'owner-allows',bodyCredentials.member);
+ expect(answered.status,JSON.stringify(answered.body)).toBe(200);
+ f.clock.advance(60_000);
+ const trigger=approvalWatchId(card.id);
+ const wake=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,conversation),eq(s.inbox.source,'trigger'))).get();
+ await vi.waitFor(()=>expect(wake()?.job).toEqual(expect.any(String)));
+ const job=f.db.select().from(s.jobs).where(eq(s.jobs.id,wake()!.job!)).get()!;
+ const cv=f.root.services.conversations.conversation(conversation);
+ expect(jobMemberChain(f.db,{cv,job})?.chain.at(-1)).toBe(conversation);
+ const marker=f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.clientId,'wake:'+trigger))).get();
+ expect(marker?.inboxItem).toBe(wake()!.id);
+ const assignment=await f.next('assign-answer');
+ expect(assignment).toMatchObject({id:job.id,conversation});
+ const token='body_'+'p'.repeat(64);
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,job.id)).run();
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Resumed body',kind:'agent',agent:'art',job:job.id,createdAt:f.now()}).run();
+ const spend=(target:string,id:string)=>f.op('approvals.use',{id:card.id,kind:'merge',target},id,token);
+ expect((await spend(change+'@'+'0'.repeat(40),'wrong-head')).body.value?.used).toBe(false);
+ expect((await spend(card.target,'exact-head')).body.value?.used).toBe(true);
+ expect((await spend(card.target,'spent-again')).body.value?.used).toBe(false);
+}
+
+it('admits a new turn in the asking thread and spends its exact-head decision once',async()=>{
+ const f=await fixture(),token=mergeCaller(f,'owner-thread');
+ const asked=await f.op('approvals.request',mergeRequest(change+'@'+f.head()),'direct-card',token);
+ expect(asked.status).toBe(200);
+ const card=f.root.services.approvals.get(String(asked.body.value?.id));
+ expect(card.state).toBe('pending');
+ await answerAndSpend(f,card,'job');
+});
+
 it('files a SHIP on a change with a schema migration as an approval for an owner instead of letting it merge',async()=>{
  const f=await fixture();
  const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
@@ -286,9 +322,12 @@ it('files a SHIP on a change with a schema migration as an approval for an owner
  await round(f,{},blocking(2),'r1');
  f.push({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]});
  await round(f,{},blocking(2),'r2');
+ const other=f.root.services.approvals.request({...mergeRequest(change+'@'+f.head()),kind:'merge',agent:'art',askedFrom:f.thread.conversation,
+  conversation:f.thread.conversation,project:'pond',member:'alice',actingFor:'alice'});
  const ref=await round(f,{},'VERDICT: SHIP','r3');
  expect(ref.words).toContain('SHIP on '+f.head().slice(0,12)+', but the change carries a schema migration');
- const cards=f.db.select().from(s.approvals).all();
+ const cards=f.db.select().from(s.approvals).where(eq(s.approvals.conversation,f.build)).all();
+ expect(f.root.services.approvals.get(other.id).state).toBe('pending');
  expect(cards).toHaveLength(1);
  expect(cards[0]).toMatchObject({kind:'merge',target:`${change}@${f.head()}`,why:MIGRATION_ASKS,state:'pending',conversation:f.build});
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,approvalWatchId(cards[0].id))).get())
@@ -298,6 +337,7 @@ it('files a SHIP on a change with a schema migration as an approval for an owner
  f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',tier:'do'},'alice'));
  expect(f.root.services.approvalRules.resolve({kind:'merge',target:`${change}@${f.head()}`,project:'pond',actingFor:'alice'})).toMatchObject({tier:'do'});
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule-standing')).body.value).toEqual({tier:'ask',scope:LOOP_SCOPE,person:null});
+ await answerAndSpend(f,cards[0],'build-job');
 });
 
 it('a CLEAR ends the loop: the session may merge at that head once CI is green',async()=>{
@@ -854,6 +894,9 @@ it.each(['migration','no-verdict','second-fix'] as const)('records the review wi
  await reportAgain(f,final.assignment.id);
  expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
  expect(mailed(f,final.receipt.conversation)).toHaveLength(1);
+ const next=await f.ask({},'new-head-review');
+ expect(next.status,await next.clone().text()).toBe(200);
+ expect((await next.json()).value).toMatchObject({conversation:expect.any(String),commit:f.head()});
 });
 
 it('reports approval filing failure truthfully and retries the still-pending result exactly once',async()=>{

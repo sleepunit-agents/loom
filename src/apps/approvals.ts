@@ -1,4 +1,4 @@
-import { stopApprovalWatch } from '../core/conversations/wakes.js';
+import { approvalWatchId, stopApprovalWatch } from '../core/conversations/wakes.js';
 import {shellCommandRecord} from './shell-command-record.js';
 import {sameCommandForm,shellRequestRecord,automaticAllowance,lastApprovalAnswer,lastChangeAnswer,loopStopRecord} from './approval-answer.js';
 import { parseMergeTarget } from './merge-target.js';
@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DataDatabase } from '../core/data/database.js';
-import { approvals, approvalRecord, approvalNotices } from '../core/data/schema.js';
+import { approvals, approvalRecord, approvalNotices, triggers } from '../core/data/schema.js';
 import { Conversations, lateMailWaits } from '../core/conversations/index.js';
 import { householdOwners } from '../shared-sharing.js';
 
@@ -40,10 +40,13 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     const questions = mail.resolve('approval', row.id, allowed ? 'Allowed' : 'Denied');
     // One answer returns to the asking agent, even if several owners saw it.
     // A later denial of an allowance is a new event, not a replay of its answer.
+    // The watch delivers the answer on its original chain, subject to the hourly cap. Keep the ordinary receipt off the job queue.
+    const watch = db.select({ enabled: triggers.enabled }).from(triggers).where(eq(triggers.id, approvalWatchId(row.id))).get();
+    const watched = watch && (watch.enabled || row.state === 'pending');
     mail.send({ toKind: 'agent', to: row.agent, conversation: row.conversation,
       source: questions.length ? 'answer' : 'approval', sourceId: questions[0]?.id ?? `${row.id}:denied`,
       fromKind: 'person', fromId: member, words: [allowed ? 'Allow' : 'Deny', row.ask, allowed ? row.ifYes : row.ifNo, ...(reason ? [reason] : [])].join('\n'),
-      ...scope, agent: row.agent, refs: [row.id, ...questions.map(q => q.id)] });
+      ...scope, agent: row.agent, ...(watched && reason ? { why: reason } : {}), refs: [row.id, ...questions.map(q => q.id)] }, watched ? 'done' : 'waiting');
   };
   const get = (id: string) => {
     const row = db.select().from(approvals).where(eq(approvals.id, id)).get();
@@ -144,6 +147,7 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
         const row = expire(get(id));
         if (row.agent !== agent || !['pending', 'allowed'].includes(row.state)) throw new Error('Approval cannot be withdrawn');
         db.update(approvals).set({ state: 'withdrawn', expiresAt: null }).where(eq(approvals.id, id)).run();
+        stopApprovalWatch(db, now(), id);
         mail.resolve('approval', id, reason || 'Withdrawn');
         record(row, 'withdraw', reason); return get(id);
       });

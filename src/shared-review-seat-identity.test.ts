@@ -206,6 +206,12 @@ it('files an owner approval for an oversized real referee payload and keeps both
  expect((await (await f.ask({},'oversized-after-push')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'oversized-new-head');
 });
+it('keeps an oversized referee stop when the requester manually withdraws its card at the same head',async()=>{
+ const f=await fixture(),input=await oversizedReferee(f);
+ const {approval}=(await (await f.ask(input,'oversized-stop')).json()).value;
+ f.root.writes.run(()=>f.root.services.approvals.withdraw(approval,'art'));
+ expect((await f.ask({},'after-manual-withdrawal')).status).toBe(409);
+});
 it('answers an exact retry of an oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
  const asked=await f.ask(input,'oversized-original');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
