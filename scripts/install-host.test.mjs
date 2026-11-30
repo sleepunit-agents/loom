@@ -55,9 +55,14 @@ esac
     await writeFile(join(checkout,'dist/web/next.html'),'fixture');
     await writeFile(join(checkout,'assets/data/schema.sql'),'fixture');
     await writeFile(join(checkout,'package.json'),'{"type":"module"}');
-    await writeFile(join(checkout,'dist/runtime/worker-program.js'),'export const workerConfigSchema={parse(v){if(!v.ok) throw Error()}}');
+    for (const name of ['worker-program','worker-http','worker-container','worker-left']) {
+      const source=new URL('../dist/runtime/'+name+'.js',import.meta.url);
+      await writeFile(join(checkout,'dist/runtime/'+name+'.js'),'export * from '+JSON.stringify(source.href));
+    }
     await writeFile(join(checkout,'dist/shared-startup.js'),"import {readFileSync} from 'node:fs'; export function readSharedProgram(p){return JSON.parse(readFileSync(p,'utf8'))}");
-    await writeFile(join(dir,'worker.json'),'{"ok":true}');
+    const workerConfig={reportOnly:true,url:'http://127.0.0.1:8790',box:'fixture',tokenFile:'../../../worker.token'};
+    await writeFile(join(dir,'worker.json'),JSON.stringify(workerConfig));
+    await writeFile(join(dir,'worker.token'),'fixture-token');
     for (const [name,code] of [['better-sqlite3','module.exports=class {close(){}}'],['sqlite-vec','exports.load=()=>{}'],['onnxruntime-node',''],['@anush008/tokenizers','']]) {
       const pkg=join(checkout,'node_modules',name); await mkdir(pkg,{recursive:true}); await writeFile(join(pkg,'index.js'),code);
     }
@@ -70,10 +75,20 @@ esac
       await symlink(previous,join(root,'current'));
       const units=host==='one'?['test-worker.service']:['loom-new.service','loom-new-worker.service'];
       execFileSync(join(bin,'systemctl'),['--user','restart',...units],{env});
-      await writeFile(join(dir,'worker.json'),'{"ok":false}');
+      // These both pass the JSON schema. The real worker refuses them before
+      // its first control call, under both the old and candidate release.
+      for (const invalid of [{...workerConfig,tokenFile:'missing-token-file'},{...workerConfig,reportOnly:undefined}]) {
+        await writeFile(join(dir,'worker.json'),JSON.stringify(invalid));
+        await expect(installHost(['stage',host,target,checkout],env)).rejects.toThrow();
+        expect(await realpath(join(root,'current'))).toBe(previous);
+      }
+      // The old worker can still read this relative token; the selected
+      // candidate would boot in a different release directory without it.
+      await writeFile(join(previous,'only-in-previous.token'),'fixture-token');
+      await writeFile(join(dir,'worker.json'),JSON.stringify({...workerConfig,tokenFile:'only-in-previous.token'}));
       await expect(installHost(['stage',host,target,checkout],env)).rejects.toThrow();
       expect(await realpath(join(root,'current'))).toBe(previous);
-      await writeFile(join(dir,'worker.json'),'{"ok":true}');
+      await writeFile(join(dir,'worker.json'),JSON.stringify(workerConfig));
       await installHost(['stage',host,target,checkout],env);
       expect(await realpath(join(root,'current'))).toBe(previous);
       const selectedFile=join(root,'builds',target.slice(0,8),'dist/web/next.html');
@@ -115,4 +130,4 @@ esac
     catch (e) { lost=e; }
     expect(lost?.status).toBe(75);
   } finally { for (const pid of (await readdir(dir)).filter(p=>p.endsWith('.pid'))) { try { process.kill(Number(await readFile(join(dir,pid),'utf8'))); } catch {} } await rm(dir,{recursive:true,force:true}); }
-});
+}, 30000);
