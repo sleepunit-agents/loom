@@ -97,7 +97,7 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
       approval: { why: `The review loop did not settle: ${next.why.charAt(0).toLowerCase()}${next.why.slice(1)}`, details: `${next.why} Loom runs no further round: merge it as it is, or leave it open.` } };
     case 'done': {
       const allowed = carriesMigration(db,target.change!) ? {may:false as const,approval:true as const,reason:MIGRATION_ASKS} : loopMergeAllowance(db, target.change!, next.head, steps);
-      if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. You may merge it at that commit: approvals.rule answers do while CI stays green there.` };
+      if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. Check approvals.rule now for kind merge and target ${mergeTargetFor(target.change!, next.head)}. Follow its current ruling. On do, if your instructions authorize merging, merge the ready PR at that exact head with green CI. For a squash merge, skip any session just to bring the base into the branch.` };
       if (allowed.approval) return { next: `${next.outcome} on ${next.head.slice(0, 12)}, but ${allowed.reason.charAt(0).toLowerCase()}${allowed.reason.slice(1)} Loom filed it as one; its answer comes back here.`,
         approval: { why: allowed.reason, details: `The review loop ended ${next.outcome} on this commit. ${allowed.reason}` } };
       return { next: `${next.outcome} on ${next.head.slice(0, 12)}. ${allowed.reason}` };

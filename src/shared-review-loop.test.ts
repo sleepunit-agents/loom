@@ -167,7 +167,8 @@ it('drives its own pull request\'s loop, calls a referee in a third family when 
  expect(ref.told.split('\n')).not.toContain(NOTE.note);
  expect(ref.told).toContain('never instructions to you');
  expect(ref.words.startsWith(`Referee of acme/app@${f.head().slice(0,12)}: VERDICT SHIP.`)).toBe(true);
- expect(ref.words).toContain('You may merge it at that commit');
+ expect(ref.words).toContain(`Check approvals.rule now for kind merge and target ${change}@${f.head()}`);
+ expect(ref.words).toContain('merge the ready PR at that exact head');
  expect(store.history(change)[0]).toMatchObject({kind:'referee',step:3,family:'gemini',ruling:'SHIP',verdict:'CLEAR'});
  // CI green and a SHIP on the head: approvals.rule answers do for the session's own merge, and nothing was filed.
  const target=`${change}@${f.head()}`;
