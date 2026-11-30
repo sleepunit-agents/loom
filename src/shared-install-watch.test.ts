@@ -1,5 +1,5 @@
 import {installReview} from '../test/fixtures/install-review.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 import { bodyCredentials, bodyFixture } from '../test/fixtures/conversation-body.js';
 import { installReviewPresent, installOwnerPresent, reportInstall, waitingInstalls } from './core/conversations/install-watch.js';
@@ -144,4 +144,44 @@ it('accepts a late parent handoff with the loop’s exact-head merge card, and r
   expect((await late.json()).value.mergeNotBefore).toBeNull();
   f.db.update(s.inbox).set({job:null,state:'done'}).where(eq(s.inbox.source,'handoff')).run();
   expect((await f.call('installAfterMerge',input,'other-turn')).status).toBe(403);
+});
+
+it('accepts an owner’s Boards request (no project) for a change in a project they reach, held to that project (t-2493)',async()=>{
+  const f=await fixture();f.owner();await f.send('Merge and install the reviewed change.','ask');
+  const build=await installReview(f,7,head);
+  // The owner's Boards conversation and the build session it handed off carry no project; the change is in pond.
+  f.db.update(s.conversations).set({project:null}).where(inArray(s.conversations.id,[f.thread.conversation,build])).run();
+  f.db.update(s.jobs).set({project:null}).run();
+  expect((await f.call('installAfterMerge',{...input,head:'b'.repeat(40)},'boards-stale')).status).toBe(403);
+  const headers={authorization:'Bearer '+bodyCredentials.body,'content-type':'application/json'};
+  const card=await f.root.http.request('/api/approvals/request',{method:'POST',headers,body:JSON.stringify({id:'merge-card',
+    input:{kind:'merge',target:change+'@'+head,what:'Merge',why:'Reviewed',ask:'Merge?',ifYes:'Merge',ifNo:'Keep open'}})});
+  expect((await card.json()).value.state).toBe('allowed');
+  f.clock.advance(2000);
+  const at=new Date(f.clock.now()).toISOString();
+  f.db.update(s.changes).set({state:'merged',closedAt:at}).run();
+  const response=await f.call('installAfterMerge',input,'boards');
+  expect(response.status,await response.clone().text()).toBe(200);
+  const [r]=waitingInstalls(f.db);
+  expect(r).toMatchObject({conversation:f.thread.conversation,member:'alice',project:'pond',build});
+  expect(installReviewPresent(f.db,r,at,at)).toBe(true);
+  // A build session in another project is not this request's.
+  f.db.update(s.conversations).set({project:'other'}).where(eq(s.conversations.id,build)).run();
+  expect(installReviewPresent(f.db,r,at,at)).toBe(false);
+  f.db.update(s.conversations).set({project:null}).where(eq(s.conversations.id,build)).run();
+  expect(installReviewPresent(f.db,r,at,at)).toBe(true);
+  // No longer an owner and not a member of the change's project: the project-less build does not reach it.
+  f.db.update(s.members).set({role:'member'}).where(eq(s.members.id,'alice')).run();
+  f.db.delete(s.projectMembers).where(eq(s.projectMembers.member,'alice')).run();
+  expect(installReviewPresent(f.db,r,at,at)).toBe(false);
+  expect((await f.call('installAfterMerge',input,'boards-not-owner')).status).toBe(403);
+});
+
+it('refuses a Boards request from a member who is not a household owner, even in the change’s project (t-2493)',async()=>{
+  const f=await fixture();await f.send('Install the reviewed change.','ask');
+  const build=await installReview(f,7,head);
+  f.db.update(s.conversations).set({project:null}).where(inArray(s.conversations.id,[f.thread.conversation,build])).run();
+  f.db.update(s.jobs).set({project:null}).run();
+  expect((await f.call('installAfterMerge',input,'boards-member')).status).toBe(403);
+  expect(waitingInstalls(f.db)).toEqual([]);
 });
