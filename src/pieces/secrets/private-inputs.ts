@@ -19,7 +19,7 @@ export class PrivateInputError extends Error {
 export interface SecretHandOff {job:string;secret:string;attempt:string;request?:string;standing():boolean}
 const failed=(code:'denied'|'conflict'|'unavailable'='unavailable')=>new PrivateInputError(code);
 /** Why one use failed, in loom's own words. Never the value, and nothing read from it. */
-type FailedUse='no-source'|'closed'|'busy'|'not-current'|'too-many'|'no-job'|'denied'|'conflict'|'source-failed'|'deadline'|'not-bytes'|'late'|'size'|'capture';
+type FailedUse='malformed'|'storage'|'no-source'|'closed'|'busy'|'not-current'|'too-many'|'no-job'|'denied'|'conflict'|'source-failed'|'deadline'|'not-bytes'|'late'|'size'|'capture';
 /** Jobs that fail one after another for want of their inputs tell the owners from the jobs' ends, whatever the
  * cause (runtime/input-notice.ts); this engine says why each use failed. */
 export interface SecretPrivateInputsOptions {
@@ -66,12 +66,15 @@ export class SecretPrivateInputs {
   void this.perform(input,current,capture).then(resolve,reject);return work;
  }
  private async perform<T>(input:SecretHandOff,current:()=>boolean,capture:(id:string,bytes:Uint8Array)=>T):Promise<T>{
-  secretName.parse(input.secret);z.string().min(1).max(300).parse(input.attempt);
   const refuse=(reason:FailedUse,code?:'denied'|'conflict'|'unavailable')=>{this.failedUse(input,undefined,reason);return failed(code);};
+  if(!secretName.safeParse(input.secret).success||!z.string().min(1).max(300).safeParse(input.attempt).success)throw refuse('malformed','denied');
   if(!this.source)throw refuse('no-source');if(!this.available(current))throw refuse('not-current');
   for(const [key,until] of this.delivered)if(until<=this.clock.now())this.delivered.delete(key);
   if(this.delivered.size>=4096)throw refuse('too-many');
-  const target=this.db.select().from(jobs).where(eq(jobs.id,input.job)).get();if(!target)throw refuse('no-job','denied');
+  let found:typeof jobs.$inferSelect|undefined;
+  try{found=this.db.select().from(jobs).where(eq(jobs.id,input.job)).get();}catch{throw refuse('storage');}
+  if(!found)throw refuse('no-job','denied');
+  const target=found;
   const id=secretUseId(target.agent,target.id,input.attempt);
   const permitted=()=>this.available(current)&&this.db.select({agent:jobs.agent}).from(jobs).where(eq(jobs.id,target.id)).get()?.agent===target.agent&&!!this.requests.grantFor(input.secret,target.agent,target.id,input.request,input.standing())
    &&!this.db.select({id:secretWriteJournal.id}).from(secretWriteJournal).where(and(eq(secretWriteJournal.secret,input.secret),eq(secretWriteJournal.state,'prepared'))).get();
@@ -80,7 +83,9 @@ export class SecretPrivateInputs {
    if(!permitted()){why='denied';throw failed('denied');}
    if(this.db.select().from(secretUses).where(eq(secretUses.id,id)).get()){why='conflict';throw failed('conflict');}
    this.db.insert(secretUses).values({id,secret:input.secret,agent:target.agent,job:target.id,at:new Date(this.clock.now()).toISOString(),state:'started'}).run();
-  });}catch(error){this.failedUse(input,id,why??'denied');throw error;}
+  });}catch(error){
+   // A throw that is not one of the two refusals above is the database's: say so, not denied.
+   this.failedUse(input,id,why??'storage');throw why?error:failed();}
   let reason:FailedUse='denied';
   let owned:Uint8Array|undefined,expired=false,cancel!:()=>void;
   const deadlineAt=this.clock.now()+5000;
@@ -123,7 +128,9 @@ export class SecretPrivateInputs {
  }
  /** Log why one use failed. Never the value, and never throws. */
  private failedUse(input:SecretHandOff,id:string|undefined,reason:FailedUse){
-  try{this.note(`loom: secret use ${id??'(none)'} of ${input.secret} for job ${input.job} failed: ${reason}`);}catch{}
+  // Only names that pass loom's own rules go in the log: a caller's string could otherwise forge a line.
+  const shown=(value:unknown)=>typeof value==='string'&&/^[A-Za-z0-9._:@-]{1,300}$/.test(value)?value:'(unreadable)';
+  try{this.note(`loom: secret use ${id??'(none)'} of ${shown(input.secret)} for job ${shown(input.job)} failed: ${reason}`);}catch{}
  }
  private available(current:()=>boolean){if(this.closed)return false;try{return current()===true;}catch{return false;}}
  close(){if(this.closing)return this.closing;this.closed=true;this.delivered.clear();for(const bytes of this.bytes)bytes.fill(0);return this.closing=Promise.allSettled([...this.active]).then(()=>{});}

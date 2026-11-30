@@ -679,7 +679,7 @@ it('tries a limit again at the normal backoff and holds the attempt\'s account u
 });
 /** t-2465: jobs failing one after another at their input stage tell the owners once, whatever the cause; one
  * getting past it settles that. Read from the jobs' ends, so a notice that could not be written is raised later. */
-function inputRun(f: ReturnType<typeof fixture>) {
+function inputRun(f: ReturnType<typeof fixture>, step = 1000) {
   let n = 0;
   // Each job its own conversation, so that every one is a first attempt rather than a retry of the last.
   const start = () => {
@@ -687,7 +687,7 @@ function inputRun(f: ReturnType<typeof fixture>) {
     f.comms.send({ toKind: 'agent', to: 'art', conversation: c.id, source: 'trigger', fromKind: 'agent', fromId: 'art', words: 'Hello' });
     const job = f.runtime.admit(c.id)!; expect(f.runtime.claim(job.id, 'worker')).toBeDefined(); return job.id;
   };
-  const end = (exitCode: number, exitBy: 'worker' | 'body') => { const id = start(); if (exitBy === 'body') f.runtime.started(id, 'worker', 'image'); f.tick(1000); f.runtime.finish(id, 'worker', exitCode, '', exitBy); };
+  const end = (exitCode: number, exitBy: 'worker' | 'body') => { const id = start(); if (exitBy === 'body') f.runtime.started(id, 'worker', 'image'); f.tick(step); f.runtime.finish(id, 'worker', exitCode, '', exitBy); };
   const input = () => end(WORKER_EXIT.input, 'worker');
   const notices = () => f.db.select().from(inbox).where(eq(inbox.source, 'notice')).all().filter(row => row.sourceId?.startsWith(INPUT_FAILURE_NOTICE));
   return { end, input, notices };
@@ -727,4 +727,24 @@ it('a notice that could not be sent when the run reached its length is sent at t
   expect(r.notices()).toHaveLength(1);
   r.input();
   expect(r.notices()).toHaveLength(1);
+});
+it('a job that failed at a worker stage after its inputs (enroll, release, reap) breaks the run and settles the notice; build and launch do not', () => {
+  const f = fixture(), r = inputRun(f);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  r.end(WORKER_EXIT.enroll, 'worker'); r.input();
+  expect(r.notices()).toEqual([]);
+  for (let i = 1; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+  r.end(WORKER_EXIT.launch, 'worker'); r.end(WORKER_EXIT.build, 'worker');
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+  r.end(WORKER_EXIT.release, 'worker');
+  expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
+});
+it('counts the run in the order jobs end, even when they end in the same millisecond, and once per job', () => {
+  const f = fixture(), r = inputRun(f, 0);
+  r.end(0, 'body');
+  for (let i = 0; i < INPUT_FAILURE_NOTICE_AFTER; i++) r.input();
+  expect(r.notices()).toMatchObject([{ state: 'waiting' }]);
+  r.end(WORKER_EXIT.release, 'worker');
+  expect(r.notices()).toMatchObject([{ state: 'resolved' }]);
 });

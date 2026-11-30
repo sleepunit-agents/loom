@@ -442,3 +442,16 @@ it('says why a use was refused before any read: busy inside a transaction, close
  await engine.close();await use('closed');
  expect(lines.at(-1)).toMatch(/failed: closed$/);
 });
+it('says storage, not denied, when the database fails before a read, and never writes an unreadable name into the log',async()=>{
+ const f=fixture();f.grant();const lines:string[]=[];let stall=false;
+ const read=vi.fn(async()=>Buffer.from('PRIVATE_SOURCE_VALUE'));
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read},<T,>(write:()=>T)=>{if(stall)throw Error('database stalled');return f.root.writes.run(write).value;},{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ stall=true;
+ await expect(engine.dispatch({job:'body',secret:'TOKEN',attempt:'stalled',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow('unavailable');
+ expect(lines.at(-1)).toMatch(/of TOKEN for job body failed: storage$/);
+ stall=false;
+ await expect(engine.dispatch({job:'body\nloom: forged',secret:'TOKEN\nloom: forged',attempt:'forged',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow();
+ expect(lines.at(-1)).toBe('loom: secret use (none) of (unreadable) for job (unreadable) failed: malformed');
+ expect(lines.join('\n').split('\n').filter(line=>line.startsWith('loom: forged'))).toEqual([]);
+ expect(read).not.toHaveBeenCalled();
+});
