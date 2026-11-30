@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import {findingLines,heldFindings} from './core/conversations/review-loop.js';
+import {heldFindings,FINDING_LINE_MAX} from './core/conversations/review-loop.js';
 import {fileLoopApproval} from './core/conversations/review-result.js';
 import {LOOP_STOPPED} from './core/conversations/review-loop.js';
 import {escalationKeyOf} from './core/conversations/handoff.js';
@@ -185,14 +185,14 @@ async function mergeStillAsks(f:F,key:string){
  expect(requested.status,JSON.stringify(requested.body)).toBe(200);expect(requested.body.value?.state).toBe('pending');
 }
 async function oversizedReferee(f:F){
- const reply=Array.from({length:24},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`).join('\n')+'\nVERDICT: BLOCKING';
- // The finding lines alone, as loom keeps them (each cut at 400 characters), are over 16,000 characters: no note needed.
- expect(findingLines(reply).reduce((sum,one)=>sum+one.line.length,0)*2).toBeGreaterThan(16000);
+ const lines=Array.from({length:24},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`);
+ const reply=lines.join('\n')+'\nVERDICT: BLOCKING';
  await round(f,{},reply,'large-first');
  f.push();await round(f,{},reply,'large-second');
  const notes=Array.from({length:12},(_,i)=>({finding:i+1,note:'A counterargument. '.repeat(40)}));
- // The two answers and notes alone exceed the bound, even before loom adds numbering and quoting.
- expect(reply.length*2+notes.reduce((sum,n)=>sum+n.note.length,0)).toBeGreaterThan(16000);
+ // The findings alone exceed the bound, as loom keeps them (each line cut at FINDING_LINE_MAX), before any note,
+ // numbering or quoting (step 4, Codex MINOR).
+ expect(2*lines.reduce((sum,line)=>sum+Math.min(line.length,FINDING_LINE_MAX),0)).toBeGreaterThan(16000);
  return {notes};
 }
 /** A stop card an older loom filed for an oversized referee payload (before t-2462 it filed one instead of starting the
