@@ -49,19 +49,22 @@ function databaseSchema(databasePath,verify){
   }finally{db.close();}
 }
 
+export async function runHouseholdBackup(run=installCommand,env=process.env){
+  const unit=env.LOOM_INSTALL_BACKUP_UNIT??'art-loom-new-backup.service';
+  if(!/^[A-Za-z0-9][A-Za-z0-9@_.-]*\.service$/.test(unit))throw Error('Invalid household backup unit');
+  const property=name=>run('systemctl',['--user','show',unit,'--property='+name,'--value']);
+  const previous=await property('ExecMainStartTimestampMonotonic');
+  await run('systemctl',['--user','start',unit],{timeoutMs:900_000});
+  const started=await property('ExecMainStartTimestampMonotonic');
+  if(!/^[1-9][0-9]*$/.test(started) || started===previous || await property('Result')!=='success' || await property('ExecMainStatus')!=='0')throw Error('A fresh successful household backup could not be verified');
+}
+
 function hostPorts(adapter,databasePath,ids){
   const call=(action,...args)=>installCommand(adapter,[action,...args],{
     env:{...process.env,...ids},timeoutMs:action==='stage'?900_000:120_000,
   });
   return {
-    async backup(){
-      const unit='art-loom-new-backup.service';
-      const property=name=>command('systemctl',['--user','show',unit,'--property='+name,'--value']);
-      const previous=await property('ExecMainStartTimestampMonotonic');
-      await installCommand('systemctl',['--user','start',unit],{timeoutMs:900_000});
-      const started=await property('ExecMainStartTimestampMonotonic');
-      if(!/^[1-9][0-9]*$/.test(started) || started===previous || await property('Result')!=='success' || await property('ExecMainStatus')!=='0')throw Error('A fresh successful household backup could not be verified');
-    },
+    backup:()=>runHouseholdBackup(),
     async inspect(verify){
       const state={schema:databaseSchema(databasePath,verify)};
       for(const host of hosts){

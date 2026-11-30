@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, open, realpath, symlink, unlink } from 'node:fs/promises';
+import { lstat, open, readlink, realpath, symlink, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -47,7 +47,8 @@ export async function withInstallDrain(databasePath, { timeoutMs }, install) {
     }finally{clearTimeout(timer);}
   } finally {
     if(!retain){
-      await unlink(marker);
+      const current=await readlink(marker).catch(error=>{if(error.code!=='ENOENT')throw error;});
+      if(current===token)await unlink(marker);
       await unlink(acknowledgement).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
   }
