@@ -21,7 +21,11 @@ echo "$*" >> "$LOG"
 shift
 cmd=$1; shift
 case "$cmd" in
-  show) cat "$PIDS/$1.pid";;
+  show)
+    if [[ "$2" == --property=ActiveState && ! -f "$PIDS/$1.pid" ]]; then echo inactive;
+    elif [[ -f "$PIDS/$1.pid" ]]; then cat "$PIDS/$1.pid"; else echo 0; fi;;
+  stop)
+    for unit in "$@"; do kill "$(cat "$PIDS/$unit.pid")"; rm "$PIDS/$unit.pid"; done;;
   restart)
     for unit in "$@"; do
       file="$PIDS/$unit.pid"
@@ -119,6 +123,17 @@ esac
       await installHost(['switch-code',host,old],env);
       expect(await realpath(join(root,'current'))).toBe(previous);
       await expect(installHost(['switch-code',host,old.slice(0,8)+'c'.repeat(32)],env)).rejects.toThrow();
+      if (host==='household') {
+        // The expected release changed since the engine's last inspection.
+        // A name collision in the eight-character build slot is also stale.
+        for (const stale of [target,old.slice(0,8)+'c'.repeat(32)]) {
+          await expect(installHost(['stop',host,stale],env)).rejects.toThrow();
+        }
+        expect(await readFile(env.LOG,'utf8')).not.toMatch(/^--user stop /m);
+        expect(JSON.parse(await installHost(['inspect',host],env)).servicesActive).toBe(true);
+        await installHost(['stop',host,old],env);
+        expect(await readFile(env.LOG,'utf8')).toContain('--user stop loom-new.service loom-new-worker.service');
+      }
     }
     const calls = await readFile(env.LOG,'utf8');
     expect(calls).toContain('restart loom-new.service loom-new-worker.service');

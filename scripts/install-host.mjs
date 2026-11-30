@@ -36,8 +36,12 @@ service_matches() {
   "/proc/$pid/exe" --input-type=module -e "$probe" "$pid" "$release" "$candidate" "$role" "$database_id" "$program_id" "$home_id"
 }
 if [[ "$action" == stop ]]; then
-  current=$(realpath -e "$root/current")
+  current="$(realpath -e "$builds")/\${target:0:8}"
+  verify_release "$current" "$target"
+  [[ "$(realpath -e "$root/current")" == "$current" ]]
   for unit in "$@"; do service_matches "$unit" "$current" ""; done
+  [[ "$(realpath -e "$root/current")" == "$current" ]]
+  verify_release "$current" "$target"
   systemctl --user stop "$@" 9>&-
   for unit in "$@"; do
     [[ "$(systemctl --user show "$unit" --property=ActiveState --value)" == inactive ]]
