@@ -58,6 +58,15 @@ it.each([[503, 'unavailable'], [403, 'denied']] as const)('says why it left at t
   expect(said[0]).toBe('Body stopped: invalid input or unavailable execution');
   expect(said.map(readFailureLine).filter(Boolean)).toEqual([{ reason: 'loom-refused', status }]);
 });
+it('never blames loom for an answer a request may expect (404, 409): its own check is why', async () => {
+  for (const status of [404, 409]) {
+    const f = fixture();
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => String(url).endsWith('/take')
+      ? Response.json({ ok: false, code: 'conflict', message: 'Fictional' }, { status }) : f.options.fetch(url, init));
+    expect(await bodyProgram({ ...f.options, fetch: fetcher })).toBe(BODY_EXIT.mail);
+    expect(f.error.mock.calls.flat().join('').split('\n').map(readFailureLine).filter(Boolean)).toEqual([{ reason: 'body-error' }]);
+  }
+});
 it('says loom was unreachable when its take never answers, and gives its own check when loom\'s answer was not this job\'s mail', async () => {
   const f = fixture();
   const lost = vi.fn<typeof fetch>(async (url, init) => { if (String(url).endsWith('/take')) throw new TypeError('fetch failed'); return f.options.fetch(url, init); });

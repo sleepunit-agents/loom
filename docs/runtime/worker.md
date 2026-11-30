@@ -221,6 +221,13 @@ means for the next attempt have one home, `src/runtime/job-failure.ts`.
 Every failed exit of loom's body program leaves a reason on the row (`bodyExitFailure`,
 `Jobs.finish`), whatever stage it names, so a job whose container is gone still says why.
 
+Not built (t-2473 left both out; they do not fit its fix): an owner closing mail stuck in their own
+conversation (`inbox.dismissResult` acts on action results, not on mail addressed to an agent), and
+surfacing a conversation whose turns fail several times in a row at the same stage (page and Tempo
+work, with t-2467's Resend). Mail no body can take is now set aside by the take itself
+(`ConversationMail.prepareTake`), and every failed body job keeps its stage and a reason, which is what
+such a check would read.
+
 #### An unknown failure says how it ended
 
 `unknown` used to say nothing more. Now, for Claude Code, its detail carries

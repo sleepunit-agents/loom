@@ -1,4 +1,5 @@
 /** Actual Root HTTP/receiving SDK, fictional current private bodies, no provider. */
+import {MAIL_UNREADABLE} from './core/conversations/mail.js';
 import {afterEach,expect,it,vi} from 'vitest';
 import {eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials as raw,credentialHash} from '../test/fixtures/conversation-body.js';
@@ -76,8 +77,10 @@ it('withholds person-body bytes when the question expires during decryption',asy
 it('withdraws current private body assignment while opening an answer without taking it',async()=>{
  const f=await fixture(),id=await ask(f);expect((await answer(f,id)).status).toBe(200);f.openGate(async()=>{f.root.writes.run(()=>f.db.delete(s.memberAgents).run());});const response=await take(f);expect(response.status).toBe(403);expect(await response.text()).not.toContain('PRIVATE');expect(f.db.select().from(s.inbox).all().find(row=>row.source==='answer')?.state).toBe('waiting');noCopies(f);
 });
-it('fails closed on corrupt answer ciphertext without confirming or discarding mail',async()=>{
- const f=await fixture(),id=await ask(f);expect((await answer(f,id)).status).toBe(200);f.root.writes.run(()=>{const row=f.db.select().from(s.inbox).all().find(row=>row.source==='answer')!,value=privateInboxEnvelope(row.words)!;f.db.update(s.inbox).set({words:row.words!.slice(0,row.words!.indexOf('{'))+JSON.stringify({...value,cipher:Buffer.from('not an age ciphertext').toString('base64')})}).where(eq(s.inbox.id,row.id)).run();});expect((await take(f)).status).toBe(503);expect(f.db.select().from(s.inbox).all().find(row=>row.source==='answer')?.state).toBe('waiting');noCopies(f);
+// A corrupt answer is never handed over as words nor confirmed, and it no longer stops the conversation's later turns: loom's
+// key still opens words, so the item alone is at fault and is set aside with loom's note, where its member sees it (t-2473).
+it('fails closed on corrupt answer ciphertext: never handed over or confirmed, set aside with a note so the rest goes on',async()=>{
+ const f=await fixture(),id=await ask(f);expect((await answer(f,id)).status).toBe(200);f.root.writes.run(()=>{const row=f.db.select().from(s.inbox).all().find(row=>row.source==='answer')!,value=privateInboxEnvelope(row.words)!;f.db.update(s.inbox).set({words:row.words!.slice(0,row.words!.indexOf('{'))+JSON.stringify({...value,cipher:Buffer.from('not an age ciphertext').toString('base64')})}).where(eq(s.inbox.id,row.id)).run();});const taken=await take(f);expect(taken.status).toBe(200);expect((await taken.json()).value.items.filter((item:{source:string})=>item.source==='answer')).toEqual([]);const set=f.db.select().from(s.inbox).all().find(row=>row.source==='answer')!;expect(set).toMatchObject({state:'resolved',resolution:MAIL_UNREADABLE,doneAt:null});expect(f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,'mail-set-aside:'+set.id)).get()).toMatchObject({toKind:'person',words:MAIL_UNREADABLE});noCopies(f);
 });
 it('rolls back both private answer and response mail when receipt persistence fails',async()=>{
  const f=await fixture(),id=await ask(f);f.db.$client.exec("CREATE TRIGGER reject_private_answer_receipt BEFORE INSERT ON operation_results WHEN NEW.operation='inbox.answer' BEGIN SELECT RAISE(FAIL,'fictional receipt failure'); END");expect((await answer(f,id)).status).toBe(503);expect(f.db.select().from(s.inbox).all()).toEqual([expect.objectContaining({id,state:'waiting',answer:null,answeredAt:null})]);noCopies(f);
