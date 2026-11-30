@@ -59,9 +59,10 @@ it('shows a handed-off session\'s report, as message words, as the last message 
   expect(text(reported()[0])).toContain('Art · Report');
   expect(text(reported()[0])).toContain('The fictional plan is');
   expect(reported()[0].findAll((node: Node) => node.type === 'strong').map(text)).toEqual(['done']);
-  // It is last: nothing of the conversation follows it.
-  const log = tree.root.find((node: Node & { props: Record<string, unknown> }) => node.props['data-session-trace'] === '');
-  expect((log.children as unknown as { props: Record<string, unknown> }[]).at(-1)!.props['data-session-report']).toBe('');
+  // It is last: nothing of the conversation follows it, in the last turn, the agent's.
+  const turns = tree.root.findAll((node: Node & { props: Record<string, unknown> }) => node.type === 'div' && node.props['data-session-turn'] !== undefined);
+  expect(turns.at(-1)!.props['data-session-turn']).toBe('agent');
+  expect((turns.at(-1)!.children as unknown as { props: Record<string, unknown> }[]).at(-1)!.props['data-session-report']).toBe('');
 });
 
 it('draws nothing for the report when there is none', async () => {

@@ -248,15 +248,37 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-steps { display: block; font-size: var(--bk-sm); line-height: 1.5; }
 /* A session's big form reads as a conversation (session-trace.tsx): the chat's own messages and folds, in a log that
    scrolls on its own and keeps the newest in view. */
-.board-session-talk { display: flex; flex-direction: column; gap: var(--bk-3); font-size: var(--bk-sm); line-height: 1.5; }
-.board-session-talk[data-scroll] { max-height: 32rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; padding-right: var(--bk-1); }
+/* It is read as the thread's own pane is (pair/screen.css, .pair-chat-body): its own surface, the asker's bubbles
+   filled and edged, the agent's words in the foreground colour at the chat's size, each speaker's turn apart from the
+   next, and tool steps quiet between them. Both looks come from the page's colours. */
+.board-session-talk { --secondary: light-dark(#dfe3e1, #3b4048); --border: light-dark(#c3c8c6, #555c66); --input: var(--border);
+  display: flex; flex-direction: column; gap: var(--bk-5); font-size: var(--bk-md); line-height: 1.55; color: var(--foreground); }
+.board-session-talk[data-scroll] { max-height: 36rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent;
+  padding: var(--bk-4); border: 1px solid var(--surface-edge); border-radius: var(--radius-frame);
+  background: light-dark(color-mix(in srgb, var(--foreground) 2.5%, transparent), var(--wash)); }
+.board-session-turn { display: flex; flex-direction: column; gap: var(--bk-3); min-width: 0; }
+.board-session-talk [data-slot='message'] { font-size: inherit; }
+.board-session-talk [data-slot='message-header'] { font-size: var(--bk-xs); letter-spacing: .01em; color: var(--muted-foreground); }
+.board-session-talk [data-slot='bubble-content'] { font-size: inherit; line-height: 1.55; }
+.board-session-talk [data-variant='ghost'] > [data-slot='bubble-content'] { color: var(--foreground); }
+.board-session-talk [data-variant='secondary'] > [data-slot='bubble-content'] { border-color: var(--border); color: var(--foreground); }
+.board-session-talk [data-variant='destructive'] > [data-slot='bubble-content'] { color: var(--tone-bad); }
+.board-session-talk .pair-prose :is(code):not(pre code) { font-family: var(--font-mono); font-size: .9em; padding: 0 .3em; border-radius: var(--radius-bar); background: var(--wash); }
+.board-session-talk [data-slot='trace-line'] { font-size: var(--bk-sm); }
 .board-session-talk [data-slot='trace-collapsible-content-inner'] > .board-steps { margin-top: 0; }
+.board-session-run[data-folded='false'] > .board-steps { margin-inline-start: calc(-1 * var(--bk-0)); }
+.board-step-code { min-width: 0; }
+.board-step-code [data-slot='code-block'] { background: var(--card); }
+.board-step-code [data-slot='code-block-content'] { font-size: var(--bk-xs); line-height: 1.5; }
+.board-step-code[data-failed] [data-slot='code-block-content'] { color: var(--tone-bad); }
 .board-steps[data-scroll] { max-height: 26rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
-.board-step-line { display: grid; grid-template-columns: .9rem minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-2); width: 100%; padding: var(--bk-1) var(--bk-15) var(--bk-1) var(--bk-0); margin-inline: calc(-1 * var(--bk-0)); border-radius: var(--radius-small); text-align: left; color: var(--muted-foreground); }
+.board-step-line { display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-2); width: 100%; padding: var(--bk-1) var(--bk-15) var(--bk-1) var(--bk-0); margin-inline: calc(-1 * var(--bk-0)); border-radius: var(--radius-small); text-align: left; color: var(--muted-foreground); }
 button.board-step-line:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
-.board-step-line > i { align-self: center; justify-self: center; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); opacity: .7; }
-.board-step[data-state='running'] > .board-step-line > i { background: var(--tone-working); opacity: 1; }
-.board-step[data-state='failed'] > .board-step-line > i { background: var(--tone-bad); opacity: 1; }
+/* A step's mark: the chat's icon for its kind (terminal, subagent, tool), in the colour of where it stands. */
+.board-step-line > i { align-self: center; justify-self: center; display: flex; color: var(--faint); opacity: .85; }
+.board-step-line > i > svg { width: .875rem; height: .875rem; }
+.board-step[data-state='running'] > .board-step-line > i { color: var(--tone-working); opacity: 1; }
+.board-step[data-state='failed'] > .board-step-line > i { color: var(--tone-bad); opacity: 1; }
 @media (prefers-reduced-motion: no-preference) { .board-step[data-state='running'] > .board-step-line > i { animation: board-breathe 2.4s ease-in-out infinite; } }
 .board-step [data-slot='trace-title'] { color: var(--foreground); overflow-wrap: anywhere; }
 .board-step [data-slot='trace-title'][data-command] { font-family: var(--font-mono); font-size: .92em; }

@@ -185,13 +185,14 @@ const talkFrom = (items: (Said | Spoken)[]): TraceStep[] => items.map((item, n) 
   ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'words' ? 'Words' : 'Reasoning', cardState: 'done', words: item[1], kind: item[0], clientId: `${sessionJob}:${item[0] === 'words' ? 'say' : 'think'}.${n + 1}` }
   : { ...stepsFrom([item])[0], seq: n + 1, kind: 'tool', clientId: `${sessionJob}:pair.${hex(item[0])}.${item[1] ? hex(item[1]) : '-'}.${n + 1}` });
 const talkSaid: (Said | Spoken)[] = [
-  ['reasoning', 'The survey is the source of truth for lengths; last winter’s note settles the spacing. Read the plan first, then measure, then price.', 47],
-  ['words', 'I’ll start from the current plan and the survey, then work out the posts before pricing anything.', 47],
+  ['reasoning', 'The survey is the source of truth for lengths; last winter’s note settles the spacing. Read the plan first, then measure, then price.', 46],
+  ['words', 'I’ll start from the current plan and the survey, then work out the posts before pricing anything.', 46],
   ...said.slice(0, 8),
   ['words', 'The north bed is **45.7 m** of fence. At 1.8 m spacing that is 27 posts, four of them corners and two for the gate.', 41],
   ['reasoning', 'Two suppliers: ask a subagent to fetch both prices so the plan edit can go on meanwhile.', 41],
   ...said.slice(8, 15),
   ['words', 'Timber Yard North can deliver all 27; The Yard is cheaper but has only 19 in stock. Writing that into the plan now.', 35],
+  ['words', 'The prices go in `house/garden/suppliers/2026-11-posts.md` and the plan links to them.', 34],
   ...said.slice(15, 21),
   ['words', 'The lint caught a table with five cells in a four-column row. Fixed, and it passes.', 30],
   ...said.slice(21, 27),

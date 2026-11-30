@@ -27,6 +27,9 @@ import { frozenReview, reviewParent, reviewSession, reviewThread } from './revie
 import type { WordsKey } from './words.js';
 
 type Step = typeof jobTrace.$inferSelect;
+/** The receipt `conversation.sessionNote` (handoff.ts) writes a note's step and its inbox item under; a body may not
+ * use it (body-output.ts). */
+export const SESSION_NOTE_RECEIPT = 'session-note:';
 /** What a step is (schema 55). `tool`: a tool call or its result, as every step was before. `words`: what the agent
  * said between its tool calls, its own message text. `reasoning`: its reasoning, where the harness gives it readably.
  * All three are sealed, kept, swept and read alike: the kind changes how a step is drawn and nothing else. */

@@ -810,7 +810,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `repository` | yes: each open pull request with its title and where it stands | never |
 | `question` | no | never: being on the board is the flag |
 | `approval` | no: the page has a primary form for it, with the record's history, but the catalogue does not let it be big, so a board draws it side or compact | never: being on the board is the flag |
-| `session` | yes: its state, the tools it has used, how it ended, and, as a conversation the member was not in (changed 2026-11-28, "A session as a conversation"): what it was asked as the asker's message; the agent's own words as its messages and its readable reasoning folded quietly, between its runs of tool steps, each run folded under one "N steps" line; its report as the last message once a handed-off session has one; and "Why it failed" (the plain words loom builds from the failed job's fixed reason, `JobRecord.failedWhy`, docs/runtime/worker.md "Why a job failed") ending a failed one, whose last run, holding the `Harness` step with what the harness itself last said, starts open; "Its steps are no longer kept." once they are past their keep time and deleted | it finishes, it fails, it is stopped by someone else |
+| `session` | yes: its state, the tools it has used, how it ended, and, as a conversation the member was not in (changed 2026-11-28, "A session as a conversation"): what it was asked as the asker's message; the agent's own words as its messages and its readable reasoning folded quietly, between its runs of tool steps, each run of three or more folded under one "N tool steps" line (changed 2026-11-30, t-2468: a shorter run is drawn as its steps); each step drawn as a tool step, attributed to nobody; its report as the last message once a handed-off session has one; and "Why it failed" (the plain words loom builds from the failed job's fixed reason, `JobRecord.failedWhy`, docs/runtime/worker.md "Why a job failed") ending a failed one, whose last run, holding the `Harness` step with what the harness itself last said, starts open; "Its steps are no longer kept." once they are past their keep time and deleted | it finishes, it fails, it is stopped by someone else |
 | `inbox` | yes: every folder's count, and up to fifty of the folder's items newest first, each with its words as a chip that places its `question` brick, who asked, when, its state, read or unread, and Mark read on an unread one; the outcomes of the member's own actions where the Inbox lists them, each with Dismiss; Newer and Older for a longer folder. Small: the folder's count and its first four items as chips. Folded: one line of counts | more waits on the member than before (the count of `needs` goes up) |
 | `approvals` | yes (since 2026-11-30, `pending` is what waits on the member: see "List and single" under "Adding a brick"): every pending request oldest first, or every answered one newest first, each with its title as a chip that places its `approval` brick, its state, kind, agent, project, when it was asked, why, what it allows and, once answered, who answered; or every standing rule with what it covers, which kind of request, for whom, its answer and who set it when; or the reported steps newest first, the first fifty, each with the agent, kind, target and when. Small: the count and the first four (as chips where they are requests). Folded: one line of counts | a new request is waiting (the count of pending goes up), in every state |
 | `ticket`, added 2026-11-27 | yes: also its description, its linked tickets with their titles, and the Edit and Links forms; small, its priority, who filed it, why it closed and its links as chips | as above; an edit or a link flags nothing |
@@ -1441,6 +1441,22 @@ session's last run; any other run is folded until opened. A session recorded bef
 draws as its brief, one run and its report. A session whose venue is not `handoff` reads no trace and draws its brief
 and how it ended. The side form's latest step is asked for among tool steps only (`kind: "tool"`), so it reads as it
 did; the compact form is unchanged.
+
+**Read as easily as the thread** (Jonathan, 2026-11-30, t-2468: "it's more chat like, but it's not styled chat like.
+still harder to read than it would have been in the conversation view"). The log is drawn as the thread's own pane
+is: on a surface of its own, in the chat's size, the agent's words in the foreground colour, the asker's bubbles
+filled and edged. It is drawn in turns, one speaker's each (`sessionTurns`): the asker (the brief), the agent (its
+words, reasoning, tool steps and report), and loom (why the session failed), each turn set apart from the next. Every
+message says who and when. No step is attributed to anybody by what it holds: a note sent to the session
+(`conversation.sessionNote`, tool `Session note`) and the body program's own lines (tool `Session`: that the job started
+fresh, that its session was not kept, that its words were cut off) are drawn as the tool steps they are stored as,
+under no sender's name, since nothing the page reads proves who wrote a step (a body may name one anything). The body's
+door refuses a `session-note:` receipt, which only the server writes. Showing a note as its sender's message is
+deferred to a follow-up with server-bound provenance (a lookup the retention sweep cannot turn onto another step). A run of fewer than three tool steps (`FOLD_AT`) is drawn as
+its steps; a longer one is one "N tool steps" line with the chat's tool icon, how many failed and when the first was,
+that opens in place. Each step carries the chat's icon for its kind (terminal, subagent, tool) in the colour of where
+it stands, and a command or an output opens in the chat's code block (`pair/ui/code-block.tsx`) with its copy button,
+red where the step failed; its words are plain, with only its `https:` addresses made links. Nothing more is read.
 
 Inside a run, steps are drawn as the conversation's own work-trace cards read them (`web/src/pair/work-trace.tsx`):
 a call and its result are one card, a subagent's steps sit inside its card, the newest is at the bottom and stays in
