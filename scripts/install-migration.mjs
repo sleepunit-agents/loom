@@ -69,11 +69,13 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
         assert.equal(existing.conversation, conversation);
         if (existing.state === 'pending') return 'pending';
         if (recovery || existing.state !== 'allowed' || !householdOwners(db).includes(existing.decidedBy)) return 'denied';
+        if (input.spend === false) return 'allowed';
         return approvals.use(existing.id, agent, 'command', exact).ok ? 'allowed' : 'denied';
       }).immediate();
     } finally { client.close(); }
   }
   return {
+    cached: input => receipt(input)?.evidence ?? null,
     async rehearse({target, checkout, before}) {
       const saved = receipt({target, before});
       if (saved) return saved.evidence;
@@ -89,7 +91,7 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
       const saved = receipt(input);
       assert.ok(saved, 'Missing rehearsal');
       const rollback = saved.evidence.rollback;
-      assert.equal(await checksum(rollback.snapshot), rollback.sha256, 'Rollback snapshot changed');
+      if (input.spend !== false) assert.equal(await checksum(rollback.snapshot), rollback.sha256, 'Rollback snapshot changed');
       return card(input, false);
     },
     failed: input => card(input, true),
