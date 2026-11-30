@@ -41,6 +41,8 @@ beforeAll(() => {
   }
   // Direct messages on a bridge: from a linked member (private to lee), from a stranger and in a group (no member).
   db.insert(s.conversations).values([['p-dm-lee', 'lee'], ['p-dm-stranger', null]].map(([id, member]) => ({ id: id!, agent: 'mark', member, direct: true, venue: 'discord' as const, place: id!, label: id!, startedAt: at, lastAt: at, turnCount: 0 }))).run();
+  // One member's private loom conversation: a trigger that names it is read with it (policy.ts, `trigger`; t-2466).
+  db.insert(s.conversations).values({ id: 'p-loom-sam', agent: 'art', member: 'sam', venue: 'loom', place: 'p-loom-sam', label: 'p-loom-sam', startedAt: at, lastAt: at, turnCount: 0 }).run();
   db.insert(s.secrets).values({ name: 'token', description: '', changedAt: at, changedBy: 'owner' }).run();
   db.insert(s.secretRequests).values({ id: 'p-asked', secret: 'token', agent: 'art', why: 'test', state: 'pending', minutes: 5, always: false, askedAt: at }).run();
   db.insert(s.bridgeConnections).values({ id: 'p-mark', platform: 'discord', agent: 'mark', workspace: 'w', botUser: 'bot', tokenSecret: 'token', enabled: true, state: 'connected', stateAt: at }).run();
@@ -101,12 +103,24 @@ function rows(rule: Rule): Row[] {
   // part is in the matrix whole under its own name. Such a rule is tried on an even spread of its rows,
   // which must still meet every value of every field.
   if (out.length > MOST_ROWS) {
-    const stride = Math.ceil(out.length / MOST_ROWS) | 1; out = out.filter((_, index) => index % stride === 0);
+    // A stride sharing a factor with a field's count of values would land on the same few of them every time.
+    const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a, sizes = [...domains(rule).values()].map(values => Math.max(values.size, 2));
+    let stride = Math.ceil(out.length / MOST_ROWS); while (sizes.some(size => gcd(stride, size) !== 1)) stride++;
+    out = out.filter((_, index) => index % stride === 0);
     for (const [field, values] of domains(rule)) if (values.size > 1) expect(new Set(out.map(row => row[field])), field).toEqual(values);
   }
   return out;
 }
-const lookup: ParentLookup = (table, id) => db.select().from(parents[table]).where(eq(parents[table].id, id)).get();
+// No test changes a parent row once written, so a row found is kept: the matrix asks for the same few ids per row. A miss
+// is not kept, since a test may add a parent later (sams-talk).
+const looked = new Map<string, Row>();
+const lookup: ParentLookup = (table, id) => {
+  const key = table + '\u0000' + id, kept = looked.get(key);
+  if (kept) return kept;
+  const row = db.select().from(parents[table]).where(eq(parents[table].id, id)).get();
+  if (row) looked.set(key, row);
+  return row;
+};
 
 const named: [string, Rule][] = [...Object.entries(tableRules), ['inboxVolume', rules.inboxVolume], ['labelled', rules.labelled], ['inTalk', rules.inTalk], ['waitsOnReadable', rules.waitsOnReadable], ['answers', rules.answers],
   ['stopJob', rules.stopJob], ['agentItself', rules.agentItself], ['asksSignIn', rules.asksSignIn], ['currentMember', rules.currentMember], ['currentViewer', rules.currentViewer], ['project', rules.project], ['moveTask', rules.moveTask], ['asksToJoin', rules.asksToJoin], ['reviewsReply', rules.reviewsReply]];

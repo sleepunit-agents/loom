@@ -4,7 +4,7 @@ import {changeAnswers} from './apps/changes-answers.js';
 import {requestApprovalWithRules} from './apps/approval-request.js';
 /** Work commands for an agent's own credential (a current body, or its terminal), never input-selected actors.
  * Prepared settings/dangerous actions stay with their typed proposal producers. */
-import {and,asc,desc,eq,isNull} from 'drizzle-orm';
+import {and,asc,desc,eq,gt,isNotNull,isNull,lte,or} from 'drizzle-orm';
 import {z} from 'zod';
 import type {DataDatabase} from './core/data/database.js';
 import {approvalRecord,approvals,changes} from './core/data/schema.js';
@@ -153,6 +153,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  // The cards this caller may act on (`card`), and how each was answered, read from loom's record and never from chat: so
  // what a member's page or a relayed message says of a card is checked against what loom kept (t-2466). A read: an
  // allowance whose time has passed is shown expired, as approvals.get would make it, with nothing written.
+ const MINE_PAGE=50;
  const cardState=(row:typeof approvals.$inferSelect,now:number)=>row.state==='allowed'&&row.expiresAt&&Date.parse(row.expiresAt)<=now?'expired' as const:row.state;
  const mineOutput=z.object({id:z.string(),kind:z.string(),target:z.string(),what:z.string(),ask:z.string(),state:z.enum(approvals.state.enumValues),
   askedAt:z.string(),answeredBy:z.string().nullable(),answeredAt:z.string().nullable(),expiresAt:z.string().nullable(),usedAt:z.string().nullable(),overriddenBy:z.string().nullable(),
@@ -165,10 +166,26 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    // The same as acting on a card: a body on anybody else's word reads none (an answer can carry an owner's reason).
    refuseHeld(ctx.viewer);
    const context=source(ctx.viewer);
-   const rows=input.id?[card(ctx.viewer,input.id)]
-    :db.select().from(approvals).where(and(eq(approvals.agent,context.agent),context.conversation===null?isNull(approvals.conversation):eq(approvals.conversation,context.conversation)))
-     .orderBy(desc(approvals.askedAt),desc(approvals.id)).all().filter(row=>isMine(context,row));
-   const cards=rows.map(row=>({row,state:cardState(row,ctx.now)})).filter(card=>!input.state||card.state===input.state).slice(0,input.limit??20);
+   const want=input.limit??20;
+   let rows:(typeof approvals.$inferSelect)[];
+   if(input.id)rows=[card(ctx.viewer,input.id)].filter(row=>!input.state||cardState(row,ctx.now)===input.state);
+   else{
+    // Bounded: the agent, conversation, member and effective state are asked of the database, and pages are read only
+    // until `limit` of them are the caller's (isMine), so a long-lived conversation's history is never loaded whole.
+    const at=new Date(ctx.now).toISOString();
+    const lapsed=and(eq(approvals.state,'allowed'),isNotNull(approvals.expiresAt),lte(approvals.expiresAt,at));
+    const state=input.state===undefined?undefined:input.state==='expired'?or(eq(approvals.state,'expired'),lapsed)
+     :input.state==='allowed'?and(eq(approvals.state,'allowed'),or(isNull(approvals.expiresAt),gt(approvals.expiresAt,at))):eq(approvals.state,input.state);
+    const where=and(eq(approvals.agent,context.agent),context.conversation===null?isNull(approvals.conversation):eq(approvals.conversation,context.conversation),
+     context.member===null?isNull(approvals.member):eq(approvals.member,context.member),state);
+    rows=[];
+    for(let offset=0;rows.length<want;offset+=MINE_PAGE){
+     const page=db.select().from(approvals).where(where).orderBy(desc(approvals.askedAt),desc(approvals.id)).limit(MINE_PAGE).offset(offset).all();
+     for(const row of page)if(rows.length<want&&isMine(context,row))rows.push(row);
+     if(page.length<MINE_PAGE)break;
+    }
+   }
+   const cards=rows.map(row=>({row,state:cardState(row,ctx.now)}));
    return {cards:cards.map(({row,state})=>({id:row.id,kind:row.kind,target:row.target,what:row.what,ask:row.ask,state,askedAt:row.askedAt,
     answeredBy:row.decidedBy,answeredAt:row.decidedAt,expiresAt:row.expiresAt,usedAt:row.usedAt,overriddenBy:row.overriddenBy,
     record:db.select({event:approvalRecord.event,at:approvalRecord.at,note:approvalRecord.note}).from(approvalRecord).where(eq(approvalRecord.approval,row.id)).orderBy(asc(approvalRecord.seq)).all()}))};

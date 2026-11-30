@@ -275,6 +275,19 @@ it('lets a chain turn in the member\'s own project-less conversation file a merg
  expect(card).toMatchObject({id,state:'allowed',answeredBy:'alice'});
  expect((card.record as {event:string}[]).map(event=>event.event)).toEqual(['request','allow']);
  expect(await mine({state:'pending'},'none-pending')).toEqual([]);
+ expect(await mine({state:'allowed'},'allowed')).toMatchObject([{id,state:'allowed'}]);
+ // An allowance whose time has passed is read as expired, by the state filter too, with nothing written.
+ f.db.update(s.approvals).set({expiresAt:new Date(f.clock.now()-1000).toISOString()}).where(eq(s.approvals.id,id)).run();
+ expect(await mine({state:'allowed'},'lapsed-allowed')).toEqual([]);
+ expect(await mine({state:'expired'},'lapsed-expired')).toMatchObject([{id,state:'expired'}]);
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.id,id)).get()!.state).toBe('allowed');
+ // A long history is read a page at a time up to the limit, across pages, newest first.
+ const filedRow=f.db.select().from(s.approvals).where(eq(s.approvals.id,id)).get()!;
+ for(let i=0;i<60;i++)f.db.insert(s.approvals).values({...filedRow,id:`old-${String(i).padStart(2,'0')}`,state:'pending',decidedAt:null,decidedBy:null,expiresAt:null,
+  askedAt:new Date(Date.parse(filedRow.askedAt)-(i+1)*1000).toISOString()}).run();
+ expect((await mine({limit:1},'newest')).map(c=>c.id)).toEqual([id]);
+ const pending=await mine({state:'pending',limit:50},'pending-page');
+ expect(pending).toHaveLength(50);expect(pending[0].id).toBe('old-00');
  // Another conversation's body reads none of this conversation's cards.
  expect(await mine({},'other-body',bodyCredentials.body)).toEqual([]);
  expect((await post(f,'/api/approvals/mine','other-one',{id},bodyCredentials.body)).status).toBe(403);

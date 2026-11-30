@@ -14,6 +14,9 @@ import type { NewTrigger } from './core/tempo/triggers.js';
  * let past that: a household owner reads every change, approval card and secret request by those records' own rules,
  * and does not read a job of another member's private thread, so cannot watch one to learn when it ends. A watch that
  * names no record is refused the same way as one the caller may not read: the two are told apart by nothing. */
+/** The conversation a rule reads a record with (`seenWith('conversations', …)`): the jobs rule, and a trigger that names
+ * a member's private loom conversation (policy.ts, `trigger`). */
+const conversationOf = (db: DataDatabase) => (_table: string, id: string) => db.select().from(conversations).where(eq(conversations.id, id)).get();
 export function watchReadable(db: DataDatabase, viewer: Viewer, kind: string, watch: string | null | undefined): boolean {
   if (kind === 'time') return true;
   if (!watch) return false;
@@ -29,7 +32,7 @@ export function watchReadable(db: DataDatabase, viewer: Viewer, kind: string, wa
     : kind === 'answer' && prefix === 'secret-request' ? db.select().from(secretRequests).where(eq(secretRequests.id, id)).get() : undefined;
   // A job is read by the rule of its conversation; the others by the labels they carry.
   if (!row) return false;
-  if (kind === 'job') return holds(tableRules.jobs, viewer, row, sharing, (_table, parent) => db.select().from(conversations).where(eq(conversations.id, parent)).get());
+  if (kind === 'job') return holds(tableRules.jobs, viewer, row, sharing, conversationOf(db));
   return holds(rules.labelled, viewer, { member: 'member' in row ? row.member : null, project: 'project' in row ? row.project : null, agent: row.agent }, sharing);
 }
 
@@ -61,7 +64,7 @@ export function tempoCommandAllowed(db: DataDatabase, viewer: Viewer, access: Te
     case 'edit': return maySetTrigger(viewer, access.trigger, sharing);
     case 'stop': case 'start': case 'runNow': {
       const stored = db.select().from(triggers).where(eq(triggers.id, access.trigger.id)).get();
-      return !!stored && holds(rules.trigger, viewer, stored, sharing) && (access.action === 'stop' || mayStartTrigger(viewer, stored, sharing));
+      return !!stored && holds(rules.trigger, viewer, stored, sharing, conversationOf(db)) && (access.action === 'stop' || mayStartTrigger(viewer, stored, sharing));
     }
     // Judged as it will be recorded: see recordedTrigger.
     case 'set': {
