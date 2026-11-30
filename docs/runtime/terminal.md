@@ -128,7 +128,15 @@ notices, through `loom_command` or the command door (`POST /api/<piece>/<operati
   answers `{id, state}`; `approvals.use {id, kind, target}` answers `{id, used}`;
   `approvals.report {id, what}` answers `{id, reported: true}` for a card a tell rule allowed;
   `approvals.withdraw {id}` answers `{id, state: "withdrawn"}`. A card's state is read with the `approvals`
-  tool or query.
+  tool or query, or with `approvals.mine {id?, state?, limit?}`. That answers `{cards}`: the cards this caller
+  may act on (a body, its conversation's; a terminal, the merge and command cards it filed from no
+  conversation), newest first. Each card carries its state (an allowance past its time is shown `expired`),
+  `answeredBy`, `answeredAt`, `expiresAt`, `usedAt`, `overriddenBy` and its record lines, so what a page or
+  a relayed message says about a card can be checked against loom's own record.
+- A body in a member's own conversation that belongs to no project (their Boards, and the sessions it hands
+  off), on that member's chain, holds a merge target to the agent's own open change at that commit in a
+  project **the member is in**, as a terminal does. The card carries the change's project and the member.
+  Off the chain, or for a project the member is not in, the target is refused as before (t-2466).
 - For shell text, file `approvals.request {kind: "command", commandText, why, minutes?}`. Loom builds the
   question from the complete text and keeps it under **Full command** in the card. Shortened previews are
   labelled. The full view uses JSON string quoting to make line breaks and invisible characters visible.
