@@ -63,11 +63,13 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  // the projects that member is in. On that member's chain (shared-place-mail.ts, jobMemberChain) its body holds a merge
  // target in such a project as a project's conversation holds one in its own, and the card carries the change's project,
  // as a terminal's does: never a project the member is not in, so the chain does no more than the member could (t-2466).
+ // The cards such a conversation filed so are its own on the chain alone too (`isMine`): off it, it acts on none of them.
  const memberReaches=(context:Source,project:string|null):project is string=>{
   if(context.own||context.project!==null||context.member===null||project===null)return false;
   const sharing=sharedSharing(db);
   return Object.hasOwn(sharing.projects,project)&&holds(policyRules.project,addressee(context.member),{id:project},sharing);
  };
+ const reaches=(context:Source,project:string|null)=>context.chained&&memberReaches(context,project);
  // What a merge target is held to, for a rule read, a card filed and a card spent alike.
  // A repository loom reads (apps/changes.ts, `readsRepository`): in a conversation, this agent's change at
  // that head in the conversation's project, as it always was, which keeps a card's project label true; from
@@ -79,14 +81,14 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   const target=parseMergeTarget(value);
   if(target&&!readsRepository(db,target.repository))return {project:null};
   const row=target&&db.select().from(changes).where(eq(changes.id,target.change)).get();
-  if(!row||row.headCommit!==target!.head||row.agent!==context.agent||!context.own&&row.project!==context.project&&!(context.chained&&memberReaches(context,row.project))||open&&row.state!=='open')
+  if(!row||row.headCommit!==target!.head||row.agent!==context.agent||!context.own&&row.project!==context.project&&!reaches(context,row.project)||open&&row.state!=='open')
    throw new OperationError('conflict',context.own?'Merge target is not this agent\'s own open change at that commit':'Merge target is not the current conversation change');
   return {change:row,project:context.own?row.project:context.project??row.project};
  };
  // The cards a caller may act on: a body, its conversation's; a terminal credential, its own agent's merge
  // and command cards filed from no conversation. Never a household change, and never each other's.
  const isMine=(context:Source,row:typeof approvals.$inferSelect)=>row.agent===context.agent&&row.conversation===context.conversation&&row.member===context.member
-  &&(context.own?row.askedFrom===ASKED_FROM_TERMINAL&&row.operation===null&&(row.kind==='merge'||row.kind==='command'):row.project===context.project||row.project===null||memberReaches(context,row.project));
+  &&(context.own?row.askedFrom===ASKED_FROM_TERMINAL&&row.operation===null&&(row.kind==='merge'||row.kind==='command'):row.project===context.project||row.project===null||reaches(context,row.project));
  const card=(viewer:Viewer,id:string)=>{
   const context=source(viewer),row=db.select().from(approvals).where(eq(approvals.id,id)).get();
   if(!row||!isMine(context,row))throw new OperationError('denied',context.own?'Approval is not one this agent filed from a terminal':'Approval does not belong to this body conversation');

@@ -174,4 +174,11 @@ it('files no merge card from a project-less conversation for a project the membe
  f.db.update(s.inbox).set({job:'quiet-job'}).where(eq(s.inbox.id,wake.id)).run();
  expect((await post(f,'/api/approvals/request','unchained',request,quietToken)).status).toBe(403);
  expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ // A card in that conversation labelled with the change's project (as a chain turn, or the loop, files one) is not this
+ // chain-less turn's to read, withdraw or spend.
+ const card=f.root.services.approvals.request({...request,agent:'art',askedFrom:quiet.conversation,actingFor:'art',member:'alice',project:'pond',conversation:quiet.conversation});
+ const listed=await post(f,'/api/approvals/mine','unchained-mine',{},quietToken);
+ expect(listed.status).toBe(200);expect((await listed.json()).value.cards).toEqual([]);
+ expect((await post(f,'/api/approvals/withdraw','unchained-withdraw',{id:card.id},quietToken)).status).toBe(403);
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.id,card.id)).get()?.state).toBe('pending');
 });
