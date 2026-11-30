@@ -74,9 +74,10 @@ export function registerConversationBodyOutput(operations:Operations,service:Com
     // sealed in frozen_review_results while the job runs and, once filed, is in the sealed reply to the asking thread
     // (review-result.ts). The body program sends none (body-program.ts); one sent anyway is refused here.
     // A note sent to the session is written by the server alone (handoff.ts, conversation.sessionNote) under a receipt
-    // starting `session-note:`: a body may not use one. The page attributes no step to anybody by its receipt (every
-    // step is drawn as a tool step); this keeps the receipt the server's for a later, server-bound attribution. The
-    // body program's own fixed receipts (session-fresh, session-unkept, session-text-full) come through this door.
+    // starting `session-note:`: a body may not use one. The page attributes a note to its sender only by the inbox
+    // item loom binds the step to as it writes it (job-trace.ts, noteSenders), never by a receipt, and a step this
+    // door writes is bound to none. The body program's own fixed receipts (session-fresh, session-unkept,
+    // session-text-full) come through this door.
     if(input.clientId.startsWith(SESSION_NOTE_RECEIPT))throw new OperationError('invalid','A step\'s receipt may not start with session-note:, which loom keeps for notes sent to the session');
     if(input.stepKind&&input.stepKind!=='tool'&&frozenReview(child.cv))throw new OperationError('invalid','A frozen review\'s session keeps no words or reasoning: its answer is filed with its result');
     const save=await prepareJobTrace(service,child.cv,child.job.id,{clientId:input.clientId,words:input.words,tool:input.tool,cardState:input.cardState,kind:input.stepKind});

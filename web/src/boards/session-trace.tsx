@@ -17,15 +17,20 @@ import { Action, Actions, count, Loading, Note } from './brick-kit';
 /** What a step is (src/core/conversations/job-trace.ts): a tool call or result, the agent's own words, or its readable
  * reasoning. A step read without it, as from a fixture written before schema 55, is a tool step. */
 export type TraceKind = 'tool' | 'words' | 'reasoning';
-export type TraceStep = { seq: number; job: string; at: string; tool: string; cardState: 'running' | 'done' | 'failed'; clientId: string; words: string | null; kind?: TraceKind };
+/** `noteFrom` is the member who sent the note this step delivers, as the server names one: only where loom bound the
+ * step to that member's note when it wrote it (job-trace.ts, noteSenders). Every other step has none, whatever its
+ * receipt, tool or words say. */
+export type TraceStep = { seq: number; job: string; at: string; tool: string; cardState: 'running' | 'done' | 'failed'; clientId: string; words: string | null; kind?: TraceKind; noteFrom?: string | null };
 const kindOf = (s: Pick<TraceStep, 'kind'>): TraceKind => s.kind ?? 'tool';
+/** A member's note: a step the server says delivers one. */
+const isNote = (s: Pick<TraceStep, 'kind' | 'noteFrom'>) => kindOf(s) === 'tool' && !!s.noteFrom;
 /** The most steps one read carries; the server allows no more than 200. */
 export const TRACE_STEPS = 100;
 
 /** A step as the conversation's own work-trace cards read one, so both draw the same way: a call and its
  * result are one card, and a subagent's steps sit inside its card (pair/work-tree.ts). */
 export const traceEvents = (steps: TraceStep[]): EventMessage[] =>
-  steps.filter((s) => kindOf(s) === 'tool').map((s) => ({ thread: '', sender: '', kind: 'card', seq: s.seq, at: s.at, run: s.job, tool: s.tool, cardState: s.cardState, clientId: s.clientId, words: s.words }));
+  steps.filter((s) => kindOf(s) === 'tool' && !isNote(s)).map((s) => ({ thread: '', sender: '', kind: 'card', seq: s.seq, at: s.at, run: s.job, tool: s.tool, cardState: s.cardState, clientId: s.clientId, words: s.words }));
 
 /** A step's output with each https address in it as a link that opens in a new tab. Only https: nothing else in
  * the output becomes a link, and what ends a sentence (a full stop, a closing bracket) is left outside it. */
@@ -160,10 +165,11 @@ function Reasoning({ words }: { words: string | null }) {
   );
 }
 
-/** A note sent to the session (`conversation.sessionNote`) and loom's own lines from the body program are drawn as the
- * tool steps they are stored as, under no sender's name: nothing a page reads yet proves who wrote a step (a body may
- * name one anything), so none is attributed to a member or to loom. Attribution waits for server-bound provenance. */
-type Piece = { kind: 'tools'; nodes: WorkNode[] } | { kind: 'words' | 'reasoning'; step: TraceStep };
+/** A note a member sent to the session (`conversation.sessionNote`) is that member's message, but only where the server
+ * says so (`noteFrom`): loom binds the step to the note's inbox item as it writes it, and a body can write no such
+ * binding. Any other step, a `Session note` under a `session-note:` receipt included, and loom's own lines from the body
+ * program, is drawn as the tool step it is stored as, under no sender's name. */
+type Piece = { kind: 'tools'; nodes: WorkNode[] } | { kind: 'words' | 'reasoning' | 'note'; step: TraceStep };
 /** The steps in the order they were reported, a run of tool calls between two of the agent's own steps made one piece.
  * A call and its result are one step wherever they fall (pair/work-tree.ts), placed where the call was. */
 export function sessionPieces(steps: TraceStep[]): Piece[] {
@@ -172,6 +178,7 @@ export function sessionPieces(steps: TraceStep[]): Piece[] {
   for (const s of steps) {
     const kind = kindOf(s);
     if (kind !== 'tool') { pieces.push({ kind, step: s }); continue; }
+    if (isNote(s)) { pieces.push({ kind: 'note', step: s }); continue; }
     const node = at.get(s.seq);
     if (!node) continue;
     const last = pieces.at(-1);
@@ -180,12 +187,21 @@ export function sessionPieces(steps: TraceStep[]): Piece[] {
   return pieces;
 }
 
-/** Who a piece of the conversation is from: the asker's side (the brief the job was given), the agent
- * (its words, reasoning, tool steps and report), or loom (why the session failed, in loom's words from the job record). */
-export type Speaker = 'asker' | 'agent' | 'loom';
+/** Who a piece of the conversation is from: the asker's side (the brief the job was given), a member who sent it a
+ * note, the agent (its words, reasoning, tool steps and report), or loom (why the session failed, in loom's words from
+ * the job record). */
+export type Speaker = 'asker' | 'member' | 'agent' | 'loom';
 type Spoken = Piece | { kind: 'brief' | 'report' | 'failure' };
 export const speakerOf = (piece: Pick<Spoken, 'kind'>): Speaker =>
-  piece.kind === 'brief' ? 'asker' : piece.kind === 'failure' ? 'loom' : 'agent';
+  piece.kind === 'brief' ? 'asker' : piece.kind === 'note' ? 'member' : piece.kind === 'failure' ? 'loom' : 'agent';
+/** What a member's note said. Loom delivers it quoted, `Quoted note from member <id>:` and the words as a JSON string
+ * (handoff.ts); the page shows the words. A step `noteFrom` names was written by loom alone, so it has that form. */
+export function noteWords(words: string | null): string | null {
+  if (words === null) return null;
+  const line = words.indexOf('\n');
+  try { const said: unknown = JSON.parse(words.slice(line + 1)); if (line >= 0 && typeof said === 'string') return said; } catch { /* not quoted: shown as it is */ }
+  return words;
+}
 /** The conversation's turns: each run of pieces from one speaker, in order, so a turn is drawn apart from the next as
  * the chat draws one sender's messages apart from another's. */
 export function sessionTurns<P extends Pick<Spoken, 'kind'>>(pieces: P[]): { speaker: Speaker; pieces: P[] }[] {
@@ -197,7 +213,7 @@ export function sessionTurns<P extends Pick<Spoken, 'kind'>>(pieces: P[]): { spe
   return turns;
 }
 
-const traceFields = '{seq job at tool cardState clientId words kind}';
+const traceFields = '{seq job at tool cardState clientId words kind noteFrom}';
 /** The big form: the session as a conversation, newest at the bottom, kept in view while the member has not scrolled
  * away from it. It says how many steps there are in all, and where the page holds fewer than that, a control loads the
  * ones before. With `trace` false (a session that keeps none) it reads no steps and is the brief and how it ended. */
@@ -261,6 +277,7 @@ export function SessionTrace({ conversation, job, running, failed = false, trace
                 case 'failure': return <Said key="failure" head="Why it failed" words={talk.failure!} tone="destructive" at={talk.endedAt} data-session-failure="" />;
                 case 'tools': return <ToolRun key={piece.nodes[0].events[0].seq} nodes={piece.nodes} live={running && piece === lastPiece} open={(running || failed) && piece === lastPiece} latestTerminal={latestTerminal} />;
                 case 'reasoning': return <Reasoning key={piece.step.seq} words={piece.step.words} />;
+                case 'note': return <Said key={piece.step.seq} mine head={`Note from ${piece.step.noteFrom}`} words={noteWords(piece.step.words) ?? 'Its words are no longer kept.'} at={piece.step.at} data-session-note="" />;
                 default: return <Said key={piece.step.seq} head={who} words={piece.step.words ?? 'Its words are no longer kept.'} at={piece.step.at} data-session-words="" />;
               }
             })}

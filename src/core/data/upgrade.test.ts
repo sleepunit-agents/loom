@@ -225,6 +225,26 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('binds no step kept before schema 62 to a note, so none is attributed to anybody, and keeps the rest of its row', () => {
+    const old = household(61);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO conversations(id,agent,venue,place,label,started_at,last_at,turn_count) VALUES ('cv-child','art','handoff','["codex-review","job-parent"]','Child','${at}','${at}',0);
+      INSERT INTO jobs(id,agent,title,state,brief,model,started_by_kind,started_by,house_repository,house_file,house_branch,queued_at,conversation)
+        VALUES ('job-child','art','Build','running','','m','agent','art','r','Housefile','next','${at}','cv-child');
+      INSERT INTO inbox(id,to_kind,"to",conversation,source,source_id,from_kind,from_id,words,at,changed_at,state) VALUES ('note','agent','art','cv-child','handoff','session-note:n','person','alice','sealed','${at}','${at}','done');
+      INSERT INTO job_trace(conversation,seq,job,at,tool,card_state,client_id,words,keep_until,kind) VALUES
+        ('cv-child',1,'job-child','${at}','Session note','done','job-child:session-note:n',x'00','${at}','tool'),
+        ('cv-child',2,'job-child','${at}','Words','done','job-child:say.1',x'01','${at}','words')`);
+    applyUpgrades(old, 61, () => at, 62);
+    expect(old.prepare('SELECT seq,tool,card_state,client_id,hex(words) AS words,kind,note_item FROM job_trace ORDER BY seq').all()).toEqual([
+      { seq: 1, tool: 'Session note', card_state: 'done', client_id: 'job-child:session-note:n', words: '00', kind: 'tool', note_item: null },
+      { seq: 2, tool: 'Words', card_state: 'done', client_id: 'job-child:say.1', words: '01', kind: 'words', note_item: null }]);
+    const pinned = open(); pinned.exec(shipped(62));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('gives every job that ended before schema 54 no reason for its failure, and keeps the rest of its row', () => {
     const old = household(53);
     old.function('loom_now', () => at);

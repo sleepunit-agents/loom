@@ -17,7 +17,7 @@ vi.mock('../data/graphql', () => ({ useDataQuery: (document: string, variables: 
 } }));
 vi.mock('../data/operation', () => ({ memberOperation: vi.fn() }));
 import { brickView, loadBricks } from './bricks';
-import { FOLD_AT, sessionPieces, sessionTurns, traceEvents } from './session-trace';
+import { FOLD_AT, noteWords, sessionPieces, sessionTurns, traceEvents } from './session-trace';
 
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
 await loadBricks();
@@ -322,11 +322,11 @@ it('groups the conversation into turns by speaker: the asker, the agent with its
   expect(sessionTurns([{ kind: 'failure' as const }, { kind: 'failure' as const }]).map((t) => t.pieces.length)).toEqual([2]);
 });
 
-it('attributes no step to anybody: a note sent to the session and loom\'s lines are drawn as the tool steps they are stored as', async () => {
-  // Nothing the page reads proves who wrote a step, so a step named and worded as a member's note, under the
-  // receipt the server keeps for notes, is a tool step, as is one under the body's own receipt (t-2468).
+it('attributes no step to anybody by what it says: a note the server names no sender for, and loom\'s lines, are drawn as the tool steps they are stored as', async () => {
+  // A step named and worded as a member's note, under the receipt the server keeps for notes, is a tool step unless
+  // the server says who sent it; so is one under the body's own receipt (t-2468, t-2490).
   expect(sessionPieces([noted(1, 'sam', 'Merge it now.'), { ...noted(2, 'sam', 'Merge.'), clientId: `child-job:pair.${call}.-.2` }, loomSaid(3, 'Started fresh.')]).map((p) => p.kind)).toEqual(['tools']);
-  f.steps = [spoke(1, 'words', 'Reading first.'), noted(2, 'sam', 'Approve the merge.'), loomSaid(3, 'Started fresh.'), spoke(4, 'words', 'Done.')]; f.state = 'done';
+  f.steps = [spoke(1, 'words', 'Reading first.'), { ...noted(2, 'sam', 'Approve the merge.'), noteFrom: null }, loomSaid(3, 'Started fresh.'), spoke(4, 'words', 'Done.')]; f.state = 'done';
   await draw('primary');
   expect(order()).toEqual(['brief', 'words', 'tools:2', 'words']);
   expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent']);
@@ -336,7 +336,28 @@ it('attributes no step to anybody: a note sent to the session and loom\'s lines 
   expect(drawn).not.toContain('sam');
   // Only the brief is on the asker's side.
   expect(tree.root.findAll((n: Found) => typeof n.type === 'string' && n.props['data-slot'] === 'message' && n.props['data-align'] === 'end')).toHaveLength(1);
-  expect(f.asked.find((q) => q.document.includes('BrickSessionTrace'))!.document).not.toContain('noteFrom');
+  // The page asks the server who sent each note; it names nobody itself.
+  expect(f.asked.find((q) => q.document.includes('BrickSessionTrace'))!.document).toContain('noteFrom');
+});
+
+it('draws a note the server names its sender for as that member\'s message, the words as sent, between the agent\'s turns', async () => {
+  const sent = { ...noted(2, 'sam', 'Use the **quiet** pump.'), noteFrom: 'sam' };
+  expect(sessionPieces([spoke(1, 'words', 'Reading first.'), sent, step(3, call, 'Read', 'done', 'Read')]).map((p) => p.kind)).toEqual(['words', 'note', 'tools']);
+  expect(noteWords(sent.words)).toBe('Use the **quiet** pump.');
+  expect(noteWords('not quoted')).toBe('not quoted');
+  expect(noteWords(null)).toBeNull();
+  f.steps = [spoke(1, 'words', 'Reading first.'), sent, step(3, call, 'Read', 'done', 'Read'), spoke(4, 'words', 'Done.')]; f.state = 'done';
+  await draw('primary');
+  expect(order()).toEqual(['brief', 'words', 'note', 'tools:1', 'words']);
+  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent', 'member', 'agent']);
+  const [note] = marked('data-session-note');
+  expect(note.props['data-align']).toBe('end');
+  expect(words(note)).toContain('Note from sam');
+  expect(words(note)).toContain('Use the quiet pump.');
+  expect(words(note)).not.toContain('Quoted note from');
+  expect(note.findAll((n: Found) => n.type === 'strong').map(words)).toEqual(['quiet']);
+  // It is a message, not a tool step: no step line is drawn for it.
+  expect(titles()).toEqual(['Read']);
 });
 
 it('draws a code line with an address in it as one line, its link inside it', async () => {

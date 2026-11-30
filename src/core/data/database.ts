@@ -546,6 +546,10 @@ const upgrades: readonly (readonly string[])[] = [
     models text NOT NULL,
     CONSTRAINT "model_ranking_orders_models_array" CHECK(json_valid("model_ranking_orders"."models") and json_type("model_ranking_orders"."models") = 'array')
   )`],
+
+  // 62: the note a trace step delivers, bound when loom writes it (conversation.sessionNote). Every step kept before
+  // has none, so none is attributed to anybody.
+  [`ALTER TABLE job_trace ADD COLUMN note_item text`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

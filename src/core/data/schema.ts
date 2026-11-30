@@ -2620,6 +2620,11 @@ export const jobTrace = sqliteTable('job_trace', {
   // What the step is (schema 55): a tool call or its result, the agent's own words between them, or its reasoning
   // where the harness gives it readably. Every step before schema 55 is a tool step (core/conversations/job-trace.ts).
   kind: text('kind', { enum: ['tool', 'words', 'reasoning'] }).notNull().default('tool'),
+  // The inbox item of the note sent to the session that this step delivers (schema 62): written by
+  // `conversation.sessionNote` alone, in the transaction that writes the item, and by no door a body reaches. It is
+  // how the page shows a note as its sender's message; a step without one, every step before schema 62 included, is
+  // attributed to nobody (core/conversations/job-trace.ts).
+  noteItem: text('note_item'),
 }, t => [
   primaryKey({ columns: [t.conversation, t.seq] }),
   check('job_trace_at_utc', utc(t.at)),
