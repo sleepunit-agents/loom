@@ -16,21 +16,28 @@ const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 // the complete release id even though the historical directory names are short.
 const hostScript = `
 set -euo pipefail
-action=$1; root=$2; target=$3; page=$4; probe=$5; shift 5
+action=$1; root=$2; target=$3; page=$4; probe=$5; database_id=$6; program_id=$7; home_id=$8; shift 8
+server_unit=""
+[[ -z "$page" ]] || server_unit=$1
 [[ "$root" == /* ]] || root="$HOME/$root"
 builds="$root/builds"
+exec 9>"$root/.loom-install.lock"
+flock -w 5 9 || exit 75
 verify_release() {
   [[ -d "$1" && ! -L "$1" && -f "$1/deploy-commit" && "$(cat "$1/deploy-commit")" == "$2" ]]
 }
 service_matches() {
-  local unit=$1 release=$2 candidate=$3 pid
+  local unit=$1 release=$2 candidate=$3 pid role=worker
+  [[ "$unit" != "$server_unit" ]] || role=server
   systemctl --user is-active --quiet "$unit" || return 1
   pid=$(systemctl --user show "$unit" --property=MainPID --value) || return 1
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
-  "/proc/$pid/exe" --input-type=module -e "$probe" "$pid" "$release" "$candidate"
+  "/proc/$pid/exe" --input-type=module -e "$probe" "$pid" "$release" "$candidate" "$role" "$database_id" "$program_id" "$home_id"
 }
 if [[ "$action" == stop ]]; then
-  systemctl --user stop "$@"
+  current=$(realpath -e "$root/current")
+  for unit in "$@"; do service_matches "$unit" "$current" ""; done
+  systemctl --user stop "$@" 9>&-
   for unit in "$@"; do
     [[ "$(systemctl --user show "$unit" --property=ActiveState --value)" == inactive ]]
     [[ "$(systemctl --user show "$unit" --property=MainPID --value)" == 0 ]]
@@ -53,14 +60,21 @@ fi
 release="$builds/\${target:0:8}"
 temp=$(mktemp -d "$builds/.install-XXXXXXXX")
 trap 'rm -rf -- "$temp"' EXIT
+fingerprint() {
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - -C "$1" . | sha256sum | cut -d' ' -f1
+}
+manifest="$builds/.loom-stage-$target.sha256"
 if [[ "$action" == stage ]]; then
   mkdir "$temp/release"
   tar -xf - -C "$temp/release"
   verify_release "$temp/release" "$target"
-  for artifact in dist/index.js dist/worker.js dist/web/next.html dist/shared-startup.js assets/data/schema.sql house/core package.json package-lock.json src/core/data/shipped-shapes scripts/install-host.mjs scripts/install-service-probe.mjs; do
-    test -e "$temp/release/$artifact"
-  done
+  expected=$(fingerprint "$temp/release")
   if [[ ! -e "$release" && ! -L "$release" ]]; then mv -T "$temp/release" "$release"; fi
+  verify_release "$release" "$target"
+  [[ "$(fingerprint "$release")" == "$expected" ]]
+  for artifact in dist/index.js dist/worker.js dist/web/next.html dist/shared-startup.js assets/data/schema.sql house/core package.json package-lock.json src/core/data/shipped-shapes scripts/install-host.mjs scripts/install-service-probe.mjs; do
+    test -e "$release/$artifact"
+  done
 fi
 verify_release "$release" "$target"
 if [[ "$action" == stage ]]; then
@@ -72,10 +86,17 @@ if [[ "$action" == stage ]]; then
     (cd "$release" && "/proc/$pid/exe" -e "const db = new (require('better-sqlite3'))(':memory:'); require('sqlite-vec').load(db); db.close(); require('onnxruntime-node'); require('@anush008/tokenizers')")
   done
 fi
-[[ "$action" == stage ]] && exit 0
+if [[ "$action" == stage ]]; then
+  printf '%s\n' "$expected" > "$temp/manifest"
+  mv -T "$temp/manifest" "$manifest"
+  exit 0
+fi
+if [[ "$action" == activate ]]; then
+  [[ "$(cat "$manifest")" == "$(fingerprint "$release")" ]]
+fi
 ln -s "$release" "$temp/current"
 mv -Tf "$temp/current" "$root/current"
-systemctl --user restart "$@"
+systemctl --user restart "$@" 9>&-
 for ((n=0; n<30; n++)); do
   ready=true
   for unit in "$@"; do service_matches "$unit" "$(realpath -e "$release")" "" || ready=false; done
@@ -100,23 +121,30 @@ export async function installHost([action, host, target = '', checkout], env = p
   const page = local ? env.LOOM_INSTALL_PAGE_URL || 'http://127.0.0.1:8790/' : '';
   if (local && !['http:', 'https:'].includes(new URL(page).protocol)) throw Error('Invalid household page URL');
   const probe = await readFile(new URL('./install-service-probe.mjs',import.meta.url),'utf8');
-  const args = ['-c',hostScript,'loom-install-host',action,root,target,page,probe,...units];
-  const file = local ? 'bash' : 'ssh';
-  const argv = local ? args : ['-o','BatchMode=yes','one-wsl','bash '+args.map(shellQuote).join(' ')];
+  const ids = ['DATABASE','PROGRAM','HOME'].map(key=>local ? required(env,'LOOM_INSTALL_'+key+'_ID') : '');
+  if (local && ids.some(id=>!/^\d+:\d+$/.test(id))) throw Error('Invalid service file identity');
+  if (new Set(units).size !== units.length) throw Error('Duplicate service unit');
+  const seconds = action === 'stage' ? 900 : 120;
+  const args = ['-c',hostScript,'loom-install-host',action,root,target,page,probe,...ids,...units];
+  const alias = env.LOOM_INSTALL_ONE_SSH || 'one-wsl';
+  if (!local && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(alias)) throw Error('Invalid worker SSH alias');
+  const bounded = ['timeout','-k','5s',seconds+'s','bash',...args];
+  const file = 'timeout';
+  const argv = local ? ['--foreground',...bounded.slice(1)] : ['--foreground','-k','5s',(seconds+15)+'s','ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=5','-o','ServerAliveCountMax=2',alias,bounded.map(shellQuote).join(' ')];
   if (action !== 'stage') return (await exec(file,argv,{env})).stdout.trim();
 
   if (!checkout || !isAbsolute(checkout)) throw Error('Expected a prepared checkout');
-  if ((await exec('git',['rev-parse','HEAD'],{cwd:checkout,env})).stdout.trim() !== target) throw Error('Prepared checkout differs from target');
+  if ((await exec('timeout',['--foreground','-k','5s','30s','git','rev-parse','HEAD'],{cwd:checkout,env})).stdout.trim() !== target) throw Error('Prepared checkout differs from target');
   const stage = await mkdtemp(join(tmpdir(),'loom-release-'));
   try {
     await writeFile(join(stage,'deploy-commit'),target+'\n');
     await writeFile(join(stage,'deploy-protocol'),'loom-daemon-v2\n');
     const archive = join(stage,'release.tar');
-    await exec('tar',['-cf',archive,'-C',checkout,'dist','assets','house','scripts','src/core/data/shipped-shapes','package.json','package-lock.json','node_modules','-C',stage,'deploy-commit','deploy-protocol'], {env});
+    await exec('timeout',['--foreground','-k','5s','900s','tar','-cf',archive,'-C',checkout,'dist','assets','house','scripts','src/core/data/shipped-shapes','package.json','package-lock.json','node_modules','-C',stage,'deploy-commit','deploy-protocol'], {env});
     const receiver = spawn(file,argv,{env,stdio:['pipe','inherit','inherit']});
     const finished = proc => new Promise((resolve,reject) => {
       proc.once('error',reject);
-      proc.once('close',code => code === 0 ? resolve() : reject(Error('Release transfer failed')));
+      proc.once('close',(code,signal) => code === 0 ? resolve() : reject(Object.assign(Error('Release transfer failed'),{code,signal})));
     });
     try { await Promise.all([finished(receiver),pipeline(createReadStream(archive),receiver.stdin)]); }
     finally { receiver.kill(); }
@@ -125,5 +153,10 @@ export async function installHost([action, host, target = '', checkout], env = p
 }
 
 if (installEntry(import.meta.filename)) {
-  console.log(await installHost(process.argv.slice(2)));
+  try { console.log(await installHost(process.argv.slice(2))); }
+  catch (error) {
+    // A lost connection or timed-out service operation can have switched code.
+    process.exitCode = [75,124,137,255].includes(error.code) || error.signal ? 75 : 1;
+    console.error('Host install action failed');
+  }
 }
