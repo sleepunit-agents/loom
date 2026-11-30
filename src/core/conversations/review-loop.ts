@@ -10,7 +10,7 @@ import {mergeTargetFor} from '../../apps/merge-target.js';
  * reviewer's words but the counts loom took from them when the round was filed and the verdict line. */
 import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { approvals, approvalRecord, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, inbox, jobs, messages } from '../data/schema.js';
+import { approvals, approvalRecord, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
 import { BUILD_ROLE, NO_SECOND_FAMILY, reviewThread, reviewRequest } from './review-place.js';
 import { sessionPulls, wakeFacts } from './wakes.js';
 import { handoffEnvelope } from './handoff-words.js';
@@ -85,7 +85,9 @@ export function replyRuling(reply: string): 'SHIP' | 'FIX' | undefined {
   return last === 'VERDICT: SHIP' ? 'SHIP' : last === 'VERDICT: FIX' ? 'FIX' : undefined;
 }
 
-type Round = { skipped: boolean } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
+// This first line belongs to the frozen-result writer. Read it only with that job's filed frozen receipt.
+export const RELEASED_REVIEW_STOP = 'Loom released this review stop because its commit was no longer the open pull request head.';
+type Round = { skipped: boolean; released: boolean } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
 /** One step of the loop: a request, with its one round (two for a high tier). */
 export interface Step {
   step: number; kind: 'review' | 'referee'; head: string; requestedAt: string; pending: boolean;
@@ -120,7 +122,10 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   const read: Round[] = db.select({ job: rounds.job, kind: rounds.kind, step: rounds.step, seat: rounds.seat, verdict: rounds.verdict, ruling: rounds.ruling,
     critical: rounds.critical, major: rounds.major, minor: rounds.minor, nit: rounds.nit, family: rounds.family, headCommit: rounds.headCommit,
     requestedAt: rounds.requestedAt, completedAt: rounds.completedAt,
+    released: sql<boolean>`coalesce(${frozenReviewResults.filedAt} is not null and ${frozenReviewResults.verdict} = ${rounds.verdict}
+      and instr(${rounds.findings}, ${RELEASED_REVIEW_STOP + '\n'}) = 1, 0)`.mapWith(Boolean),
     skipped: sql<boolean>`coalesce(${rounds.seat}=2 and ${jobs.exitBy}='loom' and instr(${jobs.endedNote}, ${NO_SECOND_FAMILY})=1, 0)`.mapWith(Boolean) }).from(rounds).leftJoin(jobs, eq(jobs.id, rounds.job))
+    .leftJoin(frozenReviewResults, eq(frozenReviewResults.job, rounds.job))
     .where(eq(rounds.change, change)).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
   const rows = filing ? read.map(row => row.job === filing.job && row.completedAt === null ? { ...row, ...filing, completedAt: row.requestedAt } : row) : read;
   const steps = new Map<number, Round[]>();
@@ -134,7 +139,7 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
       ? (gave(seats[0]) ? seats[0].ruling : 'NONE')
       : !counted.length || counted.some(seat => seat.verdict === 'NONE') ? 'NONE' : counted.every(seat => seat.verdict === 'CLEAR') ? 'CLEAR' : 'BLOCKING';
     const most = (key: keyof Severity) => Math.max(0, ...seats.map(seat => seat[key] ?? 0));
-    return { step, kind, head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
+    return { step, kind, ...(seats.some(seat => seat.released) ? {released: true} : {}), head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
       severity: { critical: most('critical'), major: most('major'), minor: most('minor'), nit: most('nit') },
       families: seats.flatMap(seat => seat.family && gave(seat) ? [seat.family] : []) };
   });
@@ -157,14 +162,9 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
     const step = /^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
     if (step) evidence.set(Number(step), card.moved || evidence.get(Number(step)) === true);
   }
-  const pull = db.select({head: changes.headCommit}).from(changes).where(eq(changes.id, change)).get();
   let start = 0;
   for (const [i, step] of ordered.entries()) {
-    // Card filing and round completion share a transaction. If filing failed, the round remains pending
-    // and nextStep cannot return approval. A completed stopping verdict without a card crossed a head read.
-    const next = ordered[i + 1];
-    const moved = evidence.get(step.step) ?? ((!filing || !!next) && step.head !== (next?.head ?? pull?.head));
-    if (oversized.has(step.step) || moved && nextStep(ordered.slice(start, i + 1)).kind === 'approval') {
+    if (step.released || oversized.has(step.step) || evidence.get(step.step) && nextStep(ordered.slice(start, i + 1)).kind === 'approval') {
       step.released = true;
       start = i + 1;
     }

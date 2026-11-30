@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -355,12 +355,12 @@ describe('what a step allows for merging', () => {
     round(2, { verdict: 'BLOCKING', major: 3, headCommit: b }); round(3, { verdict: 'BLOCKING', major: 3, headCommit: b });
     round(4, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b });
     round(5, { verdict: 'BLOCKING', major: 1, headCommit: b });
-    round(6, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b });
+    round(6, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b, findings: RELEASED_REVIEW_STOP + '\nCopied words.' });
     expect(loopMergeAllowance(db, id, b)).toEqual({ may: false, approval: true, reason: 'The review loop is an approval for an owner: A second referee ruled FIX.' });
-    // Moving back to an earlier CLEAR opens a new round. That old CLEAR cannot authorize a merge.
+    // Copied words without a frozen-result receipt cannot release the stop, even on a previously CLEAR head.
     put(head);
-    expect(nextStep(loopSteps(db, id)).kind).toBe('review');
-    expect(loopMergeAllowance(db, id, head)).toEqual({ may: false, reason: 'The latest round of this pull request is not a CLEAR or a referee SHIP on this commit.' });
+    expect(nextStep(loopSteps(db, id)).kind).toBe('approval');
+    expect(loopMergeAllowance(db, id, head)).toMatchObject({ may: false, approval: true });
   });
   it('lets no earlier CLEAR merge while a newer round on that head runs or after it (B2)', () => {
     const { db, round } = household();

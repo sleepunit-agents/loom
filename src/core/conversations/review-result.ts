@@ -13,7 +13,7 @@ import { exitStage, LOOM_EXIT } from '../../runtime/job-exit.js';
 import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
-import { familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
+import { familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, RELEASED_REVIEW_STOP, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
 import { loopStopCard } from '../../apps/approval-answer.js';
@@ -80,11 +80,11 @@ type LoopApproval = { change: string; head: string; why: string; details: string
 /** What the asking session is told of the loop once this round is filed, in loom's words, and what loom files with it.
  * `filing`: this round's job and finding lines, which a referee's list must hold though they are not stored yet. */
 async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Step[], filing: { job: string; family: string | null; lines: readonly string[] }):
-  Promise<{ next: string; approval?: Omit<LoopApproval, 'change' | 'head'> }> {
+  Promise<{ next: string; releaseStop?: boolean; approval?: Omit<LoopApproval, 'change' | 'head'> }> {
   const { db } = service, next = nextStep(steps);
   if(next.kind==='done'||next.kind==='approval'){
     const change=db.select({state:changes.state,head:changes.headCommit}).from(changes).where(eq(changes.id,target.change!)).get();
-    if(change?.state!=='open'||change.head!==target.head)return {next:`The reviewed head ${target.head} is no longer the open pull request's head. Loom recorded the review and filed no merge approval.${change?.state==='open'?' Ask conversation.review again at the new head.':''}`};
+    if(change?.state!=='open'||change.head!==target.head)return {releaseStop: true, next:`The reviewed head ${target.head} is no longer the open pull request's head. Loom recorded the review and filed no merge approval.${change?.state==='open'?' Ask conversation.review again at the new head.':''}`};
   }
   const failed = `this round gave no verdict. Loom asks again only ${NONE_IN_A_ROW} times in a row and ${NONE_IN_ALL} times in all before the merge is an owner's approval.`;
   switch (next.kind) {
@@ -416,7 +416,10 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       db.insert(frozenReviewResults).values({job:job.id,verdict,filedAt:at,answer:null})
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
       const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`;
-      changeReviewStore(db,service.now).fileFrozen(job.id,verdict,line,kept);
+      // Reserve the first line for the coordinator even if a job's diagnostic text happens to begin with it.
+      const findings = told?.releaseStop ? RELEASED_REVIEW_STOP + '\n' + line
+        : line.startsWith(RELEASED_REVIEW_STOP) ? 'Review result: ' + line : line;
+      changeReviewStore(db,service.now).fileFrozen(job.id,verdict,findings,kept);
       // A watch whose verdict can no longer be told never fires: it is stopped with the filing, not left standing.
       if(!relay&&thread)stopHandoffWatch(db,at,cv.id,'The review was filed, and its thread could not be told.');
       if(relay&&tell()){

@@ -900,6 +900,27 @@ it.each(['migration','no-verdict','second-fix'] as const)('records the review wi
  expect((await next.json()).value).toMatchObject({conversation:expect.any(String),commit:f.head()});
 });
 
+it.each([
+ ['closed','no verdict'],['moved','no verdict'],['closed','migration CLEAR'],['moved','CLEAR'],
+] as const)('remembers a %s pull when its %s result is filed and the reviewed head returns',async(state,ending)=>{
+ const changedFiles=ending==='migration CLEAR'?[...files,{path:'migrations/002.sql',additions:5,deletions:0}]:files;
+ const f=await fixture(undefined,undefined,changedFiles);
+ if(ending==='no verdict')await round(f,{},'No verdict.','none-first');
+ const final=await finalReview(f,ending==='no verdict'?'Still no verdict.':'VERDICT: CLEAR','stale-final');
+ if(state==='closed')f.put(fixtureChange({state:'closed',closed:f.now(),files:changedFiles}));
+ else f.push();
+ expect((await final.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,final.receipt.conversation)).toHaveLength(1));
+ f.put(fixtureChange({head:{id:final.head,ref:'art/t1781-fix'},files:changedFiles}));
+ expect(loopMergeAllowance(f.db,change,final.head).may).toBe(false);
+ await reportAgain(f,final.assignment.id);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(mailed(f,final.receipt.conversation)).toHaveLength(1);
+ const next=await f.ask({target:{change:'acme/app#3',head:final.head}},'review-original-again');
+ expect(next.status,await next.clone().text()).toBe(200);
+ expect((await next.json()).value).toMatchObject({kind:'review',commit:final.head});
+});
+
 it('keeps review admission pending after a failed stopping-card write, even after a new head is read',async()=>{
  const f=await fixture();
  await round(f,{},'No verdict.','failed-none-first');

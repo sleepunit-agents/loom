@@ -2497,8 +2497,10 @@ session may merge. Each rule, and why it is so:
   Ordinary review rounds since the last CLEAR or SHIP are also bounded to
   five, even if the session pushes before every request; the fifth non-CLEAR
   completion files an owner approval instead of allowing a sixth ordinary round.
-  Approval cards name the reviewed head even when the branch has moved; they say
-  that current-head CI does not describe the reviewed commit. If filing fails, the
+  Loom files a merge card only while the reviewed commit is the open pull request’s head.
+  If the pull moved or closed before a stopping verdict, CLEAR, or SHIP was filed, Loom
+  records the result on its round and requires a fresh review. A new review can start even if the pull later reopens
+  or returns to the same commit. If filing fails, the
   session receives a truthful failure notice, the result stays pending, and the
   existing 30-second delivery retry runs without losing the answer or duplicating
   success mail.
