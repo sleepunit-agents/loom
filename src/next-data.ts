@@ -12,6 +12,7 @@ import { bridgeConnections, bridgeIncoming } from './core/data/schema.js';
 import { bridgeSecretsTables, bridgeSecretsVisibility } from './core/data/bridge-secrets-visibility.js';
 import { changeReviewFields } from './pieces/changes/review-query.js';
 import { backlogWindowFields } from './core/data/backlog-window.js';
+import { catchupNumbersFields } from './core/data/catchup-numbers.js';
 import { workBoardFields } from './core/data/work-board.js';
 import { BridgeQueries, bridgeQueryFields } from './pieces/bridges/queries.js';
 import { bridgeSecretsReaderFields } from './pieces/bridges/readers.js';
@@ -87,7 +88,7 @@ export function nextData(db: DataDatabase, baseClock: Clock, originAllowed: (req
   const live = new DataLive(measure, LIVE_SETTLE_MS, LIVE_RELAXED_MS, scope);
   const bridges = new BridgeQueries(db, () => clock.now());
   let activityRead = false, currentJobsRead = false;
-  const ownFields = { ...boardQueryFields(db), ...contextTicketFields(db), ...epicWorkFields(db), ...workspaceDirectoryFields(db), ...workJobFields(db, () => clock.now(), () => { if (!currentJobsRead) { currentJobsRead = true; schedule(); } }), ...backlogWindowFields(db), ...workBoardFields(db), ...changeReviewFields(db,reviewWords), ...bridgeSecretsReaderFields(db), ...bridgeQueryFields(bridges, viewer => {
+  const ownFields = { ...boardQueryFields(db), ...contextTicketFields(db), ...epicWorkFields(db), ...workspaceDirectoryFields(db), ...workJobFields(db, () => clock.now(), () => { if (!currentJobsRead) { currentJobsRead = true; schedule(); } }), ...backlogWindowFields(db), ...catchupNumbersFields(db), ...workBoardFields(db), ...changeReviewFields(db,reviewWords), ...bridgeSecretsReaderFields(db), ...bridgeQueryFields(bridges, viewer => {
     const visibility = bridgeSecretsVisibility(viewer);
     return { connections: visibility.bridgeConnections!(getTableColumns(bridgeConnections)), incoming: visibility.bridgeIncoming!(getTableColumns(bridgeIncoming)) };
   }, () => { activityRead = true; schedule(); }) };

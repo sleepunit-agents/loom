@@ -13,13 +13,14 @@ import { createDataSchema, type DataDatabase } from '../../../src/core/data/data
 import { dataQueries } from '../../../src/core/data/queries.js';
 import { taskVisibility } from '../../../src/core/data/visibility.js';
 import { backlogWindowFields } from '../../../src/core/data/backlog-window.js';
+import { catchupNumbersFields } from '../../../src/core/data/catchup-numbers.js';
 import { agentPostFields } from '../../../src/core/conversations/agent-post-query.js';
 import { prepareAgentPost } from '../../../src/core/conversations/agent-posts.js';
 import type { WordsKey } from '../../../src/core/conversations/words.js';
 import { sqlVisibility } from '../../../src/policy-sql.js';
 import * as s from '../../../src/core/data/schema.js';
 import type { Viewer } from '../../../src/policy.js';
-import { catchupFrom, catchupItems, catchupPostsQuery, catchupQuery, type CatchupPost, type CatchupProject } from './bricks-catchup';
+import { catchupFrom, catchupItems, catchupNumbersQuery, catchupPostsQuery, catchupQuery, type CatchupPost, type CatchupProject } from './bricks-catchup';
 import { backlogWindowQuery, type BacklogWindow } from './bricks-trend';
 
 /** Words sealed as themselves: the reads open what they sealed, and the digests are real hashes. */
@@ -59,7 +60,7 @@ beforeEach(async () => {
 const generated = (viewer: Viewer) => dataQueries(client, { tables, visibility: taskVisibility(viewer) });
 const served = () => new GraphQLSchema({ query: new GraphQLObjectType({ name: 'Query', fields: () => ({
   ...agentPostFields(db, key, (viewer) => sqlVisibility(viewer, ['conversations']).conversations(getTableColumns(s.conversations))),
-  ...backlogWindowFields(db),
+  ...backlogWindowFields(db), ...catchupNumbersFields(db),
 }) }) });
 async function read(schema: GraphQLSchema, viewer: Viewer, source: string, variableValues: Record<string, unknown>) {
   const result = await graphql({ schema, source, variableValues, contextValue: { viewer } });
@@ -120,4 +121,13 @@ it('reads the trend\'s backlog history for a project the member may read, by gro
   expect(await window(sam, 'pond', null)).toBeNull();
   expect(await window(lee, 'garden', null)).toBeNull();
   expect(counts(await window(owner, 'pond', null))).toMatchObject({ start: 1, end: 1 });
+});
+
+it('reads the catch-up\'s numbers through the server\'s own field, by the tasks rule for the tickets a member may read', async () => {
+  const numbers = async (viewer: Viewer) => (await read(served(), viewer, catchupNumbersQuery, { since: day(19, 0) })).catchupNumbers;
+  expect(await numbers(sam)).toMatchObject({ ticketsClosed: 1, pullsMerged: 0, reviews: 0, sessions: 0, approvalsPending: 0 });
+  expect(await numbers(lee)).toMatchObject({ ticketsClosed: 0 });
+  // The answer says the period it is for, which the page checks before drawing it.
+  expect(await numbers(owner)).toMatchObject({ since: day(19, 0) });
+  expect(Object.keys(await numbers(owner)).length).toBe(18);
 });
