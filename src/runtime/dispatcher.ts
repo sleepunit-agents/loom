@@ -152,7 +152,8 @@ export class Dispatcher {
         // without one. It waits for such a worker, like a job no machine can take yet.
         const frozen=review?.target;
         if (frozen && !this.frozenReviewBoxes.has(box)) continue;
-        // A referee's findings are a file of its copy: only a worker that writes it takes one.
+        // A referee's findings are a file of its copy: only a worker that writes it takes one. One queued before the
+        // file has them inline instead; the worker learns that when it asks (runtime.reviewFindings answers none).
         const findings=!!frozen&&review?.loop?.kind==='referee';
         if (findings && !this.reviewFindingsBoxes.has(box)) continue;
         const selected=review?.role;

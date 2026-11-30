@@ -362,6 +362,24 @@ it('takes a referee\'s assignment and fetches its findings file as bytes, refusi
   await expect(control.reviewFindings!('job-1', new AbortController().signal)).rejects.toThrow('Referee findings exceed their bound');
 });
 
+it('reads no findings file for a referee loom queued before the file (t-2462)', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response({ findings: null }));
+  const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, frozenReviews: true });
+  expect(await control.reviewFindings!('job-1', new AbortController().signal)).toBeUndefined();
+});
+
+it('keeps pair events when a loom refuses only the referee findings file', async () => {
+  const refused = () => new Response(JSON.stringify({ ok: false, code: 'invalid', message: 'Input does not match operation schema' }), { status: 400 });
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused()).mockResolvedValueOnce(response(assignment));
+  const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, frozenReviews: true, pairEvents: true });
+  expect(await control.next()).toEqual(assignment);
+  expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input)).toEqual([
+    { execution: 'container', reviewResults: true, frozenReviews: true, reviewFindings: true, pairEvents: true },
+    { execution: 'container', reviewResults: true, frozenReviews: true, reviewFindings: true },
+    { execution: 'container', reviewResults: true, frozenReviews: true, pairEvents: true },
+  ]);
+});
+
 it('sends a frozen review\'s copy fingerprints with its finish, and nothing of them for any other job', async () => {
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => response({ ok: true }));
   const control = httpWorkerControl({ url: 'https://loom.example', token: 'fixture', signal: new AbortController().signal, fetch: fetcher, pause: async () => {} });

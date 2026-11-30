@@ -109,23 +109,29 @@ export function registerSharedRuntime(operations: Operations, db: DataDatabase, 
   // A referee's findings file, for the worker that claimed its job to write into the job's frozen copy (t-2462). Only
   // that worker, only while the job is starting (its copy is written before its body starts), and only a referee's.
   operations.register({ name: 'runtime.reviewFindings', write: false, doors: ['http'], input: jobInput.strict(),
-    output: z.object({ findings: z.base64() }).strict(),
+    // null: a referee queued by a loom from before the file has its findings inline in its brief (mail.ts passes it
+    // through whole), so its copy has no findings file and the worker writes none.
+    output: z.object({ findings: z.base64().nullable() }).strict(),
     may: (viewer, input) => assigned(viewer, input.job, ['starting']),
     async prepare(input) {
       const held = refereeHandoffOf(input.job), envelope = held && handoffEnvelope(held.words);
       if (!held || !envelope || !options.key) throw new OperationError('not-found', 'This job is no referee with a findings file');
       if (handoffDeadline(held, commsKeepDays(db)) <= Date.parse(options.now())) throw new OperationError('unavailable', 'The referee\'s brief outlived the household\'s keep time for words');
       const parts = refereeParts(await options.key.open(Buffer.from(envelope.cipher, 'base64')));
-      if (!parts) throw new OperationError('not-found', 'This job is no referee with a findings file');
+      if (!parts) return { findings: null, words: held.words };
       const bytes = Buffer.from(parts.findings, 'utf8');
       if (bytes.byteLength > REFEREE_FINDINGS_BYTES) throw new OperationError('invalid', 'The referee\'s findings file is larger than loom writes');
       return { findings: bytes.toString('base64'), words: held.words };
     },
     run(ctx, input, prepared) {
-      const job = dispatcher.jobs.get(input.job), found = prepared as { findings: string; words: string | null } | undefined;
+      const job = dispatcher.jobs.get(input.job), found = prepared as { findings: string | null; words: string | null } | undefined;
+      const held = refereeHandoffOf(input.job);
       // Asked again after the await: the same job, still starting on this worker, with the same sealed handoff.
-      if (job.box !== ctx.viewer.id || job.state !== 'starting' || !found || refereeHandoffOf(input.job)?.words !== found.words)
+      if (job.box !== ctx.viewer.id || job.state !== 'starting' || !found || !held || held.words !== found.words)
         throw new OperationError('conflict', 'The referee job changed; ask again');
+      // And its keep time again, as it stands now: it can pass, or the household can shorten it, while the words open.
+      if (handoffDeadline(held, commsKeepDays(db)) <= Date.parse(options.now()))
+        throw new OperationError('unavailable', 'The referee\'s brief outlived the household\'s keep time for words');
       return { findings: found.findings };
     },
   });

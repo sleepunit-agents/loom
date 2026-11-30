@@ -101,7 +101,7 @@ export interface WorkerControl {
   /** A frozen review's fetch credential: the one loom's forge bindings hold for the reviewed repository's owner. */
   reviewInput?(id:string,signal:AbortSignal):Promise<Uint8Array|undefined>;
   /** A referee's findings file (runtime.reviewFindings), for its copy: asked only of an assignment whose frozenReview says `findings`. */
-  reviewFindings?(id:string,signal:AbortSignal):Promise<Uint8Array>;
+  reviewFindings?(id:string,signal:AbortSignal):Promise<Uint8Array|undefined>;
   /** Parent generates raw bytes locally; the server receives only a fingerprint. */
   programInputs?(id: string, aliases: readonly string[], signal: AbortSignal): Promise<Map<string, Buffer>>;
   enrollBody?(id: string, signal: AbortSignal): Promise<BodyBootstrap>;
@@ -263,7 +263,8 @@ export async function workOnce(input: {
       let reviewInput: Uint8Array | undefined, findings: Uint8Array | undefined;
       try {
         reviewInput = assignment.frozenReview ? await control.reviewInput?.(assignment.id,abort.signal) : undefined;
-        // A referee's findings are a file of its copy (t-2462): none, no copy, so no ruling (the build is not tried).
+        // A referee's findings are a file of its copy (t-2462): refused, no copy, so no ruling (the build is not tried).
+        // None: a referee queued before the file has its findings inline in its brief, so its copy has no file.
         if (assignment.frozenReview?.findings) {
           if (!control.reviewFindings) throw new Error('This worker cannot fetch a referee\'s findings');
           findings = await control.reviewFindings(assignment.id,abort.signal);

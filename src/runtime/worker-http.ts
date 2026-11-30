@@ -264,7 +264,8 @@ export function httpWorkerControl(input: WorkerHttpOptions & { facts?: readonly 
     },
     reviewFindings: async (job, signal) => {
       const read = operationCaller({ ...input, signal: AbortSignal.any([input.signal, signal]) });
-      const { findings } = await read('reviewFindings', { job }, z.object({ findings: z.base64() }).strict());
+      const { findings } = await read('reviewFindings', { job }, z.object({ findings: z.base64().nullable() }).strict());
+      if (findings === null) return undefined;
       const bytes = Buffer.from(findings, 'base64');
       if (bytes.byteLength > REFEREE_FINDINGS_BYTES) throw new Error('Referee findings exceed their bound');
       return new Uint8Array(bytes);
@@ -275,7 +276,9 @@ export function httpWorkerControl(input: WorkerHttpOptions & { facts?: readonly 
       // A loom from before frozen reviews refuses the field: asked again without it, it sends none. One from before a
       // referee's findings file (t-2462) refuses that one: asked again without it, it places no referee here.
       const versions: Record<string, true>[] = input.frozenReviews ? [{ ...base[0], frozenReviews: true, reviewFindings: true }, { ...base[0], frozenReviews: true }, ...base] : base;
-      for (const capabilities of input.pairEvents ? [{...versions[0],pairEvents:true},...versions] : versions) {
+      // Pair events are asked with each version before it is asked without them, so a loom that refuses only another
+      // capability still hears that this worker publishes them.
+      for (const capabilities of input.pairEvents ? versions.flatMap(version => [{ ...version, pairEvents: true as const }, version]) : versions) {
         try { return (await call('next', { ...poll, ...capabilities }, workerAssignment.nullable())) ?? undefined; }
         catch (error) {
           if (!(error instanceof WorkerOperationFailure && error.schemaRefusal)) throw error;

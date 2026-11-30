@@ -2461,7 +2461,13 @@ session may merge. Each rule, and why it is so:
   only while it is starting, only for a referee) and writes it read-only into the
   copy before the first fingerprint, so it is part of what the fingerprints pin.
   A referee goes only to a worker that says it writes the file (`reviewFindings`
-  on `runtime.next`); an older worker leaves it waiting, like a busy family. The
+  on `runtime.next`); an older worker leaves it waiting, like a busy family. A
+  referee queued by a loom from before the file has its findings inline in its
+  sealed brief, with no mark: `runtime.reviewFindings` answers `findings: null`
+  for it, the worker writes no file, and the body gets the whole brief as it was
+  sealed. Loom checks the brief's keep time again after opening the words, so a
+  deadline that passes (or a keep time the household shortens) while they open
+  releases nothing. The
   file holds at most 640 KiB (`REFEREE_FINDINGS_BYTES`, so it fits one answer to
   a worker, base64, within 1 MiB); a longer list is cut, and the file and the
   brief both say which findings are not in it. No size of the findings stops the

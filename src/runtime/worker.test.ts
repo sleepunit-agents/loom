@@ -86,6 +86,11 @@ describe('worker work plane', () => {
     expect(await refused.run()).toBe('finished');
     expect(refused.executor.build).not.toHaveBeenCalled();
     expect(houseAgain.every(byte => byte === 0)).toBe(true); expect(forgeAgain.every(byte => byte === 0)).toBe(true);
+    // A referee queued before the file has its findings in its brief: loom sends none, and the copy is built without one.
+    const legacy = fixture(undefined, referee), forgeLegacy = Buffer.from('ACME_FORGE');
+    legacy.control.reviewInput = vi.fn(async () => forgeLegacy); legacy.control.reviewFindings = vi.fn(async () => undefined);
+    void legacy.run(); await flush();
+    expect(legacy.executor.build).toHaveBeenCalledWith(referee, expect.any(AbortSignal), undefined, forgeLegacy); legacy.abort.abort();
     // An ordinary frozen review is never asked for one.
     const plain = fixture(undefined, { ...referee, frozenReview: { repository: 'acme/app', head: '1'.repeat(40), base: '2'.repeat(40) } });
     plain.control.reviewInput = vi.fn(async () => Buffer.from('ACME_FORGE')); plain.control.reviewFindings = vi.fn(async () => file);

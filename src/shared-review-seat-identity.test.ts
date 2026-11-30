@@ -13,7 +13,9 @@ import * as s from './core/data/schema.js';
 import {bodyProgram} from './runtime/body-program.js';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {reviewPlace,reviewRequest} from './core/conversations/review-place.js';
-import {handoffEnvelope} from './core/conversations/handoff-words.js';
+import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js';
+import {refereeParts} from './core/conversations/review-brief.js';
+import {commsKeepDays} from './core/data/comms-days.js';
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
@@ -230,6 +232,45 @@ it('gives a referee with more than 16,000 characters of findings its findings fi
  await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
  expect(await opened(f,receipt.conversation)).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT SHIP\./);
  expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+});
+/** A referee's job, asked and claimed, with its sealed handoff: the inbox row the worker's fetch reads. */
+async function claimedReferee(f:F,id:string){
+ const input=await oversizedReferee(f);
+ const asked=await f.ask(input,id);expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
+ const receipt=(await asked.json()).value;
+ f.alive();f.clock.advance(60_000);f.alive();
+ const assignment=await f.next(id+'-poll');
+ expect(assignment).toMatchObject({conversation:receipt.conversation,frozenReview:{findings:true}});
+ const handoff=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,receipt.conversation),eq(s.inbox.source,'handoff'))).get()!;
+ return {receipt,assignment,handoff};
+}
+it('runs a referee queued before the findings file with its findings inline, writing no file (t-2462)',async()=>{
+ const f=await fixture(),{receipt,assignment,handoff}=await claimedReferee(f,'legacy-referee');
+ // The handoff as a loom from before the file sealed it: the findings in the brief itself, with no mark.
+ const parts=refereeParts(await f.key.open(Buffer.from(handoffEnvelope(handoff.words)!.cipher,'base64')))!;
+ const legacy=`${parts.brief}\n${parts.findings}`;
+ f.db.update(s.inbox).set({words:await sealHandoff(f.key,legacy,handoff.at,commsKeepDays(f.db))}).where(eq(s.inbox.id,handoff.id)).run();
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'legacy-findings');
+ expect(file.status,await file.clone().text()).toBe(200);
+ expect((await file.json()).value).toEqual({findings:null});
+ const told=await runBody(f,assignment,'- F1 to F24: POLISH, the same nit restated.\nVERDICT: SHIP');
+ expect(told).toContain('wrong output');expect(told).toContain('A counterargument.');
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'legacy-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ expect(await opened(f,receipt.conversation)).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT SHIP\./);
+});
+it('releases no findings whose keep time passes while loom opens them (t-2462)',async()=>{
+ const f=await fixture(),{assignment,handoff}=await claimedReferee(f,'expiring-referee');
+ // The deadline passes while the words are opened (here the brief is made older than any keep time, its sealed words
+ // unchanged): loom asks again before it sends the bytes.
+ const aged=new Date(Date.parse(handoff.at)-30*86_400_000).toISOString();
+ f.openGate(async()=>{f.db.update(s.inbox).set({at:aged}).where(eq(s.inbox.id,handoff.id)).run();});
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'expiring-findings');
+ f.openGate(async()=>{});
+ const said=await file.text();
+ expect(file.status,said).not.toBe(200);
+ expect(said).toContain('outlived the household');
 });
 it('withdraws an older loom\'s oversized stop card when the head moves, and reviews the new head',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
