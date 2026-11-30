@@ -399,7 +399,9 @@ export function containerWorkerExecutor(config: {
     build(job, signal, repositoryInput, reviewInput, findings) {
       const reviewCommit = job.coldReview?.headCommit;
       if (reviewInput && !job.frozenReview) throw new UnservedJobError('Only a frozen review is given a review fetch credential');
-      if (!!findings !== !!job.frozenReview?.findings) throw new UnservedJobError('Only a referee\'s frozen review is given a findings file, and a referee always is');
+      // A referee loom queued before the findings file has its findings inline in its brief, so it comes with none and
+      // its copy has no file: only a file sent for a job that is not a referee is refused.
+      if (findings && !job.frozenReview?.findings) throw new UnservedJobError('Only a referee\'s frozen review is given a findings file');
       if (job.coldReview) {
         if (!reviewCommit || job.house.file !== '' || job.program || repositoryInput)
           throw new UnservedJobError('Cold reviews require a pinned, copy-only house without an agent credential');
