@@ -348,4 +348,19 @@ it('holds an approval answer at the hourly cap and never admits the old reply in
  const marker = f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:' + trigger)).get()!;
  expect(JSON.parse(marker.tool!)).toMatchObject({event:'approval',held:'capped'});
  expect(marker.inboxItem).toBeNull();
+ expect((await f.call('answer',{id:approval,answer:'deny',reason:'Hold this release.'},'revoke',f.owner)).status).toBe(200);
+ const revocation = f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,approval + ':denied')).get();
+ expect(revocation).toMatchObject({state:'done',job:null,why:'Hold this release.'});
+ expect(f.root.services.approvals.get(approval).state).toBe('denied');
+});
+
+it('keeps the decision readable after a member stops the approval watch', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging the pump.', 'start-approval');
+ const approval = await f.ask();
+ f.root.writes.run(() => f.root.services.tempo.triggers.stop(approvalWatchId(approval)));
+ expect((await f.call('answer', {id:approval, answer:'deny', reason:'Wait for inspection.'}, 'decision', f.owner)).status).toBe(200);
+ const receipt = f.db.select().from(s.inbox).where(eq(s.inbox.source,'answer')).get();
+ expect(receipt).toMatchObject({state:'done', job:null, conversation:f.thread.conversation, why:'Wait for inspection.'});
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.source,'trigger')).all()).toHaveLength(0);
 });

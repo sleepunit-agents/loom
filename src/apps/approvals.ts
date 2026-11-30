@@ -40,9 +40,9 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     const questions = mail.resolve('approval', row.id, allowed ? 'Allowed' : 'Denied');
     // One answer returns to the asking agent, even if several owners saw it.
     // A later denial of an allowance is a new event, not a replay of its answer.
-    // The watch delivers the answer on its original chain, subject to the hourly cap. Keep the ordinary receipt off the job queue.
-    const watch = db.select({ enabled: triggers.enabled }).from(triggers).where(eq(triggers.id, approvalWatchId(row.id))).get();
-    const watched = watch && (watch.enabled || row.state === 'pending');
+    // For a watched card only the one-shot wake may admit a turn. Keep all receipts readable,
+    // including a revocation after the wake fired or an answer after its member stopped it.
+    const watched = db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, approvalWatchId(row.id))).get();
     mail.send({ toKind: 'agent', to: row.agent, conversation: row.conversation,
       source: questions.length ? 'answer' : 'approval', sourceId: questions[0]?.id ?? `${row.id}:denied`,
       fromKind: 'person', fromId: member, words: [allowed ? 'Allow' : 'Deny', row.ask, allowed ? row.ifYes : row.ifNo, ...(reason ? [reason] : [])].join('\n'),
@@ -145,6 +145,11 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     withdraw(id: string, agent: string, reason = '') {
       return db.transaction(() => {
         const row = expire(get(id));
+        if (row.state === 'withdrawn' && row.agent === agent && reason) {
+          // The requester withdrew the question earlier. This source read now withdraws its loop stop.
+          record(row, 'withdraw', reason);
+          return row;
+        }
         if (row.agent !== agent || !['pending', 'allowed'].includes(row.state)) throw new Error('Approval cannot be withdrawn');
         db.update(approvals).set({ state: 'withdrawn', expiresAt: null }).where(eq(approvals.id, id)).run();
         stopApprovalWatch(db, now(), id);
