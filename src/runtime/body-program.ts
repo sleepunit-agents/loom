@@ -106,17 +106,18 @@ export async function bodyProgram(input: {
   const tell=(value:Parameters<NonNullable<typeof client>['status']>[0])=>client!.status(value).catch((error:unknown)=>{if(error instanceof BodyContactExpired)contactExpired=true;if(!first)unavailable=true;throw error;});
   const stopBeats=async()=>{cancel?.();cancel=undefined;await pending;};
   const nativeAbort = new AbortController(), signal = AbortSignal.any([jobSignal,nativeAbort.signal]);
-  // loom's last failed answer to each of the body's requests, by path; an answer that later succeeds clears its path. A body
-  // that leaves at a stage of its own says why from these (job-failure.ts: loom-refused, loom-unreachable), never in words.
-  const loomFailures=new Map<string,JobFailure>();
+  // loom's last failed answer to each of the body's requests, by path, with the stage the body was in when it asked; an answer
+  // that later succeeds clears its path. A body that leaves at a stage of its own says why from the ones asked in that stage
+  // (job-failure.ts: loom-refused, loom-unreachable), never in words. One from an earlier stage is not why this one failed.
+  const loomFailures=new Map<string,{failure:JobFailure;stage:number}>();
   const loomFetch:typeof fetch=async(url,init)=>{
-    const path=url instanceof Request?url.url:String(url);
+    const path=url instanceof Request?url.url:String(url),stage=exit;
     try{
       const response=await (input.fetch??fetch)(url,init);
       loomFailures.delete(path);
-      if(!response.ok&&response.status>=100&&response.status<=599)loomFailures.set(path,{reason:'loom-refused',status:response.status});
+      if(!response.ok&&response.status>=100&&response.status<=599)loomFailures.set(path,{failure:{reason:'loom-refused',status:response.status},stage});
       return response;
-    }catch(error){loomFailures.delete(path);loomFailures.set(path,{reason:'loom-unreachable'});throw error;}
+    }catch(error){loomFailures.delete(path);loomFailures.set(path,{failure:{reason:'loom-unreachable'},stage});throw error;}
   };
   const secrets = bodyStartupSecrets(input.env, {fetch:loomFetch,clock:input.clock,onJobEnded});
   const erase = () => { bytes?.fill(0); eraseBootstrap(bootstrap); context.length = 0; incoming.length=0; };
@@ -561,7 +562,8 @@ export async function bodyProgram(input: {
     // Any other stage, or a lost contact, says why too, so the job's row keeps a reason whatever stage it failed at (t-2473):
     // loom's last failed answer, or the body's own check. A harness that gave no reason says none; loom keeps `unknown`.
     const atHarness=!unavailable&&exit===BODY_EXIT.harness;
-    const reason=atHarness?failed:[...loomFailures.values()].at(-1)??{reason:unavailable?'loom-unreachable' as const:'body-error' as const};
+    const asked=[...loomFailures.values()].filter(one=>one.stage===exit||unavailable).at(-1)?.failure;
+    const reason=atHarness?failed:asked??{reason:unavailable?'loom-unreachable' as const:'body-error' as const};
     const why=reason?failureLine(reason):'';
     input.error((contactExpired?BODY_CONTACT_MESSAGE+'\n':'Body stopped: invalid input or unavailable execution\n')+why); return unavailable?BODY_EXIT.contact:exit;
   }

@@ -160,5 +160,6 @@ it('retires the projection on listener setup failure before a held heartbeat set
   const before=requests;expect(await captured!.call('loom_query',{query:'{agents{id}}'})).toMatchObject({isError:true});expect(requests).toBe(before);
   let ended=false;void running.then(()=>{ended=true;});await Promise.resolve();expect(ended).toBe(false);expect(spawn).not.toHaveBeenCalled();
  }finally{release();}
- expect(await running).toBe(BODY_EXIT.tools);expect(errors).toHaveBeenCalledExactlyOnceWith('Body stopped: invalid input or unavailable execution\n');
+ // Why is the body's own failed setup: a refusal loom gave in an earlier stage is not this stage's reason (t-2473).
+ expect(await running).toBe(BODY_EXIT.tools);expect(errors).toHaveBeenCalledExactlyOnceWith('Body stopped: invalid input or unavailable execution\nloom-job-failure {"reason":"body-error"}\n');
 });
