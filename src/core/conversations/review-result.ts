@@ -84,7 +84,7 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
   const { db } = service, next = nextStep(steps);
   if(next.kind==='done'||next.kind==='approval'){
     const change=db.select({state:changes.state,head:changes.headCommit}).from(changes).where(eq(changes.id,target.change!)).get();
-    if(change?.state!=='open'||change.head!==target.head)return {next:`The reviewed head ${target.head} is no longer the open pull request's head. Loom recorded the review and filed no merge approval.`};
+    if(change?.state!=='open'||change.head!==target.head)return {next:`The reviewed head ${target.head} is no longer the open pull request's head. Loom recorded the review and filed no merge approval.${change?.state==='open'?' Ask conversation.review again at the new head.':''}`};
   }
   const failed = `this round gave no verdict. Loom asks again only ${NONE_IN_A_ROW} times in a row and ${NONE_IN_ALL} times in all before the merge is an owner's approval.`;
   switch (next.kind) {

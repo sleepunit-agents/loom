@@ -26,6 +26,7 @@ const base='b'.repeat(40),change='github:acme/app#3',ticket='t-1781';
 const heads=['a','c','d','e','f','9','8'].map(c=>c.repeat(40));
 const CONTRACT='CONTRACT: ticket t-1781 says the pump rate doubles and nothing else changes.';
 const role={agent:'art',id:'review',description:'Review the supplied change for correctness and repository standards.',models:['rev-claude','rev-codex','rev-gemini']};
+const buildRole={agent:'art',id:'build',description:'Build the requested change.',models:['author'],providers:[]};
 const buildToken='body_'+'b'.repeat(64);
 const files=[{path:'src/pump.ts',additions:2,deletions:1}];
 
@@ -34,7 +35,7 @@ const files=[{path:'src/pump.ts',additions:2,deletions:1}];
 async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy'], models = role.models, initialFiles=files){
  // What loom's poll of GitHub reads: the pull request as the test last set it, so a poll never moves it back.
  const pulls=new Map<string,ReturnType<typeof fixtureChange>>([[change,fixtureChange({files:initialFiles})]]);
- const f=await bodyFixture(clean,{workRoles:[{...role,models}],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
+ const f=await bodyFixture(clean,{workRoles:[{...role,models},buildRole],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
   {model:'rev-claude',provider:'openai',harness:'claude',series:'rev'},{model:'rev-codex',provider:'openai',harness:'codex',series:'rev'},{model:'rev-gemini',provider:'openai',harness:'agy',series:'rev'}],
   changes:{read:async()=>[...pulls.values()],reviewBindings:{acme:'github-acme'},reviewBase:async()=>base}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
@@ -67,7 +68,7 @@ async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','c
  // The owner's thread handed the work to a build session, which is running and opened the pull request.
  f.db.update(s.inbox).set({state:'done',job:'job'}).where(eq(s.inbox.conversation,f.thread.conversation)).run();
  const build=root.writes.run(()=>{
-  const cv=root.services.conversations.open({agent:'art',member:'alice',project:'pond',venue:'handoff',place:reviewPlace('job','build-t1781',{id:'build',revision:'r1'}),label:'Build t-1781',direct:false});
+  const cv=root.services.conversations.open({agent:'art',member:'alice',project:'pond',venue:'handoff',place:reviewPlace('job','build-t1781',{id:'build',revision:roleRevision(buildRole)}),label:'Build t-1781',direct:false});
   const parent=db.select().from(s.jobs).where(eq(s.jobs.id,'job')).get()!;
   db.insert(s.jobs).values({...parent,id:'build-job',conversation:cv.id,title:'Build',state:'running',harness:'claude',model:'author'}).run();
   db.insert(s.conversationTasks).values({conversation:cv.id,task:ticket}).run();
@@ -315,7 +316,7 @@ it('files a SHIP on a change with a schema migration as an approval for an owner
  const f=await fixture();
  const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
  const brief=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',fromKind:'agent',fromId:'art',
-  source:'handoff',sourceId:'build-brief',words:await sealHandoff(f.key,'Build the pump',f.now(),7),
+  source:'handoff',sourceId:JSON.stringify(['job','build-t1781']),words:await sealHandoff(f.key,'Build the pump',f.now(),7),
   ...chainColumns({chain:[f.thread.conversation],startedAt:original.at},'alice')});
  f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
  f.put(fixtureChange({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]}));
