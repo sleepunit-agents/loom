@@ -1,5 +1,8 @@
 import {it,expect,vi} from 'vitest';
-import {performInstall} from './install-merged-build.mjs';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {performInstall,validateTargetProgram} from './install-merged-build.mjs';
 
 const old='a'.repeat(40),target='b'.repeat(40), checkout='/clean/checkout';
 function example(schema=1) {
@@ -19,12 +22,13 @@ function example(schema=1) {
     authorize:vi.fn(async()=>'allowed'),
     failed:vi.fn(async()=>{}),
   };
-  const run=()=>performInstall({target,checkout,host,migration,
+  const stillAuthorized=vi.fn(()=>true),validate=vi.fn(async()=>{});
+  const run=()=>performInstall({target,checkout,host,migration,validate,stillAuthorized,
     prepare:async()=>{events.push('prepare');return schema;},
     drain:async(install:()=>Promise<unknown>)=>{gated=true;try{return await install();}finally{gated=false;}},
     mark:async()=>{events.push('record');},
   });
-  return {old,target,before,state,host,migration,events,run};
+  return {old,target,before,state,host,migration,events,run,stillAuthorized,validate};
 }
 it('backs up, installs and verifies both hosts inside the drain',async()=>{
   const x=example();expect(await x.run()).toEqual({status:'installed',before:x.before,after:{schema:1,household:target,one:target}});
@@ -61,4 +65,35 @@ it('polls an existing card without repeating the build or backup',async()=>{
   Object.assign(x.migration,{cached:()=>({from:1,to:2})});
   x.migration.authorize.mockResolvedValue('pending');
   expect((await x.run()).status).toBe('pending');expect(x.events).toEqual([]);
+});
+
+it.each([1,2])('rechecks the watch and owner immediately before switching schema %s',async schema=>{
+  const x=example(schema);
+  x.stillAuthorized.mockReturnValueOnce(true).mockReturnValueOnce(false);
+  expect((await x.run()).status).toBe('stopped');expect(x.host.activate).not.toHaveBeenCalled();
+});
+it('reads the candidate program schema again under the drain before opening a service',async()=>{
+  const x=example();
+  x.validate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('Candidate refused the current program'));
+  await expect(x.run()).rejects.toThrow('Candidate refused');
+  expect(x.host.activate).not.toHaveBeenCalled();
+});
+it('validates the installed program file with the selected build and rejects a database path change',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'candidate-program-'));
+  try {
+    mkdirSync(join(home,'dist'));
+    writeFileSync(join(home,'dist','shared-startup.js'), `import {readFileSync} from 'node:fs';
+      export function readSharedProgram(path){
+        const config=JSON.parse(readFileSync(path));
+        if(config.format!==2)throw Error('Unsupported candidate setting');
+        return config;
+      }`);
+    const config=join(home,'program.json');
+    writeFileSync(config,JSON.stringify({database:'/db',format:1}));
+    await expect(validateTargetProgram(home,home,'/db')).rejects.toThrow('Unsupported candidate setting');
+    writeFileSync(config,JSON.stringify({database:'/elsewhere',format:2}));
+    await expect(validateTargetProgram(home,home,'/db')).rejects.toThrow('database changed');
+    writeFileSync(config,JSON.stringify({database:'/db',format:2}));
+    await expect(validateTargetProgram(home,home,'/db')).resolves.toBeUndefined();
+  }finally{rmSync(home,{recursive:true,force:true});}
 });

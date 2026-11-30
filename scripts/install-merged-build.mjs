@@ -36,6 +36,12 @@ async function checkoutTarget(repository,target,checkout,before){
   return dataSchemaNumber;
 }
 
+export async function validateTargetProgram(checkout,home,databasePath){
+  const {readSharedProgram}=await import(pathToFileURL(join(checkout,'dist/shared-startup.js')).href);
+  const candidate=readSharedProgram(join(home,'program.json'));
+  if(candidate.database!==databasePath)throw Error('Configured household database changed during preparation');
+}
+
 function databaseSchema(databasePath,verify){
   const db=new Database(databasePath,{readonly:true,fileMustExist:true});
   try{
@@ -75,7 +81,7 @@ function validState(state){
 }
 function matches(a,b){return a.household===b.household && a.one===b.one && a.schema===b.schema;}
 
-export async function performInstall({target,checkout,host,prepare,migration,drain,mark}){
+export async function performInstall({target,checkout,host,prepare,validate,migration,drain,mark,stillAuthorized}){
   if(!sha(target))throw Error('Expected a full merge commit');
   const before=validState(await host.inspect(false));
   const cached=migration.cached({target,before});
@@ -88,6 +94,7 @@ export async function performInstall({target,checkout,host,prepare,migration,dra
   await host.backup();
   const schema=await prepare(before);
   if(!Number.isSafeInteger(schema)||schema<before.schema)throw Error('Target schema cannot be installed');
+  await validate();
   const migrating=schema>before.schema;
   let evidence;
   const finish=(status,after)=>({status,before,after});
@@ -100,9 +107,12 @@ export async function performInstall({target,checkout,host,prepare,migration,dra
   }
   return drain(async()=>{
     if(!matches(before,await host.inspect(true)))throw Error('Installed build changed while preparing');
+    await validate();
+    if(stillAuthorized()!==true)return finish('stopped',before);
     if(migrating && await migration.authorize({target,before,evidence,spend:true})!=='allowed')throw Error('Migration approval could not be spent');
     const attempted=[];
     await mark();
+    if(stillAuthorized()!==true)return finish('stopped',before);
     try{
       for(const name of hosts){
         if(before[name]===target)continue;
@@ -132,6 +142,7 @@ export async function performInstall({target,checkout,host,prepare,migration,dra
 export async function installMergedBuild(options){
   const {target,home,repository,adapter=fileURLToPath(new URL('./install-host.mjs',import.meta.url)),evidenceDirectory,drainTimeoutMs=900_000}=options;
   if(!sha(target)||![home,repository,adapter,evidenceDirectory].every(p=>typeof p==='string'&&isAbsolute(p)))throw Error('Invalid install configuration');
+  if(typeof options.stillAuthorized!=='function')throw Error('A live owner and install watch are required');
   const {readSharedProgram}=await import('../dist/shared-startup.js');
   const {database:databasePath}=readSharedProgram(join(home,'program.json'));
   const marker=join(evidenceDirectory,'install-started');
@@ -143,6 +154,7 @@ export async function installMergedBuild(options){
   const checkout=join(directory,'checkout');
   try{
     return await performInstall({target,checkout,host:hostPorts(adapter,databasePath),
+      stillAuthorized:options.stillAuthorized,validate:()=>validateTargetProgram(checkout,home,databasePath),
       prepare:before=>checkoutTarget(repository,target,checkout,before),
       migration:createMigrationPorts({...options,databasePath}),
       drain:run=>withInstallDrain(databasePath,{timeoutMs:drainTimeoutMs},run),

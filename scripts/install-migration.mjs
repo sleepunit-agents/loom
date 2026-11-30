@@ -40,7 +40,6 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
     const saved = receipt(input);
     assert.ok(saved, 'Missing rehearsal');
     assert.deepEqual(saved.evidence, evidence);
-    const file = join(evidenceDirectory, recovery ? 'migration-recovery-card.json' : 'migration-install-card.json');
     const exact = 'household:' + (recovery ? 'migration-recovery:' : 'migration-install:') + target + ':' + digest(saved);
     const client = new Database(databasePath, {fileMustExist: true});
     try {
@@ -48,10 +47,12 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
       const db = dataDatabase(client);
       const approvals = approvalService(db);
       return client.transaction(() => {
-        const stored = read(file);
-        if (!stored) {
+        // This database transaction owns both the identity and state of the card.
+        // A lost process can retry whether SQLite committed it or rolled it back.
+        const matches = client.prepare("SELECT id FROM approvals WHERE target=? AND kind='command'").all(exact);
+        if (!matches.length) {
           const wording = recovery ? 'Review recovery for the failed migration install' : 'Install the rehearsed database migration';
-          const request = approvals.request({
+          approvals.request({
             agent, member, actingFor: member, project, conversation, askedFrom: conversation,
             kind: 'command', target: exact, what: wording,
             why: recovery ? 'Post-install verification failed.' : 'The merged build changes the household database.',
@@ -60,16 +61,20 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
             ifNo: recovery ? 'Leave the failed install for the owner to inspect.' : 'Keep the installed build.',
             details: JSON.stringify({target, installed: before, rehearsal: evidence}, null, 2),
           });
-          save(file, {id: request.id, exact});
           return 'pending';
         }
-        assert.equal(stored.exact, exact);
-        const existing = approvals.get(stored.id);
-        assert.equal(existing.target, exact);
+        assert.equal(matches.length, 1, 'Conflicting cards for this exact rehearsal');
+        const existing = approvals.get(matches[0].id);
         assert.equal(existing.conversation, conversation);
+        assert.equal(existing.agent, agent);
+        assert.equal(existing.member, member);
+        assert.equal(existing.project, project ?? null);
+        assert.equal(existing.askedFrom, conversation);
+        assert.equal(existing.actingFor, member);
+        assert.deepEqual(JSON.parse(existing.details), {target, installed: before, rehearsal: evidence});
         if (existing.state === 'pending') return 'pending';
-        if (recovery || existing.state !== 'allowed' || !householdOwners(db).includes(existing.decidedBy)) return 'denied';
-        if (input.spend === false) return 'allowed';
+        if (existing.state !== 'allowed' || !householdOwners(db).includes(existing.decidedBy)) return 'denied';
+        if (recovery || input.spend === false) return 'allowed';
         return approvals.use(existing.id, agent, 'command', exact).ok ? 'allowed' : 'denied';
       }).immediate();
     } finally { client.close(); }

@@ -1,4 +1,4 @@
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {expect, it} from 'vitest';
@@ -27,7 +27,15 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     expect(client.prepare('SELECT MAX(number) FROM migrations').pluck().get()).toBe(from);
     expect(await gate.rehearse({target,before,checkout:'missing'})).toEqual(evidence);
     const input = {target,before,evidence};
+    // Lose the transaction after it has inserted the card. A dangling receipt from
+    // the old installer must not make the approved retry depend on a nonexistent row.
+    writeFileSync(join(dir,'migration-install-card.json'), JSON.stringify({id:'a-rolled-back'}));
+    client.exec("CREATE TRIGGER abort_request BEFORE INSERT ON approval_record BEGIN SELECT RAISE(ABORT,'injected rollback'); END");
+    await expect(gate.authorize(input)).rejects.toThrow('injected rollback');
+    expect(client.prepare('SELECT count(*) FROM approvals').pluck().get()).toBe(0);
+    client.exec('DROP TRIGGER abort_request');
     expect(await gate.authorize(input)).toBe('pending');
+    rmSync(join(dir,'migration-install-card.json'));
     expect(await gate.authorize(input)).toBe('pending');
     const cards = approvalService(dataDatabase(client));
     const [card] = cards.list();
@@ -37,5 +45,32 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     await expect(gate.authorize({...input,target:'c'.repeat(40)})).rejects.toThrow();
     expect(await gate.authorize(input)).toBe('allowed');
     expect(await gate.authorize(input)).toBe('denied');
+    expect(cards.list()).toHaveLength(1);
+
+    // Recovery can only invite the owner to review. Neither answer executes a restore.
+    expect(gate.failed(input)).toBe('pending');
+    const recovery=cards.list().find(row=>row.target.includes('migration-recovery'));
+    cards.allow(recovery.id,'alex',undefined,undefined,true);
+    expect(gate.failed(input)).toBe('denied');
+    cards.deny(recovery.id,'alex');
+    expect(gate.failed(input)).toBe('denied');
+    expect(cards.list()).toHaveLength(2);
+    // Exercise a real owner Allow on a separate exact recovery rehearsal.
+    const secondDir=join(dir,'second');
+    mkdirSync(secondDir);
+    const second=createMigrationPorts({databasePath,evidenceDirectory:secondDir,conversation:'cv-test',member:'alex',agent:'fern'});
+    const next='c'.repeat(40);
+    const secondEvidence=await second.rehearse({target:next,before,checkout:resolve('.')});
+    const secondInput={target:next,before,evidence:secondEvidence};
+    expect(await second.authorize(secondInput)).toBe('pending');
+    const denied=cards.list().find(row=>row.target.includes('migration-install:'+next));
+    cards.deny(denied.id,'alex');
+    expect(await second.authorize(secondInput)).toBe('denied');
+    expect(gate.failed(input)).toBe('denied');
+    expect(second.failed(secondInput)).toBe('pending');
+    const human=cards.list().find(row=>row.target.includes('migration-recovery:'+next));
+    cards.allow(human.id,'alex');
+    expect(second.failed(secondInput)).toBe('allowed');
+    expect(cards.list()).toHaveLength(4);
   } finally { client.close(); rmSync(dir,{recursive:true,force:true}); }
 });
