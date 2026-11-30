@@ -13,6 +13,7 @@ import type { Clock } from '../clock.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { localDate, nextTime } from './calendar.js';
 import { MESSAGE_WORDS_MAX } from '../conversations/words.js';
+import { repositoryKey } from '../../pieces/changes/model.js';
 
 export type Trigger = typeof triggers.$inferSelect;
 export function matchesClockSchedule(row: Trigger | undefined, agent?: string) {
@@ -21,13 +22,21 @@ export function matchesClockSchedule(row: Trigger | undefined, agent?: string) {
 }
 const text = z.string().min(1);
 const placement = { needs: machineFacts.nullish(), prefers: machineFacts.nullish() };
+/** What a pull-request watch names, in the one form loom records changes by (`github:<owner/repo, lower case>#<n>`,
+ * pieces/changes/model.ts). Loom's other doors take a pull request as `owner/repo#n` (conversation.review, handoff), so a
+ * watch asked for in that form, with the owner's capitals or a trailing `.git` (repositoryKey), is the same watch: unnormalized it names no record, and the
+ * door refuses it as it refuses one the caller may not read, with no word of why (t-2466). Anything else is left as sent. */
+export function canonicalWatch<T extends string | null | undefined>(watches: T): T {
+  const found = typeof watches === 'string' ? /^(change|change-end):(?:github:)?([A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,9})$/.exec(watches) : null;
+  return (found ? `${found[1]}:github:${repositoryKey(found[2])}#${found[3]}` : watches) as T;
+}
 export const HOST_SCHEDULE_REFUSAL = 'Host execution is unavailable for scheduled work. Schedule a container job or use an approved machine read.';
 export const triggerInput = z.object({
   execution: z.enum(['container', 'host']).optional(),
   parked: z.boolean().optional(),
   scheduleName: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/).optional(),
   id: text.optional(), ownerKind: z.enum(triggers.ownerKind.enumValues), owner: text.nullable().optional(),
-  sourceKind: z.enum(['time', 'pull-request', 'answer', 'job']), watches: text.nullable().optional(),
+  sourceKind: z.enum(['time', 'pull-request', 'answer', 'job']), watches: text.nullable().optional().transform(canonicalWatch),
   times: text.nullable().optional(), days: text.nullable().optional(), lifespan: z.enum(['until-stopped', 'today', 'once']),
   targetKind: z.enum(triggers.targetKind.enumValues), target: text.nullable().optional(),
   toKind: z.enum(triggers.toKind.enumValues).nullable().optional(), to: text.nullable().optional(), project: text.nullable().optional(),
@@ -80,6 +89,12 @@ export interface TriggerEffects {
   knows?(name: string): boolean;
   /** Resolve relative household repository files; no runtime home is read here. */
   instructions?(file: string): string;
+  /** Why an event-watching trigger may no longer see what it watches, or nothing (t-2466: a member who has lost the record
+   * since). Asked before a new event is logged `observed` for it, which then drops the event with nothing written and the
+   * trigger left as it was; and by `stopUnseen`, which alone stops such a trigger. Pure: no write, no word to anybody. */
+  observes?(trigger: Trigger): string | undefined;
+  /** Told once `stopUnseen` has stopped a trigger for `observes`'s reason, in the same transaction. */
+  lapsed?(trigger: Trigger, reason: string): void;
   changed?(): void;
 }
 
@@ -337,9 +352,28 @@ export class TriggerEngine {
           .where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline', 'baseline-spent']))).all();
         const spent = Math.max(0, ...rows.filter(row => row.event === 'baseline-spent').map(row => row.seq));
         if (rows.some(row => row.note === eventId && (row.event === 'observed' || (row.event === 'baseline' && row.seq > spent)))) continue;
+        // One that may no longer see the event drops it: nothing is logged, and it is not stopped here. Stopping it, or
+        // telling anybody, at this moment would date the very event it may not see (a job's source emits only as the job
+        // ends). `stopUnseen` stops it on a write of its own, when the access is lost (t-2466).
+        if (this.effects.observes?.(t) !== undefined) continue;
         this.log(t.id, 'observed', eventId);
       }
     }); this.tick();
+  }
+  /** Stop every event watch that may no longer see what it watches (TriggerEffects.observes), telling `lapsed`. Run
+   * after each committed write and at start (tempo.ts), before any source is recovered: so a watch whose member loses the
+   * record is stopped by the write that took it away, never by the record's own event, which `event` drops unseen. */
+  stopUnseen(): void {
+    if (this.closed || !this.effects.observes) return;
+    this.db.transaction(() => {
+      for (const t of this.active().filter(t => t.sourceKind !== 'time' && t.conversation)) {
+        const reason = this.effects.observes!(t);
+        if (reason === undefined) continue;
+        this.db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: this.now() }).where(eq(triggers.id, t.id)).run();
+        this.log(t.id, 'stopped', reason);
+        this.effects.lapsed?.(t, reason);
+      }
+    });
   }
   runNow(id: string): void {
     this.open();

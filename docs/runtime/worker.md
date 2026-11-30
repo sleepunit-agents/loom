@@ -1716,8 +1716,8 @@ in the room. A body that continues a kept session is told it as well.
 On anybody else's word loom also refuses the body, at the door: every schedule
 (`tempo.set`, `.edit`, `.start`, `.runNow`, `.stop`), notices
 (`notices.raise`, `notices.clear`), every task change (`tasks.command`),
-`household.propose`, and `approvals.request`, `.use`, `.report` and
-`.withdraw`. Of the agent's memory and notes it only adds (`memory.remember`,
+`household.propose`, and `approvals.request`, `.use`, `.report`,
+`.withdraw` and `.mine`. Of the agent's memory and notes it only adds (`memory.remember`,
 and `memory.noteWrite` at a path no note has), and loom stamps what it adds
 with whose word it was written on; every other memory, card, knowledge and
 people write is refused. It may ask a question with `conversation.digest`, of
@@ -2711,8 +2711,25 @@ result with no watch behind it cannot start one.
   owner's chain and counts toward the same hourly wake limit.
 - *A pull request.* A body in a member's private loom conversation can set a trigger with
   `sourceKind: "pull-request"`, `watches: "change-end:<change id>"`, `lifespan: "once"` and
-  `conversation` set to its own conversation. The body must be on the member's chain, as
-  for a role handoff or a review. That trigger fires once, when the pull request merges or
+  `conversation` set to its own conversation. The change id may be given as loom records it
+  (`github:<owner/repo>#<n>`) or as its other doors take a pull request (`<owner/repo>#<n>`):
+  loom stores the recorded form, lower case and without a trailing `.git` (t-2466). Unnormalized, the watch would name no
+  record, and the door refuses that just as it refuses a record the caller may not read. The body must be on the member's chain, as
+  for a role handoff or a review. What it watches must be a record the conversation's member
+  reads themself: the door judges it as theirs, so a watch set on an owner's chain, where the
+  body has the agent's reach, watches nothing the member could not. It is judged again after
+  every write loom commits: once the member no longer reads the record, the write that took it
+  away stops the watch, which wakes nothing, and the member is told it stopped. An end that
+  arrives first is dropped with nothing written, and the stop waits for a write of its own, so
+  neither the stop, its notice nor the trigger's log (which the member reads with the trigger)
+  dates or describes the end. Only someone who can see a trigger may edit it, as for stopping
+  it: a trigger they cannot see is refused as a missing one is. A trigger
+  that names a member's private loom conversation (this watch, and a handoff's) is read with that
+  conversation: by its member, and by the agent where it shows them, never by a household owner or
+  the agent's other owners, who do not read the conversation either. So nobody else reads what it
+  watches or its log (each end it observed, a pull request leaving its `baseline`). A bridge
+  conversation's triggers keep the wider rule, so the agent's owners still run the schedules set in
+  its rooms and direct messages (t-2466). That trigger fires once, when the pull request merges or
   closes or its checks finish *after the watch is set*. An end the pull request already has
   when the watch is set (green checks at its head, say) is kept as the watch's `baseline` in
   its log, and the engine treats it as seen. Checks of `none` (no CI has reported yet) are no
@@ -2720,7 +2737,22 @@ result with no watch behind it cannot start one.
   `failing` as soon as one check fails). Once loom sees the pull request with no end
   (checks running again at the same head, say), the baseline is spent (`baseline-spent`),
   so returning to that same end is a new end. A watch on a pull request that has already
-  merged or closed is refused. Loom refuses every other trigger that names a loom conversation: a schedule, a watch
+  merged or closed is refused. Finished checks are an end, so a watch set while checks run
+  is spent on them, and the wake says the checks finished. To wait for the merge, the turn
+  that wake starts (on the same chain) sets the next watch.
+- *A job.* The same body, on the same chain, can instead set `sourceKind: "job"`,
+  `watches: "job:<job id>"`, once. It fires once when that job ends, with loom's words for
+  the job's end state and a marker (`event: "ended"`, the state as `outcome`, the job's
+  conversation as `session`). Both are read from the firing's own event and held to the job
+  record. A job of the same conversation is refused (its end comes back into it already, and
+  a watch on it would wake the conversation on its own turn's end), as is a job of no
+  conversation, a job that has ended, and a session the conversation handed off, to a work
+  role or to a peer agent alike (told by the child's place, which names the sending job):
+  it is this conversation's own work, and a role session is watched already (above).
+  What the watch names is judged by what the member reads only for the body working in that
+  very conversation on the member's chain. Any other caller is judged by its own reach, and
+  that body off the chain is refused for the chain before anything it named is read.
+  Loom refuses every other trigger that names a loom conversation: a schedule, a watch
   on every change, a standing watch, or one set from anywhere but that conversation's own
   body. A watch into a loom conversation cannot be run now or started again
   (`tempo.runNow`, `tempo.start`): it fires only on the end it waits for. *Why:* a wake
