@@ -2456,7 +2456,8 @@ session may merge. Each rule, and why it is so:
   loom seals them with the brief, as one handoff, after a line of its own
   (`REFEREE_FINDINGS_MARK`; the findings are quoted data, so no line after the
   last mark can be one). The body is given the brief alone (`mail.ts`), which
-  names `/review/findings.txt` and how many findings it holds. The worker fetches
+  names `/review/findings.txt` and how many findings it holds; the page's inbox
+  shows a member the referee's brief alone too (`inboxItem.body`). The worker fetches
   the file with `runtime.reviewFindings` (only the worker that claimed the job,
   only while it is starting, only for a referee) and writes it read-only into the
   copy before the first fingerprint, so it is part of what the fingerprints pin.
@@ -2469,7 +2470,10 @@ session may merge. Each rule, and why it is so:
   deadline that passes (or a keep time the household shortens) while they open
   releases nothing. The
   file holds at most 640 KiB (`REFEREE_FINDINGS_BYTES`, so it fits one answer to
-  a worker, base64, within 1 MiB); a longer list is cut, and the file and the
+  a worker, base64, within 1 MiB). The findings get the room first and the
+  session's notes only what is left, so a note never pushes a finding out: a note
+  that does not fit is left out, and the file and the brief name it. A list of
+  findings longer than the file is cut, and the file and the
   brief both say which findings are not in it. No size of the findings stops the
   loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
   family reported four or five MAJOR every round and the other CLEAR, so the

@@ -92,3 +92,28 @@ it('counts multibyte findings by their bytes, and says there are none when the r
   expect(file).toMatch(/are not in it; loom still holds them\.\]\n$/);
   expect(refereeBrief({ ...refereeInput, findings: [], notes: new Map() }).findings).toContain('| (No finding line');
 });
+
+it('gives the findings the room before the notes: a long note never pushes a finding out (t-2462)', () => {
+  // Findings that fit the file on their own, with a long note on each of the first: the notes cannot all fit too.
+  const findings = Array.from({ length: 1500 }, (_, i) => finding(i + 1, 'MAJOR ' + 'x'.repeat(394)));
+  const notes = new Map(findings.slice(0, 200).map(row => [row.n, 'Long counterargument. '.repeat(45)]));
+  const { brief, findings: file } = refereeBrief({ ...refereeInput, findings, notes });
+  expect(new TextEncoder().encode(file).byteLength).toBeLessThanOrEqual(REFEREE_FINDINGS_BYTES);
+  // Every finding is in the file; no cut.
+  for (const row of findings) expect(file).toContain(`| F${row.n} (step 1, codex): `);
+  expect(file).not.toContain('are not in it; loom still holds them');
+  // Some notes did not fit, and loom names exactly those, in the file and the brief.
+  const left = /the session's notes on ([F\d, ]+) are not in this file/.exec(file)?.[1].split(', ') ?? [];
+  expect(left.length).toBeGreaterThan(0);
+  for (const name of left) expect(file).not.toContain(`|   The session's note on ${name}: `);
+  expect(file).toContain(`|   The session's note on F1: `);
+  expect(brief).toContain(`The author's notes on ${left.join(', ')} did not fit beside the findings`);
+});
+
+it('keeps room to name every note it leaves out, even when the findings fill the file', () => {
+  const findings = Array.from({ length: 3000 }, (_, i) => finding(i + 1, 'MAJOR ' + 'y'.repeat(200)));
+  const notes = new Map(findings.map(row => [row.n, 'z'.repeat(1000)]));
+  const { findings: file } = refereeBrief({ ...refereeInput, findings, notes });
+  expect(new TextEncoder().encode(file).byteLength).toBeLessThanOrEqual(REFEREE_FINDINGS_BYTES);
+  expect(file).toMatch(/are not in it; loom still holds them\.\]\n$/);
+});

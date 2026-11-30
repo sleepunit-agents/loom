@@ -14,7 +14,7 @@ import {bodyProgram} from './runtime/body-program.js';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {reviewPlace,reviewRequest} from './core/conversations/review-place.js';
 import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js';
-import {refereeParts} from './core/conversations/review-brief.js';
+import {refereeParts,REFEREE_FINDINGS_MARK} from './core/conversations/review-brief.js';
 import {commsKeepDays} from './core/data/comms-days.js';
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 
@@ -223,6 +223,15 @@ it('gives a referee with more than 16,000 characters of findings its findings fi
  for(let n=1;n<=24;n++)expect(findings).toContain(`| F${n} (step ${n<=12?1:2}, `);
  expect(findings).toContain("|   The session's note on F12: A counterargument.");
  expect((await f.runtime('reviewFindings',{job:'job'},'not-a-referee')).status).toBe(403);
+ // The page's inbox shows a member the referee's brief alone: the file is the claimed worker's to fetch (F6).
+ const ownerToken='o'.repeat(48);
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(ownerToken),label:'Fictional owner',kind:'owner',member:'alice',createdAt:f.now()}).run();
+ const item=f.db.select({id:s.inbox.id}).from(s.inbox).where(and(eq(s.inbox.conversation,receipt.conversation),eq(s.inbox.source,'handoff'))).get()!.id;
+ const shown=await (await f.root.http.request('http://loom/graphql',{method:'POST',headers:{authorization:'Bearer '+ownerToken,'content-type':'application/json'},
+  body:JSON.stringify({query:'query($id:String!){inboxItem(id:$id){body{words}}}',variables:{id:item}})})).json();
+ const words=shown.data?.inboxItem?.body?.words as string;
+ expect(words,JSON.stringify(shown)).toContain('The findings are in /review/findings.txt');
+ expect(words).not.toContain('wrong output');expect(words).not.toContain('A counterargument.');expect(words).not.toContain(REFEREE_FINDINGS_MARK);
  const told=await runBody(f,assignment,'- F1 to F24: POLISH, the same nit restated.\nVERDICT: SHIP');
  expect((await f.runtime('reviewFindings',{job:assignment.id},'after-start')).status).toBe(403);
  expect(told).toContain('The findings are in /review/findings.txt');expect(told).toContain('24 in all');
