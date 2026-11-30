@@ -89,9 +89,13 @@
 
 .boards-talk { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .boards-page[data-board='true'] .boards-talk { border-left: 1px solid var(--surface-edge); background: color-mix(in srgb, var(--card) 55%, transparent); }
-.boards-page[data-board='false'] .boards-talk { max-width: 44rem; width: 100%; margin: 0 auto; justify-content: center; }
-.boards-page[data-board='false'] .boards-talk[data-empty='true'] .boards-log { display: none; }
-.boards-page[data-board='false'] .boards-log { flex: 0 1 auto; max-height: 55dvh; }
+/* No board open: the conversation is a card on the page's ground, as a placement is (.board-placement above): its
+   ground, edge, radius and depth. Centred, at most 44rem wide, as tall as the window less the board's own margins; its
+   history scrolls inside it and the field stays at its foot. On a phone the margins are small (the media rule below). */
+.boards-page[data-board='false'] .boards-talk { box-sizing: border-box; width: auto; max-width: 44rem; height: auto; min-height: 0; margin: 1.25rem auto 1rem; overflow: hidden;
+  background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--surface-edge); border-radius: var(--radius);
+  box-shadow: var(--shadow-card); }
+@media (min-width: 640px) { .boards-page[data-board='false'] .boards-talk { width: calc(100% - 2 * clamp(1rem, 3vw, 2.5rem)); } }
 .boards-presence { display: flex; align-items: center; gap: .75rem; padding: 1rem .5rem .75rem 1.25rem; text-align: left; }
 .boards-who { min-width: 0; display: grid; gap: .1rem; }
 .boards-name { font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
@@ -154,6 +158,7 @@
 .boards-page[data-board='false'] .boards-ask textarea { font-size: 1.15rem; }
 
 @media (max-width: 639px) {
+  .boards-page[data-board='false'] .boards-talk { margin: .9rem; }
   .boards-page[data-board='true'] { grid-template-columns: 1fr; }
   /* The room the closed sheet takes (the presence and the field), so the board's last line, the folded row, is above it. */
   .boards-page[data-board='true'] .boards-stage { padding-bottom: 15rem; }
