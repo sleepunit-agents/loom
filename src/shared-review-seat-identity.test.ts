@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import {heldFindings} from './core/conversations/review-loop.js';
+import {heldFindings,FINDING_LINE_MAX} from './core/conversations/review-loop.js';
 import {fileLoopApproval} from './core/conversations/review-result.js';
 import {LOOP_STOPPED} from './core/conversations/review-loop.js';
 import {escalationKeyOf} from './core/conversations/handoff.js';
@@ -185,12 +185,14 @@ async function mergeStillAsks(f:F,key:string){
  expect(requested.status,JSON.stringify(requested.body)).toBe(200);expect(requested.body.value?.state).toBe('pending');
 }
 async function oversizedReferee(f:F){
- const reply=Array.from({length:12},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`).join('\n')+'\nVERDICT: BLOCKING';
+ const lines=Array.from({length:24},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`);
+ const reply=lines.join('\n')+'\nVERDICT: BLOCKING';
  await round(f,{},reply,'large-first');
  f.push();await round(f,{},reply,'large-second');
  const notes=Array.from({length:12},(_,i)=>({finding:i+1,note:'A counterargument. '.repeat(40)}));
- // The two answers and notes alone exceed the bound, even before loom adds numbering and quoting.
- expect(reply.length*2+notes.reduce((sum,n)=>sum+n.note.length,0)).toBeGreaterThan(16000);
+ // The findings alone exceed the bound, as loom keeps them (each line cut at FINDING_LINE_MAX), before any note,
+ // numbering or quoting (step 4, Codex MINOR).
+ expect(2*lines.reduce((sum,line)=>sum+Math.min(line.length,FINDING_LINE_MAX),0)).toBeGreaterThan(16000);
  return {notes};
 }
 /** A stop card an older loom filed for an oversized referee payload (before t-2462 it filed one instead of starting the
@@ -220,7 +222,7 @@ it('gives a referee with more than 16,000 characters of findings its findings fi
  expect(file.status,await file.clone().text()).toBe(200);
  const findings=Buffer.from((await file.json()).value.findings,'base64').toString('utf8');
  expect(findings.length).toBeGreaterThan(16000);
- for(let n=1;n<=24;n++)expect(findings).toContain(`| F${n} (step ${n<=12?1:2}, `);
+ for(let n=1;n<=48;n++)expect(findings).toContain(`| F${n} (step ${n<=24?1:2}, `);
  expect(findings).toContain("|   The session's note on F12: A counterargument.");
  expect((await f.runtime('reviewFindings',{job:'job'},'not-a-referee')).status).toBe(403);
  // The page's inbox shows a member the referee's brief alone: the file is the claimed worker's to fetch (F6).
@@ -234,7 +236,7 @@ it('gives a referee with more than 16,000 characters of findings its findings fi
  expect(words).not.toContain('wrong output');expect(words).not.toContain('A counterargument.');expect(words).not.toContain(REFEREE_FINDINGS_MARK);
  const told=await runBody(f,assignment,'- F1 to F24: POLISH, the same nit restated.\nVERDICT: SHIP');
  expect((await f.runtime('reviewFindings',{job:assignment.id},'after-start')).status).toBe(403);
- expect(told).toContain('The findings are in /review/findings.txt');expect(told).toContain('24 in all');
+ expect(told).toContain('The findings are in /review/findings.txt');expect(told).toContain('48 in all');
  expect(told).not.toContain('wrong output');expect(told).not.toContain('A counterargument.');
  const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
  expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'oversized-finish')).status).toBe(200);
@@ -328,7 +330,7 @@ it('releases a manually withdrawn referee stop on the first new head read, even 
  expect((await f.ask({},'after-manual-withdrawal')).status).toBe(409);
  const original=f.head();
  const beforePush=await heldFindings(f.db,f.key,change,f.now());
- expect(beforePush.findings.map(row=>row.step)).toEqual([...Array(12).fill(1),...Array(12).fill(2)]);
+ expect(beforePush.findings.map(row=>row.step)).toEqual([...Array(24).fill(1),...Array(24).fill(2)]);
  f.push();
  expect(await heldFindings(f.db,f.key,change,f.now())).toEqual(beforePush);
  const moved=f.root.services.approvals.record(approval);
