@@ -95,8 +95,14 @@ export async function runHouseholdBackup(run=installCommand,env=process.env){
   const property=name=>run('systemctl',['--user','show',unit,'--property='+name,'--value']);
   const previous=await property('ExecMainStartTimestampMonotonic');
   await run('systemctl',['--user','start',unit],{timeoutMs:900_000});
-  const started=await property('ExecMainStartTimestampMonotonic');
-  if(!/^[1-9][0-9]*$/.test(started) || started===previous || await property('Result')!=='success' || await property('ExecMainStatus')!=='0')throw Error('A fresh successful household backup could not be verified');
+  const fields=['ExecMainStartTimestampMonotonic','ExecMainExitTimestampMonotonic','ExecMainCode','ExecMainStatus','MainPID','ActiveState','SubState','Result'];
+  const report=await run('systemctl',['--user','show',unit,...fields.map(field=>'--property='+field)]);
+  const state=Object.fromEntries(report.split('\n').map(line=>line.split('=')));
+  const started=state.ExecMainStartTimestampMonotonic,ended=state.ExecMainExitTimestampMonotonic;
+  const completed=(state.ActiveState==='inactive' && state.SubState==='dead') || (state.ActiveState==='active' && state.SubState==='exited');
+  if(!completed || state.MainPID!=='0' || state.ExecMainCode!=='1' || state.ExecMainStatus!=='0' || state.Result!=='success' ||
+      !/^[1-9][0-9]*$/.test(started) || !/^[1-9][0-9]*$/.test(ended) || BigInt(ended)<BigInt(started) || started===previous)
+    throw Error('A fresh successful household backup could not be verified');
 }
 
 function hostPorts(adapter,databasePath,ids){
@@ -164,16 +170,23 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       lease.beginMutation();
       try{mark();reserved=true;}catch(error){lease.verified();throw error;}
     };
+    const releaseReservation=()=>{
+      if(!reserved)return;
+      reserved=false;
+      try{unmark();}finally{lease.verified();}
+    };
     try{
       if(migrating){
         const decision=await migration.authorize({target,before,evidence,spend:true,reserve});
         if(decision!=='allowed'){
-          if(reserved){unmark();lease.verified();}
+          releaseReservation();
           return finish('denied',before);
         }
         if(!reserved)throw Error('Migration authority was not reserved');
       }else reserve();
     }catch(error){
+      // Admission was reserved inside the Allow transaction, but no host or schema operation ran.
+      releaseReservation();
       if(error.code==='INSTALL_STOPPED')return finish('stopped',before);
       throw error;
     }
@@ -278,7 +291,11 @@ export async function installMergedBuild(options){
           try{fsyncSync(parent);}finally{closeSync(parent);}
         }catch(error){unlinkSync(marker);throw error;}
       },
-      unmark:()=>unlinkSync(marker),
+      unmark:()=>{
+        unlinkSync(marker);
+        const fd=openSync(evidenceDirectory,'r');
+        try{fsyncSync(fd);}finally{closeSync(fd);}
+      },
     });
   }finally{await rm(directory,{recursive:true,force:true});}
 }

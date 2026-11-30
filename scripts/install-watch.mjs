@@ -1,6 +1,7 @@
 // A user timer runs this process outside the two services that an install restarts.
 import {observeInstallHosts} from './install-host-command.mjs';
 export {observeInstallHosts};
+import {recoverAbandonedDrain} from './install-drain.mjs';
 import {installEntry} from './install-entry.mjs';
 import {openInstallStore} from './install-store.mjs';
 import {installCommand} from './install-command.mjs';
@@ -53,7 +54,8 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
       // Older receipts omit the target. Their recorded outcome remains authoritative.
       const target=result.target ? ' at '+result.target : '';
       const reason=result.reason ? ' '+result.reason : '';
-      const words=`Install of #${r.number}${target}: ${result.status}.${reason} Before: ${builds(result.before)}. After: ${builds(result.after)}.`;
+      const recovery=result.recovery ? ' Recovery: household '+result.recovery.household+', one '+result.recovery.one+'.' : '';
+      const words=`Install of #${r.number}${target}: ${result.status}.${reason} Before: ${builds(result.before)}. After: ${builds(result.after)}.${recovery}`;
       store.watch.reportInstall(store.db,r,result.status,words);
     }finally{store.close();}
   }
@@ -77,13 +79,16 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   }
   // After a crash the reservation alone cannot say how far activation progressed.
   // Report the observations without asserting that activation never happened.
-  let reservedTarget;
-  try{reservedTarget=(await readFile(join(evidenceDirectory,'install-started'),'utf8')).trim();}
-  catch(error){if(error.code!=='ENOENT')throw error;}
-  if(reservedTarget!==undefined){
-    return finish({status:'owner-required',target:COMMIT.test(reservedTarget)?reservedTarget:null,
-      reason:'Installation began, but no final result was recorded. Review the host journal.',before:await saved(beforeFile),after:await observe()});
+  async function reservedOutcome(){
+    let target;
+    try{target=(await readFile(join(evidenceDirectory,'install-started'),'utf8')).trim();}
+    catch(error){if(error.code==='ENOENT')return null;throw error;}
+    return {status:'owner-required',target:COMMIT.test(target)?target:null,
+      reason:'Installation began, but no final result was recorded. Review the host journal and admission state.',
+      before:await saved(beforeFile),after:await observe()};
   }
+  const interrupted=await reservedOutcome();
+  if(interrupted)return finish(interrupted);
   const forgeRetry='retry-forge.json', forgeFile=join(evidenceDirectory,forgeRetry);
   const lastFailure=await saved(forgeFile);
   if(lastFailure?.notBefore>Date.now())return;
@@ -121,6 +126,8 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
     if(result.status==='owner-required' && !result.after)result={...result,after:await observe()};
   }catch(error){
     console.error('Install failed for',r.id,error.name);
+    const uncertain=await reservedOutcome();
+    if(uncertain)return finish(uncertain);
     if(await deferPreparation(evidenceDirectory))return;
     result={status:'failed',before,after:await observe()};
   }
@@ -131,6 +138,7 @@ async function main() {
   const {LOOM_INSTALL_HOME:home,LOOM_INSTALL_REPOSITORY:repository,LOOM_INSTALL_ADAPTER:adapter=fileURLToPath(new URL('./install-host.mjs',import.meta.url)),STATE_DIRECTORY:state}=process.env;
   if (![home,repository,adapter,state].every(p=>p && p===resolve(p))) throw Error('The install service needs absolute home, repository, adapter, and state paths');
   const {database:databasePath}=readSharedProgram(join(home,'program.json'));
+  await recoverAbandonedDrain(databasePath);
   const identities=installFileIdentities(home,databasePath);
   const releaseRoot=process.env.LOOM_INSTALL_HOUSEHOLD_ROOT;
   if(!releaseRoot||releaseRoot!==resolve(releaseRoot))throw Error('An absolute staged household release root is required');

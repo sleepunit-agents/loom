@@ -76,3 +76,27 @@ it('refuses to start a mutation after a lengthy final preflight exceeds the drai
   await expect.poll(poll).toBe(true);await failed;
   expect(activated).toBe(false);expect(poll()).toBe(false);
 }));
+
+it.each([false,true])('reclaims only an abandoned pre-reservation drain after process death (reserved=%s)',reserved=>fixture(async({file,poll})=>{
+  const {spawn}=await import('node:child_process');
+  const {once}=await import('node:events');
+  const {recoverAbandonedDrain}=await import('./install-drain.mjs');
+  const script=`import {withInstallDrain} from ${JSON.stringify(new URL('./install-drain.mjs',import.meta.url).href)};
+    await withInstallDrain(process.argv[1],{timeoutMs:10000},async lease=>{
+      if(process.argv[2]==='true')lease.beginMutation();
+      process.send('ready');
+      await new Promise(()=>setInterval(()=>{},1000));
+    });`;
+  const child=spawn(process.execPath,['--input-type=module','-e',script,file,String(reserved)],{stdio:['ignore','ignore','inherit','ipc']});
+  const closed=once(child,'exit'), ready=once(child,'message');
+  try{
+    await expect.poll(poll).toBe(true);
+    await ready;
+    await recoverAbandonedDrain(file);
+    expect(poll()).toBe(true);
+    child.kill('SIGKILL');
+    await closed;
+    await recoverAbandonedDrain(file);
+    expect(poll()).toBe(reserved);
+  }finally{if(child.exitCode===null && child.signalCode===null)child.kill('SIGKILL');await closed;}
+}));
