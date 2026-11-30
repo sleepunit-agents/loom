@@ -2688,6 +2688,13 @@ result with no watch behind it cannot start one.
   follows from something the work is waiting on. A trigger that repeats would be a schedule
   without a person behind it, and one fired by hand would be used up with nothing to tell.
 
+- *A Loom install.* A body on a household owner's conversation chain can call
+  `conversation.installAfterMerge` through `loom_command`. Supply `number` and the
+  full 40-character `head` of the agent's pull request into `sleepunit-agents/loom`
+  on `next` in the conversation's project. The receipt gives the once-only watch ID.
+  The install service checks the reviewed head at merge and reports the outcome
+  in the conversation where the owner started the chain. See [host install](host-install.md).
+
 **The words come from the durable record.** A wake's words are loom's, read from the
 database: the session's label, its job's state and exit code, the pull request's
 state, checks and head, or the review's verdict. Loom never takes them from a forge
