@@ -29,6 +29,14 @@ service_matches() {
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   "/proc/$pid/exe" --input-type=module -e "$probe" "$pid" "$release" "$candidate"
 }
+if [[ "$action" == stop ]]; then
+  systemctl --user stop "$@"
+  for unit in "$@"; do
+    [[ "$(systemctl --user show "$unit" --property=ActiveState --value)" == inactive ]]
+    [[ "$(systemctl --user show "$unit" --property=MainPID --value)" == 0 ]]
+  done
+  exit
+fi
 if [[ "$action" == inspect ]]; then
   current=$(realpath -e "$root/current")
   build=$(cat "$current/deploy-commit")
@@ -45,7 +53,7 @@ fi
 release="$builds/\${target:0:8}"
 temp=$(mktemp -d "$builds/.install-XXXXXXXX")
 trap 'rm -rf -- "$temp"' EXIT
-if [[ "$action" == install || "$action" == stage ]]; then
+if [[ "$action" == stage ]]; then
   mkdir "$temp/release"
   tar -xf - -C "$temp/release"
   verify_release "$temp/release" "$target"
@@ -55,7 +63,7 @@ if [[ "$action" == install || "$action" == stage ]]; then
   if [[ ! -e "$release" && ! -L "$release" ]]; then mv -T "$temp/release" "$release"; fi
 fi
 verify_release "$release" "$target"
-if [[ "$action" == install || "$action" == stage ]]; then
+if [[ "$action" == stage ]]; then
   current=$(realpath -e "$root/current")
   for unit in "$@"; do
     service_matches "$unit" "$current" "$current"
@@ -83,7 +91,7 @@ function required(env, key) {
 }
 
 export async function installHost([action, host, target = '', checkout], env = process.env) {
-  if (!['install','stage','activate','inspect','switch-code'].includes(action) || !['household','one'].includes(host)) throw Error('Invalid host action');
+  if (!['stage','activate','inspect','switch-code','stop'].includes(action) || !['household','one'].includes(host)) throw Error('Invalid host action');
   if (action !== 'inspect' && !/^[0-9a-f]{40}$/.test(target)) throw Error('Expected full build commit');
   const local = host === 'household';
   const root = local ? env.LOOM_INSTALL_HOUSEHOLD_ROOT || '.local/share/loom-new' : required(env,'LOOM_INSTALL_ONE_ROOT');
@@ -95,7 +103,7 @@ export async function installHost([action, host, target = '', checkout], env = p
   const args = ['-c',hostScript,'loom-install-host',action,root,target,page,probe,...units];
   const file = local ? 'bash' : 'ssh';
   const argv = local ? args : ['-o','BatchMode=yes','one-wsl','bash '+args.map(shellQuote).join(' ')];
-  if (action !== 'install' && action !== 'stage') return (await exec(file,argv,{env})).stdout.trim();
+  if (action !== 'stage') return (await exec(file,argv,{env})).stdout.trim();
 
   if (!checkout || !isAbsolute(checkout)) throw Error('Expected a prepared checkout');
   if ((await exec('git',['rev-parse','HEAD'],{cwd:checkout,env})).stdout.trim() !== target) throw Error('Prepared checkout differs from target');

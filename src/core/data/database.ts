@@ -674,7 +674,8 @@ function danglingKindAndId(client: Database.Database): string | undefined {
 /** Bring an existing household database up to this program's shape. Safe to run at every start.
  * The database is recognised first, under the same write lock, so nothing is changed in one this
  * program does not know. */
-export function upgradeDataSchema(client: Database.Database, now: () => string = () => new Date().toISOString()) {
+export function upgradeDataSchema(client: Database.Database, now: () => string = () => new Date().toISOString(),
+  beforeUpgrade?: (from: number) => void) {
   if (client.inTransaction) throw new Error('Upgrade the data schema outside a transaction');
   // A step that rebuilds a table drops the old one while other tables still point at it, which SQLite
   // allows only with foreign keys off. So the steps run with them off, every reference is checked before
@@ -684,6 +685,9 @@ export function upgradeDataSchema(client: Database.Database, now: () => string =
   try {
     client.transaction(() => {
       const from = recogniseDataSchema(client);
+      // Install recovery must describe the last committed old-schema state. Run
+      // the synchronous snapshot and rollback proof while this writer owns it.
+      if (beforeUpgrade) beforeUpgrade(from);
       applyUpgrades(client, from, now);
       if (from === dataSchemaNumber) return;
       if ((client.pragma('foreign_key_check') as unknown[]).length) throw new Error('Upgrading this household database would leave a record pointing at nothing; nothing was changed');

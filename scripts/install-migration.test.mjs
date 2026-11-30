@@ -1,4 +1,5 @@
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {setTimeout as pause} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {expect, it} from 'vitest';
@@ -72,5 +73,39 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     cards.allow(human.id,'alex');
     expect(second.failed(secondInput)).toBe('allowed');
     expect(cards.list()).toHaveLength(4);
+
+    const finalDir=join(dir,'final');
+    mkdirSync(finalDir);
+    const finalGate=createMigrationPorts({databasePath,evidenceDirectory:finalDir,conversation:'cv-test',member:'alex',agent:'fern'});
+    const nextTarget='d'.repeat(40);
+    const original=await finalGate.rehearse({target:nextTarget,before,checkout:resolve('.')});
+    const approved={target:nextTarget,before,evidence:original};
+    expect(await finalGate.authorize(approved)).toBe('pending');
+    // A committed transaction during the owner's wait must survive restoration.
+    const addMember=client.prepare("INSERT INTO members(id,role,joined_at) VALUES (?,'member',?)");
+    addMember.run('during-wait',now);
+    const finalCard=cards.list().find(row=>row.target.includes('migration-install:'+nextTarget));
+    cards.allow(finalCard.id,'alex');
+    expect(await finalGate.authorize(approved)).toBe('allowed');
+    addMember.run('before-drain',now);
+    client.pragma('busy_timeout = 0');
+    const folders=()=>readdirSync(finalDir).filter(name=>name.startsWith('migration-')&&!name.endsWith('.json'));
+    const initial=folders().length;
+    const upgrading=finalGate.apply({...approved,checkout:resolve('.')});
+    const deadline=Date.now()+10000;
+    while(folders().length===initial && Date.now()<deadline) await pause(5);
+    expect(folders().length).toBeGreaterThan(initial);
+    expect(()=>addMember.run('racing-writer',now)).toThrow(/locked/);
+    await upgrading;
+    expect(client.prepare('SELECT max(number) FROM migrations').pluck().get()).toBe(dataSchemaNumber);
+    expect(finalGate.failed(approved)).toBe('pending');
+    const failure=cards.list().find(row=>row.target.includes('migration-recovery:'+nextTarget));
+    const {finalRecovery}=JSON.parse(failure.details);
+    expect(finalRecovery.before.rows.members).toBe(original.before.rows.members+2);
+    const rollback=new Database(finalRecovery.rollback.snapshot,{readonly:true,fileMustExist:true});
+    try {
+      expect(rollback.prepare('SELECT id FROM members ORDER BY id').pluck().all()).toEqual(['alex','before-drain','during-wait']);
+      expect(rollback.prepare('SELECT max(number) FROM migrations').pluck().get()).toBe(from);
+    } finally { rollback.close(); }
   } finally { client.close(); rmSync(dir,{recursive:true,force:true}); }
-});
+}, 30000);

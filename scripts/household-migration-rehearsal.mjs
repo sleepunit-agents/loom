@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, createReadStream, mkdtempSync, rmSync} from 'node:fs';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {copyFileSync, createReadStream, mkdtempSync, rmSync, openSync, closeSync, fsyncSync, renameSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import Database from 'better-sqlite3';
 import {dataSchemaNumber, recogniseDataSchema, upgradeDataSchema} from '../dist/core/data/database.js';
 
@@ -60,7 +61,38 @@ export async function rehearseMigration(databasePath, evidenceDirectory) {
   }
 }
 
+// The household services are stopped. BEGIN IMMEDIATE in upgradeDataSchema
+// also excludes any independent writer through both the proof and live commit.
+function syncPath(path) {
+  const fd = openSync(path,'r');
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+export function applyRehearsedMigration(source, directory, from, to) {
+  assert.equal(to, dataSchemaNumber);
+  const client = new Database(source, {fileMustExist: true});
+  try {
+    upgradeDataSchema(client, undefined, current => {
+      assert.equal(current, from);
+      assert.ok(current < to);
+      const result = execFileSync(process.execPath, [fileURLToPath(import.meta.url), source, directory], {encoding:'utf8'});
+      const evidence = JSON.parse(result);
+      assert.equal(evidence.from, current);
+      assert.equal(evidence.to, to);
+      assert.ok(evidence.rollback.tested);
+      // Publish proof before committing. A process loss can never leave a
+      // committed upgrade with only the image from before the owner answered.
+      syncPath(evidence.rollback.snapshot);
+      syncPath(dirname(evidence.rollback.snapshot));
+      const path = join(directory, 'migration-final-recovery.json');
+      writeFileSync(path+'.tmp', result, {mode:0o600, flag:'wx', flush:true});
+      renameSync(path+'.tmp',path);
+      syncPath(directory);
+    });
+  } finally { client.close(); }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [source, directory] = process.argv.slice(2);
-  console.log(JSON.stringify(await rehearseMigration(source, directory)));
+  const [source, directory, action, from, to] = process.argv.slice(2);
+  if (action === 'apply') applyRehearsedMigration(source, directory, Number(from), Number(to));
+  else console.log(JSON.stringify(await rehearseMigration(source, directory)));
 }

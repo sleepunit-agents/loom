@@ -40,6 +40,8 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
     const saved = receipt(input);
     assert.ok(saved, 'Missing rehearsal');
     assert.deepEqual(saved.evidence, evidence);
+    const finalRecovery = recovery ? read(join(evidenceDirectory,'migration-final-recovery.json')) : null;
+    const details = {target, installed:before, rehearsal:evidence, ...(recovery ? {finalRecovery} : {})};
     const exact = 'household:' + (recovery ? 'migration-recovery:' : 'migration-install:') + target + ':' + digest(saved);
     const client = new Database(databasePath, {fileMustExist: true});
     try {
@@ -55,11 +57,11 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
           approvals.request({
             agent, member, actingFor: member, project, conversation, askedFrom: conversation,
             kind: 'command', target: exact, what: wording,
-            why: recovery ? 'Post-install verification failed.' : 'The merged build changes the household database.',
+            why: recovery ? (finalRecovery ? 'The install failed. The final recovery image was tested under the database write lock immediately before migration.' : 'The install stopped before a final recovery image was recorded.') : 'The merged build changes the household database.',
             ask: wording + ' for build ' + target + '?',
-            ifYes: recovery ? 'Start a recovery review. Restoring live data requires a separate owner decision.' : 'Install this build on the household and one.',
+            ifYes: recovery ? 'Start a recovery review. Restoring live data requires a separate owner decision.' : 'Drain the household, test a fresh rollback image of its latest data, then apply this migration and install on both machines.',
             ifNo: recovery ? 'Leave the failed install for the owner to inspect.' : 'Keep the installed build.',
-            details: JSON.stringify({target, installed: before, rehearsal: evidence}, null, 2),
+            details: JSON.stringify(details, null, 2),
           });
           return 'pending';
         }
@@ -71,7 +73,7 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
         assert.equal(existing.project, project ?? null);
         assert.equal(existing.askedFrom, conversation);
         assert.equal(existing.actingFor, member);
-        assert.deepEqual(JSON.parse(existing.details), {target, installed: before, rehearsal: evidence});
+        assert.deepEqual(JSON.parse(existing.details), details);
         if (existing.state === 'pending') return 'pending';
         if (existing.state !== 'allowed' || !householdOwners(db).includes(existing.decidedBy)) return 'denied';
         if (recovery || input.spend === false) return 'allowed';
@@ -98,6 +100,14 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
       const rollback = saved.evidence.rollback;
       if (input.spend !== false) assert.equal(await checksum(rollback.snapshot), rollback.sha256, 'Rollback snapshot changed');
       return card(input, false);
+    },
+    async apply(input) {
+      const saved = receipt(input);
+      assert.deepEqual(saved?.evidence, input.evidence);
+      const script = join(input.checkout, 'scripts/household-migration-rehearsal.mjs');
+      await run(process.execPath, [script, databasePath, evidenceDirectory, 'apply', String(saved.evidence.from), String(saved.evidence.to)], {cwd:input.checkout});
+      const final = read(join(evidenceDirectory,'migration-final-recovery.json'));
+      assert.ok(final?.rollback.tested, 'Missing final rollback proof');
     },
     failed: input => card(input, true),
   };
