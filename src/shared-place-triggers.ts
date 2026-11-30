@@ -12,7 +12,7 @@ import { editsWords, logTrigger, wordsChanged, triggerEdit, triggerInput, type N
 import { nextTime } from './core/tempo/calendar.js';
 import { householdTimezone } from './core/data/household-settings.js';
 import { WORD_SCHEDULE_REFUSAL, addressee, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
-import { approvalHandoffThread, approvalWake, cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
+import { approvalHandoffThread, approvalWake, handoffWatchId, cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
 import { changes, threads } from './core/data/schema.js';
 import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
 
@@ -287,6 +287,10 @@ function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, w
     const row = db.select({ conversation: jobs.conversation, state: jobs.state, endedAt: jobs.endedAt }).from(jobs).where(eq(jobs.id, trigger.watches!.slice('job:'.length))).get();
     // This conversation's own jobs end into it already: a watch on one would wake it on its own turn's end, a loop nobody is in.
     if (!row || row.conversation === cv.id) throw new OperationError('invalid', LOOM_WATCH_OWN_JOB_REFUSAL);
+    // Nor a session this conversation handed off: its end is delivered here already (wakes.ts, setHandoffWatch), and a
+    // second watch would be a second wake for one end, against the hourly cap.
+    if (row.conversation && db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.id, handoffWatchId(row.conversation)), eq(triggers.conversation, cv.id))).get())
+      throw new OperationError('invalid', LOOM_WATCH_HANDED_OFF_REFUSAL);
     if (row.endedAt || !jobUnended(row.state)) throw new OperationError('invalid', LOOM_WATCH_JOB_ENDED_REFUSAL);
     return asker;
   }
@@ -298,6 +302,7 @@ function loomWatchAsker(db: DataDatabase, viewer: Viewer, trigger: NewTrigger, w
 export const LOOM_WATCH_ENDED_REFUSAL = 'That pull request has merged or closed already: there is no end left to wake on.';
 export const LOOM_WATCH_JOB_ENDED_REFUSAL = 'That job has ended already: there is no end left to wake on.';
 export const LOOM_WATCH_OWN_JOB_REFUSAL = 'A job of this conversation ends into it already: watch a job of another conversation, or a pull request.';
+export const LOOM_WATCH_HANDED_OFF_REFUSAL = 'This conversation handed off that session: its end wakes the conversation already.';
 export const LOOM_WATCH_MEMBER_REFUSAL = 'A watch that wakes a loom conversation watches only what its member may read themself.';
 export const LOOM_WATCH_CHAIN_REFUSAL = 'A watch that wakes a loom conversation is set only on its member\'s chain: by a turn their own message started, or one that chain woke. Ask the member to write here first.';
 /** Why a watch into a loom conversation may not be run now or started again: it fires only on the end it waits for, once.
@@ -361,6 +366,8 @@ function loomFiring(db: DataDatabase, trigger: Trigger, cv: typeof conversations
       observed = { told: changeEndWords(`${row.repository.replace(/^github:/, '')}#${row.number}`, end),
         what: `a watched pull request (#${row.number})`, facts: { event: end.event, outcome: end.outcome, number: row.number, change, trigger: trigger.id } };
     }
+    // Read again at the end, not only when set: a member who has lost the record since is told nothing of it.
+    if (!watchReadable(db, addressee(member), trigger.sourceKind, trigger.watches)) return stop('its member no longer reads what it watches');
   }
   const held = wakeHeld(db, cv.id, at, chain);
   const loud = held === 'capped' ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: cappedWords(cv.id, observed.what) } : undefined;

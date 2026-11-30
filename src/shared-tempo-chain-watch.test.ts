@@ -8,6 +8,7 @@ import * as s from './core/data/schema.js';
 import {wakeFacts} from './core/conversations/wakes.js';
 import {mergeTargetFor} from './apps/merge-target.js';
 import {canonicalWatch} from './core/tempo/triggers.js';
+import {handoffWatchId,setHandoffWatch} from './core/conversations/wakes.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
@@ -37,10 +38,11 @@ it('names a pull request the way loom\'s other doors do, and keeps every other w
  expect(canonicalWatch('change-end:Fictional/Pump#7')).toBe('change-end:'+PUMP7);
  expect(canonicalWatch('change:fictional/pump#7')).toBe('change:'+PUMP7);
  expect(canonicalWatch('change-end:github:Fictional/Pump#7')).toBe('change-end:'+PUMP7);
+ expect(canonicalWatch('change-end:Fictional/Pump.git#7')).toBe('change-end:'+PUMP7);
  for(const kept of ['job:job-1','approval:a-1','change-end:#7','change-end:fictional/pump#0',null,undefined])expect(canonicalWatch(kept)).toBe(kept);
 });
 
-it('lets Art set a pull-request watch from a chain turn, named as owner/repo#n, and wakes it there when the pull request merges',async()=>{
+it('lets Art set a pull-request watch from a chain turn, named as owner/repo#n: woken when checks finish, and again on merge by a watch its wake sets',async()=>{
  const f=await bodyFixture(clean);
  addPump7(f);
  await f.send('Start the next ticket when #7 merges.','start');
@@ -50,14 +52,42 @@ it('lets Art set a pull-request watch from a chain turn, named as owner/repo#n, 
  const id=(await set.json()).value.id as string;
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({watches:'change-end:'+PUMP7,conversation:f.thread.conversation,askedByKind:'member',askedBy:'alice',lifespan:'once'});
  const tempo=f.root.services.tempo;
- f.db.update(s.changes).set({state:'merged',checks:'passing',closedAt:at(f)}).where(eq(s.changes.id,PUMP7)).run();
+ // change-end is the pull request's next end, and finished checks are one (wakes.ts, changeEnd): the once-only watch is
+ // spent on them, and the wake says so, while the pull request is still open.
+ f.db.update(s.changes).set({checks:'passing'}).where(eq(s.changes.id,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ const first=wakes(f,f.thread.conversation);
+ expect(first).toHaveLength(1);
+ expect(first[0].words).toContain('the checks of the pull request fictional/pump#7 you watch finished');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
+ // That wake is a turn on the member's chain: it sets the next watch, and the merge wakes it again.
+ f.db.update(s.inbox).set({job:'job'}).where(eq(s.inbox.id,first[0].id)).run();
+ const again=await post(f,'/api/tempo/set','watch-7-again',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7));
+ expect(again.status,await again.clone().text()).toBe(200);
+ const id2=(await again.json()).value.id as string;
+ f.db.update(s.changes).set({state:'merged',closedAt:at(f)}).where(eq(s.changes.id,PUMP7)).run();
  tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
  const woke=wakes(f,f.thread.conversation);
- expect(woke).toHaveLength(1);
- expect(woke[0].words).toContain('the pull request fictional/pump#7 you watch was merged');
- expect(woke[0]).toMatchObject({onWordKind:'member',onWord:'alice'});
- expect(markers(f,f.thread.id)).toMatchObject([{event:'merged',change:PUMP7,trigger:id,word:'alice'}]);
- expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
+ expect(woke).toHaveLength(2);
+ const merged=woke.find(w=>w.id!==first[0].id)!;
+ expect(merged.words).toContain('the pull request fictional/pump#7 you watch was merged');
+ expect(merged).toMatchObject({onWordKind:'member',onWord:'alice'});
+ expect(markers(f,f.thread.id)).toMatchObject([{event:'checks',outcome:'passing',change:PUMP7,trigger:id,word:'alice'},{event:'merged',change:PUMP7,trigger:id2,word:'alice'}]);
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id2)).get()).toMatchObject({state:'fired',enabled:false});
+});
+
+it('wakes nobody when the member can no longer read what the watch names by the time it ends',async()=>{
+ const f=await bodyFixture(clean);
+ addPump7(f);
+ await f.send('Tell me when #7 merges.','start');
+ const set=await post(f,'/api/tempo/set','watch-7',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7));
+ expect(set.status,await set.clone().text()).toBe(200);
+ // The pull request's labels move to bob's work with another agent, which alice does not read, then it merges.
+ f.db.update(s.changes).set({agent:'mark',member:'bob',project:'other',state:'merged',checks:'passing',closedAt:at(f)}).where(eq(s.changes.id,PUMP7)).run();
+ const tempo=f.root.services.tempo;
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakes(f,f.thread.conversation)).toHaveLength(0);
+ expect(markers(f,f.thread.id)).toEqual([]);
 });
 
 it('lets Art watch a job of another of the member\'s conversations, and wakes it once when that job ends',async()=>{
@@ -83,7 +113,7 @@ it('lets Art watch a job of another of the member\'s conversations, and wakes it
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
 });
 
-it('still refuses a watch from a turn on no chain, on an outside word, into another conversation, or on what the member cannot read',async()=>{
+it('still refuses a watch from a turn on no chain',async()=>{
  const f=await bodyFixture(clean);
  addPump7(f);
  const other=f.root.services.comms!.threads.open({member:'alice',agent:'art',project:'pond',title:'Other work'});
@@ -94,12 +124,22 @@ it('still refuses a watch from a turn on no chain, on an outside word, into anot
  for(const [kind,watches] of [['pull-request','change-end:fictional/pump#7'],['job','job:other-job']] as const){
   const refused=await post(f,'/api/tempo/set','unchained-'+kind,watch(f.thread.conversation,kind,watches));
   expect(refused.status).toBe(403);
+  expect(await refused.text()).toContain('set only on its member');
  }
  none();
- // Mail on an outside account's word beside it: the job's word is somebody else's, and it watches no event.
- f.root.services.conversations.send({conversation:f.thread.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'guest',fromKind:'schedule',words:'x',onWordKind:'outside',onWord:'discord:guest'});
- expect((await post(f,'/api/tempo/set','outside',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7))).status).not.toBe(200);
- none();
+});
+
+it('refuses a watch from a chain turn once mail on an outside account\'s word is part of it',async()=>{
+ const f=await bodyFixture(clean);
+ addPump7(f);
+ await f.send('Tell me when #7 merges.','start');
+ // The turn is on alice's chain; then mail on an outside account's word is bound to the same job.
+ const outside=f.root.services.conversations.send({conversation:f.thread.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'guest',fromKind:'schedule',fromId:'a-schedule',words:'x',onWordKind:'outside',onWord:'discord:guest'});
+ f.db.update(s.inbox).set({job:'job'}).where(eq(s.inbox.id,outside.id)).run();
+ const refused=await post(f,'/api/tempo/set','outside',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7));
+ expect(refused.status).toBe(403);
+ expect(await refused.text()).toContain('not working for the agent\'s owners sets and changes no schedule');
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.conversation,f.thread.conversation)).all()).toHaveLength(0);
 });
 
 it('refuses a chain turn\'s watch on its own conversation\'s job, on another conversation, on an ended job, and on a job the member does not read',async()=>{
@@ -119,7 +159,14 @@ it('refuses a chain turn\'s watch on its own conversation\'s job, on another con
  f.db.update(s.jobs).set({state:'done',endedAt:at(f)}).where(eq(s.jobs.id,'other-job')).run();
  const ended=await post(f,'/api/tempo/set','ended',watch(f.thread.conversation,'job','job:other-job'));
  expect(ended.status).toBe(400);expect(await ended.text()).toContain('ended already');
- expect(f.db.select().from(s.triggers).all()).toHaveLength(0);
+ // A session this conversation handed off: its end wakes the conversation already.
+ const handed=f.root.services.conversations.open({agent:'art',venue:'handoff',place:'fictional-handoff',label:'Handed',member:'alice',project:'pond'});
+ bodyFor(f,'handed-job',handed.id,'h');
+ setHandoffWatch(f.db,at(f),f.db.select().from(s.conversations).where(eq(s.conversations.id,f.thread.conversation)).get()!,{id:handed.id,label:'Handed'},undefined);
+ const twice=await post(f,'/api/tempo/set','handed',watch(f.thread.conversation,'job','job:handed-job'));
+ expect(twice.status).toBe(400);expect(await twice.text()).toContain('handed off');
+ // Nothing was set but the handoff's own watch.
+ expect(f.db.select().from(s.triggers).all().map(t=>t.id)).toEqual([handoffWatchId(handed.id)]);
 });
 
 it('lets a chain turn in the member\'s own project-less conversation file a merge card, and read it back with its answer',async()=>{

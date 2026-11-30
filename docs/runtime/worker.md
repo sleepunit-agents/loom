@@ -2700,11 +2700,12 @@ result with no watch behind it cannot start one.
   `sourceKind: "pull-request"`, `watches: "change-end:<change id>"`, `lifespan: "once"` and
   `conversation` set to its own conversation. The change id may be given as loom records it
   (`github:<owner/repo>#<n>`) or as its other doors take a pull request (`<owner/repo>#<n>`):
-  loom stores the recorded form, lower case (t-2466). Unnormalized, the watch would name no
+  loom stores the recorded form, lower case and without a trailing `.git` (t-2466). Unnormalized, the watch would name no
   record, and the door refuses that just as it refuses a record the caller may not read. The body must be on the member's chain, as
   for a role handoff or a review. What it watches must be a record the conversation's member
   reads themself: the door judges it as theirs, so a watch set on an owner's chain, where the
-  body has the agent's reach, watches nothing the member could not. That trigger fires once, when the pull request merges or
+  body has the agent's reach, watches nothing the member could not. It is judged again when it
+  fires: if the member no longer reads the record by then, the watch stops and wakes nothing. That trigger fires once, when the pull request merges or
   closes or its checks finish *after the watch is set*. An end the pull request already has
   when the watch is set (green checks at its head, say) is kept as the watch's `baseline` in
   its log, and the engine treats it as seen. Checks of `none` (no CI has reported yet) are no
@@ -2712,14 +2713,17 @@ result with no watch behind it cannot start one.
   `failing` as soon as one check fails). Once loom sees the pull request with no end
   (checks running again at the same head, say), the baseline is spent (`baseline-spent`),
   so returning to that same end is a new end. A watch on a pull request that has already
-  merged or closed is refused.
+  merged or closed is refused. Finished checks are an end, so a watch set while checks run
+  is spent on them, and the wake says the checks finished. To wait for the merge, the turn
+  that wake starts (on the same chain) sets the next watch.
 - *A job.* The same body, on the same chain, can instead set `sourceKind: "job"`,
   `watches: "job:<job id>"`, once. It fires once when that job ends, with loom's words for
   the job's end state and a marker (`event: "ended"`, the state as `outcome`, the job's
   conversation as `session`). Both are read from the firing's own event and held to the job
   record. A job of the same conversation is refused (its end comes back into it already, and
   a watch on it would wake the conversation on its own turn's end), as is a job that has
-  ended. A session the conversation handed off is watched already (above).
+  ended, as is a session the conversation handed off: it is watched already (above), and a
+  second watch would be a second wake for one end.
   Loom refuses every other trigger that names a loom conversation: a schedule, a watch
   on every change, a standing watch, or one set from anywhere but that conversation's own
   body. A watch into a loom conversation cannot be run now or started again

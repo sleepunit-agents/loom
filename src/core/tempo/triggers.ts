@@ -13,6 +13,7 @@ import type { Clock } from '../clock.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { localDate, nextTime } from './calendar.js';
 import { MESSAGE_WORDS_MAX } from '../conversations/words.js';
+import { repositoryKey } from '../../pieces/changes/model.js';
 
 export type Trigger = typeof triggers.$inferSelect;
 export function matchesClockSchedule(row: Trigger | undefined, agent?: string) {
@@ -23,11 +24,11 @@ const text = z.string().min(1);
 const placement = { needs: machineFacts.nullish(), prefers: machineFacts.nullish() };
 /** What a pull-request watch names, in the one form loom records changes by (`github:<owner/repo, lower case>#<n>`,
  * pieces/changes/model.ts). Loom's other doors take a pull request as `owner/repo#n` (conversation.review, handoff), so a
- * watch asked for in that form, or with the owner's capitals, is the same watch: unnormalized it names no record, and the
+ * watch asked for in that form, with the owner's capitals or a trailing `.git` (repositoryKey), is the same watch: unnormalized it names no record, and the
  * door refuses it as it refuses one the caller may not read, with no word of why (t-2466). Anything else is left as sent. */
 export function canonicalWatch<T extends string | null | undefined>(watches: T): T {
   const found = typeof watches === 'string' ? /^(change|change-end):(?:github:)?([A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,9})$/.exec(watches) : null;
-  return (found ? `${found[1]}:github:${found[2].toLowerCase()}#${found[3]}` : watches) as T;
+  return (found ? `${found[1]}:github:${repositoryKey(found[2])}#${found[3]}` : watches) as T;
 }
 export const HOST_SCHEDULE_REFUSAL = 'Host execution is unavailable for scheduled work. Schedule a container job or use an approved machine read.';
 export const triggerInput = z.object({
