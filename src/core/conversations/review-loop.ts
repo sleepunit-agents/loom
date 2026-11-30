@@ -14,6 +14,7 @@ import { approvals, approvalRecord, changeFiles, changeReviewRounds as rounds, c
 import { BUILD_ROLE, NO_SECOND_FAMILY, reviewThread, reviewRequest } from './review-place.js';
 import { sessionPulls, wakeFacts } from './wakes.js';
 import { handoffEnvelope } from './handoff-words.js';
+import { REFEREE_FINDINGS_BYTES } from './review-brief.js';
 import type { WordsKey } from './words.js';
 
 export { BUILD_ROLE };
@@ -399,7 +400,9 @@ export function authorOf(db: DataDatabase, change: string, asker: { job: Pick<ty
 
 /** One finding loom holds for a referee: its number in the list loom gives (F1, F2, …), the step and family whose answer
  * it came from, and the line as the reviewer wrote it. */
-export interface HeldFinding { n: number; step: number; family: string | null; line: string }
+/** A held finding. `blocking`: its severity word is CRITICAL or MAJOR (findingLines), so a referee's file gives it room
+ * before any MINOR or NIT (review-brief.ts, refereeFindings). */
+export interface HeldFinding { n: number; step: number; family: string | null; line: string; blocking?: boolean }
 /** Why a round's findings are not in the list: they outlived the household's keep time for words. */
 export const FINDINGS_EXPIRED = (step: number) => `Loom no longer holds the findings of step ${step}: they outlived the household's keep time for words.`;
 /** The findings loom gives a referee (docs/runtime/worker.md, "The review loop"): every finding line (findingLines) of the
@@ -424,11 +427,16 @@ export async function heldFindings(db: DataDatabase, key: WordsKey, change: stri
       const parsed: unknown = JSON.parse(await key.open(Buffer.from(sealed.cipher, 'base64')));
       lines = Array.isArray(parsed) ? parsed.filter((line): line is string => typeof line === 'string') : [];
     }
-    for (const line of lines) findings.push({ n: findings.length + 1, step: row.step, family, line });
+    for (const line of lines) {
+      const severity = findingLines(line)[0]?.severity;
+      findings.push({ n: findings.length + 1, step: row.step, family, line, ...(severity === 'critical' || severity === 'major' ? { blocking: true } : {}) });
+    }
   }
   return { findings, expired };
 }
-/** The most of the held findings a session's mail lists; the referee is given every one of them all the same. */
+/** What a session's mail says of the referee's file: every finding, up to the file's bound, and what happens past it. */
+export const REFEREE_FILE_TOLD = `The referee is given every one of these in its findings file, up to ${REFEREE_FINDINGS_BYTES / 1024} KiB. Past that, CRITICAL and MAJOR findings get the room first, the file names those left out, and a SHIP from a file that left out a CRITICAL or MAJOR finding is filed as FIX.`;
+/** The most of the held findings a session's mail lists; the referee's file holds them up to its bound (REFEREE_FILE_TOLD). */
 export const FINDINGS_LISTED_MAX = 6000;
 /** How a session is shown the findings loom will give the referee, numbered, so a note can name the one it is about. */
 export function listedFindings(held: { findings: readonly HeldFinding[]; expired: readonly string[] }): string {
@@ -439,6 +447,8 @@ export function listedFindings(held: { findings: readonly HeldFinding[]; expired
     if (size + line.length > FINDINGS_LISTED_MAX) break;
     lines.push(line); size += line.length + 1; shown++;
   }
-  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}: the referee is given every one.`);
+  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}.`);
+  // The referee's file holds every one up to its bound (review-brief.ts, REFEREE_FINDINGS_BYTES); the mail says so plainly.
+  if (held.findings.length) lines.push(REFEREE_FILE_TOLD);
   return [...lines, ...held.expired].join('\n');
 }

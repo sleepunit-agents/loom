@@ -66,6 +66,36 @@ describe('worker work plane', () => {
     const plain = fixture(); plain.control.reviewInput = vi.fn(async () => forge);
     void plain.run(); await flush(); expect(plain.control.reviewInput).not.toHaveBeenCalled(); plain.abort.abort();
   });
+  it('hands a referee its findings file for the copy, erases it after the build, and builds nothing without it (t-2462)', async () => {
+    const referee: WorkerAssignment = { ...job, review: true, frozenReview: { repository: 'acme/app', head: '1'.repeat(40), base: '2'.repeat(40), findings: true } };
+    const f = fixture(undefined, referee), house = Buffer.from('HOUSE_FETCH'), forge = Buffer.from('ACME_FORGE'), file = Buffer.from('| F1 (step 1, codex): MAJOR x');
+    f.control.repositoryInput = vi.fn(async () => house);
+    f.control.reviewInput = vi.fn(async () => forge);
+    f.control.reviewFindings = vi.fn(async () => file);
+    const run = f.run(); await flush();
+    expect(f.control.reviewFindings).toHaveBeenCalledWith('j', expect.any(AbortSignal));
+    expect(f.executor.build).toHaveBeenCalledWith(referee, expect.any(AbortSignal), house, forge, file);
+    f.built.resolve('image'); f.spawned.resolve(); await flush(); f.exited.resolve({ exitCode: 0, logTail: '' });
+    expect(await run).toBe('finished');
+    expect(file.every(byte => byte === 0)).toBe(true); expect(forge.every(byte => byte === 0)).toBe(true);
+    // Loom refuses the file (or the worker has no way to ask): no copy, so no build, and the credentials are erased.
+    const refused = fixture(undefined, referee), houseAgain = Buffer.from('HOUSE_FETCH'), forgeAgain = Buffer.from('ACME_FORGE');
+    refused.control.repositoryInput = vi.fn(async () => houseAgain);
+    refused.control.reviewInput = vi.fn(async () => forgeAgain);
+    refused.control.reviewFindings = vi.fn(async () => { throw new Error('refused'); });
+    expect(await refused.run()).toBe('finished');
+    expect(refused.executor.build).not.toHaveBeenCalled();
+    expect(houseAgain.every(byte => byte === 0)).toBe(true); expect(forgeAgain.every(byte => byte === 0)).toBe(true);
+    // A referee queued before the file has its findings in its brief: loom sends none, and the copy is built without one.
+    const legacy = fixture(undefined, referee), forgeLegacy = Buffer.from('ACME_FORGE');
+    legacy.control.reviewInput = vi.fn(async () => forgeLegacy); legacy.control.reviewFindings = vi.fn(async () => undefined);
+    void legacy.run(); await flush();
+    expect(legacy.executor.build).toHaveBeenCalledWith(referee, expect.any(AbortSignal), undefined, forgeLegacy); legacy.abort.abort();
+    // An ordinary frozen review is never asked for one.
+    const plain = fixture(undefined, { ...referee, frozenReview: { repository: 'acme/app', head: '1'.repeat(40), base: '2'.repeat(40) } });
+    plain.control.reviewInput = vi.fn(async () => Buffer.from('ACME_FORGE')); plain.control.reviewFindings = vi.fn(async () => file);
+    void plain.run(); await flush(); expect(plain.control.reviewFindings).not.toHaveBeenCalled(); plain.abort.abort();
+  });
   it('erases late repository input after cancellation without building', async () => {
     const f = fixture(), input = deferred<Uint8Array | undefined>(), bytes = Buffer.from('PRIVATE');
     f.control.repositoryInput = vi.fn(() => input.promise);

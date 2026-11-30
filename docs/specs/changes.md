@@ -469,10 +469,10 @@ A second seat proceeds alone if the first brief ends without a job, and each pla
 round exposes its actual family immediately.
 
 Finding lines start with a whole severity word, optionally after Markdown list,
-number, heading or emphasis marks. Explicit none lines do not count. The referee's
-quoted findings payload (including labels, notes and quoting) is at most 16,000
-characters; an oversized payload ends the loop with an owner approval and its
-reason, without dropping findings or starting a referee. Five ordinary rounds
+number, heading or emphasis marks. Explicit none lines do not count. The referee is
+given its findings by reference, as `/review/findings.txt` in its read-only copy,
+never inline in its brief; the file holds up to 640 KiB and says which findings a
+longer list leaves out. No size of the findings stops the loop (t-2462). Five ordinary rounds
 since the last CLEAR also end in owner approval if the fifth is not CLEAR, even
 when the head changes before every request. Cards name the reviewed head and say
 when it moved; a failed card write sends truthful failure mail and leaves the
