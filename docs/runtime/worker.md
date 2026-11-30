@@ -2614,8 +2614,30 @@ session may merge. Each rule, and why it is so:
   (credentials, permission rules) follow point 5: they may merge on the loop and
   wait for Art's or Jonathan's go before they are installed, which loom does not
   enforce here.
+- **Loom notices a stalled loop itself** (`stalledLoops`, `continueStalledLoop`,
+  `src/core/conversations/review-result.ts`; t-2456). When a build session's last
+  attempt ends, loom reads every open pull request the session owns (`ownChange`)
+  that has a step. The loop is stalled when no step is pending, no stop card or
+  owner denial holds it, and it asks for a review round or a referee (`nextStep`),
+  or its CLEAR or SHIP is at an older head than the pull request's: the session
+  pushed and asked nothing at the new head, or a verdict came back and the turn it
+  woke ended without asking. Nothing is stalled while a job of the session is
+  unended or mail waits in its conversation to start the next one; that job drives
+  the loop. A stalled loop is continued once per change and head (`loopStallId`): a
+  once-only watch on the build session's own conversation, fired in the write that
+  handles the end, whose mail ("Review loop stalled at <head> …: <what is missing>")
+  starts the session's next job on its brief's chain by the one rule for wakes
+  (`deliverWake`, so the chain and the hourly cap hold). A wake that is held, or a
+  head whose continuation was spent and that is still stalled when the next turn
+  ends, is a notice to the member instead, once per change and head. A pull request
+  that merged or closed is never continued. *Why:* #2402, #2406 and #2408 each
+  ended a build session after a push (or a refused ask) with no round at the head,
+  and the loop sat with nobody told; a brief telling the session to ask was not
+  enough. Verdict mail that cannot be told to the session at all (its member may no
+  longer run private work, or the result is past its keep time) is not continued.
 - When a build turn ends after receiving a BLOCKING round without asking for its
-  successor, Loom flags the member. The notice identifies the change and the missing
+  successor, and loom did not continue the loop for that change (above), Loom flags
+  the member. The notice identifies the change and the missing
   review or referee. Reading a new head withdraws pending merge cards for earlier
   heads in the same write. Reading a close or merge withdraws all pending merge
   cards for that pull. The card and its resolved inbox question say why. If a
