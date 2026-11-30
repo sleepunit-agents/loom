@@ -40,7 +40,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
     // there is nothing left to compare the card with: deny the card itself.
     const row = change(input.id);
     if (approval(input.approval)?.state === 'withdrawn') {
-      const reason = service.record(input.approval).find(event => event.event === 'withdraw')?.note;
+      const reason = service.record(input.approval).filter(event => event.event === 'withdraw').at(-1)?.note;
       throw new OperationError('conflict', reason || 'This approval was withdrawn.');
     }
     if (!input.allow && (!row || row.state !== 'open' || row.headCommit !== input.head)) {

@@ -206,11 +206,20 @@ it('files an owner approval for an oversized real referee payload and keeps both
  expect((await (await f.ask({},'oversized-after-push')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'oversized-new-head');
 });
-it('keeps an oversized referee stop when the requester manually withdraws its card at the same head',async()=>{
+it('releases a manually withdrawn referee stop on the first new head read, even if the original head returns',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
  const {approval}=(await (await f.ask(input,'oversized-stop')).json()).value;
  f.root.writes.run(()=>f.root.services.approvals.withdraw(approval,'art'));
  expect((await f.ask({},'after-manual-withdrawal')).status).toBe(409);
+ const original=f.head();
+ f.push();
+ const moved=f.root.services.approvals.record(approval);
+ expect(moved.filter(row=>row.event==='withdraw').map(row=>row.note)).toEqual(['','#3 moved on. Nothing for you here.']);
+ f.put(fixtureChange({head:{id:f.head(),ref:'art/t1781-fix'},files}));
+ f.put(fixtureChange({head:{id:original,ref:'art/t1781-fix'},files}));
+ expect((await (await f.ask({target:{change:'acme/app#3',head:original}},'review-after-rollback')).json()).value)
+  .toMatchObject({kind:'review',commit:original});
+ expect(f.root.services.approvals.record(approval)).toEqual(moved);
 });
 it('answers an exact retry of an oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);

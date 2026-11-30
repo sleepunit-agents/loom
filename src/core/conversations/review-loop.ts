@@ -1,4 +1,4 @@
-import {lastChangeAnswer,loopStopCard,loopStopRecord} from '../../apps/approval-answer.js';
+import {lastChangeAnswer,loopStopCard,loopStopRecord,movedLoopCard} from '../../apps/approval-answer.js';
 import {mergeTargetFor} from '../../apps/merge-target.js';
 /** Loom's own review loop for a pull request (docs/runtime/worker.md, "Frozen reviews", "The review loop"): the build
  * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge.
@@ -146,7 +146,7 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   }
   const ordered = [...byStep.values()].sort((a, b) => a.step - b.step);
   // Only the service can attach evidence to a request. A body copying its words cannot reset the budget.
-  const cards = db.select({note: approvalRecord.note, details: approvals.details, moved: movedCard().mapWith(Boolean)}).from(approvals)
+  const cards = db.select({note: approvalRecord.note, details: approvals.details, moved: movedLoopCard(db).mapWith(Boolean)}).from(approvals)
     .innerJoin(approvalRecord, and(eq(approvalRecord.approval, approvals.id), eq(approvalRecord.event, 'request')))
     .where(and(eq(approvals.kind, 'merge'), cardsForChange(change))).all();
   const oversized = new Set<number>();
@@ -171,8 +171,6 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   return ordered;
 }
 
-// Only automatic withdrawals carry a reason. A manual withdrawal cannot restart a stopped review.
-const movedCard = () => sql`exists (select 1 from approval_record w where w.approval = ${approvals.id} and w.event = 'withdraw' and w.note != '')`;
 const cardsForChange = (change: string) => sql`substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1) = ${change}`;
 
 /** What the loop asks for next, decided from its steps alone:
@@ -305,7 +303,7 @@ export const LOOP_STOPPED = 'Review loop stopped: ';
  * the change decides, so the reason is the same on every read. */
 export function stoppedLoop(db: DataDatabase, change: string): string | undefined {
   return db.select({why: approvals.why}).from(approvals)
-    .where(and(eq(approvals.kind, 'merge'), cardsForChange(change), sql`not ${movedCard()}`,
+    .where(and(eq(approvals.kind, 'merge'), cardsForChange(change), sql`not ${movedLoopCard(db)}`,
       loopStopCard(db, approvals.id)))
     .orderBy(asc(approvals.askedAt), asc(approvals.id)).get()?.why;
 }

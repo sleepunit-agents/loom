@@ -1,6 +1,6 @@
 import {parseMergeTarget} from './merge-target.js';
 import {shellCommandRecord} from './shell-command-record.js';
-import {and,desc,eq,inArray,exists,like,notExists} from 'drizzle-orm';
+import {and,desc,eq,inArray,exists,like,ne,notExists,or} from 'drizzle-orm';
 import type {DataDatabase} from '../core/data/database.js';
 import {approvals,approvalRecord} from '../core/data/schema.js';
 import type {Approval} from './approvals.js';
@@ -21,6 +21,17 @@ export const loopStopRecord='Review loop stop card';
 export function loopStopCard(db:DataDatabase,id:string|typeof approvals.id){
  return exists(db.select({seq:approvalRecord.seq}).from(approvalRecord)
   .where(and(eq(approvalRecord.approval,id),eq(approvalRecord.event,'request'),eq(approvalRecord.note,loopStopRecord))));
+}
+// A withdrawal with a reason records the source read that retired this head. A requester's
+// earlier manual withdrawal has no reason, so the stop still holds until that first source read.
+export function movedLoopCard(db:DataDatabase) {
+ return exists(db.select({seq:approvalRecord.seq}).from(approvalRecord)
+  .where(and(eq(approvalRecord.approval,approvals.id),eq(approvalRecord.event,'withdraw'),ne(approvalRecord.note,''))));
+}
+export function loopCardWithEvidence(db:DataDatabase) {
+ return exists(db.select({seq:approvalRecord.seq}).from(approvalRecord)
+  .where(and(eq(approvalRecord.approval,approvals.id),eq(approvalRecord.event,'request'),
+    or(eq(approvalRecord.note,loopStopRecord),like(approvalRecord.note,'Review loop evidence through step %')))));
 }
 /** What an automatic merge allowance by the review loop records as its basis (shared-work-body.ts, approvals.request). */
 export { LOOP_ALLOWANCE } from './loop-allowance.js';
