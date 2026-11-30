@@ -1809,8 +1809,10 @@ the pattern the approvals pair set:
 
 - **The list's default is what waits on the member, and only what the member can act on.** `approvals` in `pending`
   lists the requests still pending that loom says this member may answer (`useWorkAccess`); a member who may answer
-  none has an empty list. Who may answer is never taken from an answer the page remembered: until loom says it
-  afresh the list says "Loading…", so a member who lost the right meanwhile never sees the requests. Other states (answered, history) are parameters, never the default.
+  none has an empty list. Neither who may answer nor the requests is taken from an answer the page remembered:
+  until loom says both afresh the list says "Loading…", so a member who lost the right meanwhile never sees the
+  requests, and one answered meanwhile by another member is never listed. A fresh "may not answer" is `Empty` at
+  once, with nothing of any request said, a refusal kept from before included. Other states (answered, history) are parameters, never the default.
 - **A row opens in place.** Pressing a row's title (the kit's `Opens`) draws the record whole under it (`Opened`),
   with the record's own actions, by the same component the single brick draws (`approval-card.tsx`, shared, so the
   two cannot offer different answers; neither brick imports the other). One row is open at a time. No second brick

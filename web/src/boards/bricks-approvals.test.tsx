@@ -27,13 +27,14 @@ const household = card('a-house', { kind: 'setting', operation: 'household.chang
 const world = { status: 'live', approvals: [] as ReturnType<typeof card>[], record: [] as object[], rules: [] as object[], notices: [] as object[],
   /** Whether loom says the member may answer (WorkAnswerOwner), or that read's state. */ owner: true as boolean | 'loading' | 'offline',
   /** That answer is one the page remembered, not yet said afresh. */ ownerRemembered: false,
+  /** The list of requests is one the page remembered, not yet said afresh. */ listRemembered: false,
   /** The owner's reading of a household change (household.proposalPreview), or none (refused). */ preview: null as object | null,
   /** What `approvals.answer` replies: at once, or when the suite lets it. */ reply: (_input: { id: string }): Promise<{ status: number; body: unknown }> | { status: number; body: unknown } => ({ status: 200, body: { ok: true, value: { id: _input.id } } }) };
 /** The reads the brick made, by their operation's name. */
 const reads = () => feed.mock.calls.map((call) => /^query (\w+)/.exec(call[0])![1]);
 beforeEach(() => {
   feed.mockReset(); sent.mockReset(); reported.mockReset(); raised.mockReset();
-  Object.assign(world, { status: 'live', rules: [], notices: [], owner: true, ownerRemembered: false, preview: null, reply: (input: { id: string }) => ({ status: 200, body: { ok: true, value: { id: input.id } } }), record: [{ seq: 4, at: '2026-11-11T16:00:00Z', event: 'deny', approval: 'a-no', agent: 'art', note: 'Denied by Sam in Slack' }],
+  Object.assign(world, { status: 'live', rules: [], notices: [], owner: true, ownerRemembered: false, listRemembered: false, preview: null, reply: (input: { id: string }) => ({ status: 200, body: { ok: true, value: { id: input.id } } }), record: [{ seq: 4, at: '2026-11-11T16:00:00Z', event: 'deny', approval: 'a-no', agent: 'art', note: 'Denied by Sam in Slack' }],
     approvals: [card('a-2', { askedAt: '2026-11-14T16:00:00Z', kind: 'merge', target: 'github:acme/app#12@abc' }), card('a-1'), household,
       card('a-yes', { state: 'allowed', decidedBy: 'sam', askedAt: '2026-11-10T15:00:00Z' }), card('a-no', { state: 'denied', decidedBy: 'sam', askedAt: '2026-11-11T15:00:00Z' }),
       { ...household, id: 'a-house-done', state: 'allowed', decidedBy: 'lee', askedAt: '2026-11-09T15:00:00Z' }] });
@@ -49,7 +50,7 @@ beforeEach(() => {
     const fields = /approvals \{([^}]*)\}/.exec(query)![1].trim().split(/\s+/);
     const lists: Record<string, unknown[]> = { approvals: world.approvals.map((a) => Object.fromEntries(fields.map((f) => [f, (a as Record<string, unknown>)[f]]))),
       approvalRules: world.rules, approvalNotices: world.notices, approvalRecord: world.record };
-    return { status: 'live', data: Object.fromEntries(Object.entries(lists).filter(([list]) => new RegExp(`\\b${list} \\{`).test(query))) };
+    return { status: 'live', data: Object.fromEntries(Object.entries(lists).filter(([list]) => new RegExp(`\\b${list} \\{`).test(query))), ...(world.listRemembered ? { settling: true } : {}) };
   });
   vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
     const input = JSON.parse(init.body).input;
@@ -225,6 +226,36 @@ it('shows nothing from a remembered answer about who may answer: the list waits 
   Object.assign(world, { owner: true });
   await again({ state: 'pending' }, 'primary');
   expect(text()).toContain('3 approvals waiting for you');
+});
+
+it('shows nothing from a remembered list of requests: one answered meanwhile by another member is never listed', async () => {
+  // The page remembers a-1 as pending; another member has since answered it. Until loom says the list afresh, nothing.
+  Object.assign(world, { listRemembered: true });
+  for (const form of ['primary', 'side', 'compact'] as const) {
+    await draw({ state: 'pending' }, form);
+    expect(text(), form).toBe('Loading…');
+  }
+  world.approvals = world.approvals.map((a) => (a.id === 'a-1' ? { ...a, state: 'allowed', decidedBy: 'robin' } : a));
+  world.listRemembered = false;
+  await again({ state: 'pending' }, 'primary');
+  expect(text()).toContain('2 approvals waiting for you');
+  expect(text()).not.toContain('What of a-1');
+});
+
+it('is Empty at once when loom says afresh the member may not answer, a refusal kept from before included', async () => {
+  world.reply = () => ({ status: 409, body: { ok: false, code: 'conflict', message: 'This merge request can no longer be answered.' } });
+  await draw({ state: 'pending' }, 'primary');
+  await open('What of a-1');
+  await press('Allow');
+  expect(text()).toContain('This merge request can no longer be answered.');
+  world.owner = false;
+  await again({ state: 'pending' }, 'primary');
+  expect(text()).toBe('No approvals are waiting for you.');
+  expect(empty()).toBe(true);
+  // Loom's reading then drops the request too: still nothing, and no "no longer waiting".
+  world.approvals = world.approvals.map((a) => (a.id === 'a-1' ? { ...a, state: 'withdrawn' } : a));
+  await again({ state: 'pending' }, 'primary');
+  expect(text()).toBe('No approvals are waiting for you.');
 });
 
 it('keeps loom\'s refusal under the reopened row when a household change is read again in a new version', async () => {

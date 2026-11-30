@@ -51,7 +51,7 @@ const stateOf = (v: unknown): State => (v === 'answered' || v === 'rules' || v =
 function useApprovals(state: State) {
   const read = useDataQuery<Partial<ApprovalsResult>>(approvalsQueries[state], undefined, { keep: true });
   const data = read.status === 'live' && read.data ? { approvals: [], approvalRules: [], approvalNotices: [], approvalRecord: [], ...read.data } as ApprovalsResult : undefined;
-  return approvalSnapshot({ status: read.status, data }, '');
+  return { ...approvalSnapshot({ status: read.status, data }, ''), /** Said by loom now, not remembered from before. */ fresh: read.status === 'live' && !read.settling };
 }
 
 export function Approvals(props: { params: Params; form: Form; act: Act; raise: Raise }) {
@@ -71,7 +71,7 @@ function Waiting({ form, act, raise }: { form: Form; act: Act; raise: Raise }) {
   const [refused, setRefused] = useState<readonly Refusal[]>([]);
   // Who may answer is never taken from a remembered answer: a member who lost the right since the page last asked
   // would see requests that are no longer theirs. Until loom says it afresh, the list waits.
-  const known = snapshot.status === 'live' && access.fresh;
+  const known = snapshot.status === 'live' && snapshot.fresh && access.fresh;
   const waiting = known && access.owner ? rows(snapshot, 'pending', '') : [];
   const shown = waiting.filter((a) => !leaving.has(a.id));
   // The flag follows loom's count, not the list's: a row taken off while its answer is sent, and put back when loom
@@ -96,8 +96,10 @@ function Waiting({ form, act, raise }: { form: Form; act: Act; raise: Raise }) {
     return () => clearTimeout(timer);
   }, [refused]);
 
-  if (snapshot.status === 'loading' || access.status === 'loading' || (access.status === 'live' && !access.fresh)) return <Loading />;
+  if (snapshot.status === 'loading' || access.status === 'loading' || (snapshot.status === 'live' && !snapshot.fresh) || (access.status === 'live' && !access.fresh)) return <Loading />;
   if (!known) return <Unavailable what="list of approvals" />;
+  // Not this member's to answer: nothing of any request is said, a refusal kept from before included.
+  if (!access.owner) return <Empty>No approvals are waiting for you.</Empty>;
   const reading = (a: Row) => approvalReading(a, snapshot.record, name);
   const listedIds = new Set(waiting.map((a) => a.id));
   const left = refused.filter((r) => !listedIds.has(r.id));
