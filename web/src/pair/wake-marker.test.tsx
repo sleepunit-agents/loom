@@ -34,6 +34,7 @@ it('draws a held session\'s end as not woken, with a chip to its session, and sa
 });
 
 it('names each kind of wake in loom\'s words', () => {
+  expect(wakeWhat({ event: 'approval', approvalKind: 'merge', answeredBy: 'alice', outcome: 'allow', change: 'github:o/r#7', trigger: 't' })).toBe('alice allowed merging #7');
   expect(wakeWhat({ event: 'checks', outcome: 'failing', change: 'github:o/r#7', trigger: 't' })).toBe('#7 checks failing');
   expect(wakeWhat({ event: 'closed', number: 9, trigger: 't' })).toBe('#9 closed');
   expect(wakeWhat({ event: 'verdict', outcome: 'BLOCKING', trigger: 't' })).toBe('review BLOCKING');

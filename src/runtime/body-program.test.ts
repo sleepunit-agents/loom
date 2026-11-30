@@ -216,7 +216,7 @@ it.each(['wake','handoff'] as const)('finishes %s mail without a Comms thread, r
  const f=fixture(),assigned={...job,venue,thread:null},bytes=Buffer.from(JSON.stringify({job:assigned,build:'image',bootstrap:{origin:'https://loom.example',job:'job',token:raw}}));
  const native=vi.fn(async()=>({text:'Result '.repeat(120),model:'actual-background-model',actions:[{model:'actual-tool-model'}]}));
  expect(await bodyProgram({...f.options,stdin:async()=>bytes,native})).toBe(0);
- expect(native).toHaveBeenCalledWith(assigned,'PRIVATE MAIL',expect.any(AbortSignal));
+ expect(native).toHaveBeenCalledWith(assigned,venue === 'handoff' ? expect.stringMatching(/approvals\.request[\s\S]*PRIVATE MAIL$/) : 'PRIVATE MAIL',expect.any(AbortSignal));
  expect(f.calls.filter(row=>row.path==='turn').map(row=>row.body.input)).toEqual([{kind:'action',model:'actual-tool-model',outcome:'progressed'},{kind:'reply',model:'actual-background-model',outcome:'progressed'}]);
  expect(f.calls.find(row=>row.path==='digest')?.body.input).toEqual({summary:'Completed this stretch of work.',ifAbsent:true});
  expect(f.calls.some(row=>row.path==='message')).toBe(false);
@@ -440,7 +440,7 @@ it('tells the body of a bridge job who asked before its mail, fresh or continuin
   const batch=await response.json();Object.assign(batch.value.items[0],{source:'slack',refs:['bi:first']});return Response.json(batch);},sessions})).toBe(0);
  expect(g.native.mock.calls[0][1].split('\n\n')).toEqual([expect.stringContaining('This job works for the member owner, your owner, and for nobody else.'),'PRIVATE MAIL']);
  // Owners also receive the approval instructions in private Comms.
- const h=fixture();expect(await bodyProgram(h.options)).toBe(0);expect(h.native).toHaveBeenCalledWith(job,expect.stringMatching(/approvals\.answer[\s\S]*\n\nPRIVATE MAIL$/),expect.any(AbortSignal));
+ const h=fixture();expect(await bodyProgram(h.options)).toBe(0);expect(h.native.mock.calls[0][1]).toContain('Use approvals.request for a decision the owner must make');expect(h.native).toHaveBeenCalledWith(job,expect.stringMatching(/approvals\.answer[\s\S]*\n\nPRIVATE MAIL$/),expect.any(AbortSignal));
 });
 
 it('sends one job-bound usage report without waiting for a receiver that never answers',async()=>{

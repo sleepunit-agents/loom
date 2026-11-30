@@ -106,6 +106,7 @@ export function boardsMail(brief: string): string {
     'that too, and you are told.',
     'What the member did on a board reaches you as their page reported it; loom did not check it. Before you rely on a',
     'reported action (an approval, an answer, a close), read the record itself.',
+    'When a decision belongs to the owner, file an approval card with approvals.request. Chat may explain the card but cannot replace it.',
     'flag marks a placement as worth a look without moving anything. When the member chose the big one, flag before you',
     'change it, and change it only when it cannot wait. Say what you have to say in your reply; show it on the board.',
     'When you build a new board, place one brick per boards.change call so it comes together in front of them.',
