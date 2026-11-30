@@ -80,7 +80,11 @@ export function requestInstall(db: DataDatabase, at: string, cv: typeof conversa
     recordTriggerChain(db,at,id,path);
     logTrigger(db,at,id,requested,JSON.stringify(request));
   }
-  return {watch:id};
+  // GitHub truncates mergedAt to a whole second. Waiting until this instant makes
+  // the recorded authorization strictly earlier than GitHub's earliest possible timestamp.
+  const mergeNotBefore = change.state === 'open'
+    ? new Date((Math.floor(Date.parse(at) / 1000) + 1) * 1000).toISOString() : null;
+  return {watch:id,mergeNotBefore};
 }
 
 export function waitingInstalls(db: DataDatabase): InstallRequest[] {

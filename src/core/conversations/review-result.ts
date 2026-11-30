@@ -73,6 +73,7 @@ export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>
 
 /** What loom files on the change when a round's end makes the loop an owner's question (review-loop.ts): a merge
  * approval for the head, asked from the conversation that asked for the round. */
+const installBeforeMerge = ' When authorized to install this change into the household, call conversation.installAfterMerge with the PR number and full reviewed head before merging into next. Wait until the receipt’s UTC mergeNotBefore instant before issuing the exact-head merge.';
 type LoopApproval = { change: string; head: string; why: string; details: string; receiptKey?: string };
 /** What the asking session is told of the loop once this round is filed, in loom's words, and what loom files with it.
  * `filing`: this round's job and finding lines, which a referee's list must hold though they are not stored yet. */
@@ -97,7 +98,7 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
       approval: { why: `The review loop did not settle: ${next.why.charAt(0).toLowerCase()}${next.why.slice(1)}`, details: `${next.why} Loom runs no further round: merge it as it is, or leave it open.` } };
     case 'done': {
       const allowed = carriesMigration(db,target.change!) ? {may:false as const,approval:true as const,reason:MIGRATION_ASKS} : loopMergeAllowance(db, target.change!, next.head, steps);
-      const install = target.change?.startsWith('github:sleepunit-agents/loom#') ? ' When authorized to install into the household, call conversation.installAfterMerge with the PR number and full reviewed head before merging into next. The install watch waits for GitHub’s merge commit.' : '';
+      const install = target.change?.startsWith('github:sleepunit-agents/loom#') ? installBeforeMerge : '';
       if (allowed.may) return { next: `${next.outcome} on ${next.head.slice(0, 12)}. Check approvals.rule now for kind merge and target ${mergeTargetFor(target.change!, next.head)}. Follow its current ruling. On do, if your instructions authorize merging, merge the ready PR at that exact head with green CI. For a squash merge, skip any session just to bring the base into the branch.` + install };
       if (allowed.approval) return { next: `${next.outcome} on ${next.head.slice(0, 12)}, but ${allowed.reason.charAt(0).toLowerCase()}${allowed.reason.slice(1)} Loom filed it as one; its answer comes back here.`,
         approval: { why: allowed.reason, details: `The review loop ended ${next.outcome} on this commit. ${allowed.reason}` } };
@@ -284,7 +285,7 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
     const ready=row.draft?'The reviewed pull request is still a draft. If authorized to mark it ready, do so at this head, then recheck CI and the rule. ':'';
     const ci=row.checks==='passing'?'':'Watch CI on this exact head in this turn. Recheck approvals.rule when CI is green. ';
     const install=row.id.startsWith('github:sleepunit-agents/loom#') && row.baseBranch==='next'
-      ? ' When authorized to install, set conversation.installAfterMerge for this PR number and head before merging.' : '';
+      ? installBeforeMerge : '';
     return [ready+ci+'Check approvals.rule for kind merge and target '+mergeTargetFor(row.id,row.headCommit)+'. On do, carry out the authorized merge at this exact head.'+install+' A squash merge needs no follow-on session to bring in the base.'];
   });
   const deliver=await prepareSessionEnd(service,cv,thread,job,[end.words,...actions,said].join('\n\n'),facts);

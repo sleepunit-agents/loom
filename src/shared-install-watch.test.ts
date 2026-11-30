@@ -94,10 +94,14 @@ it('requires recorded pre-merge authority for an already merged head, even withi
   f.db.update(s.changes).set({state:'merged',closedAt:at}).run();
   expect((await f.call('installAfterMerge',input,'merged-no-proof')).status).toBe(403);
   f.db.update(s.changes).set({state:'open',closedAt:null}).run();
-  expect((await f.call('installAfterMerge',input,'enroll')).status).toBe(200);
+  f.clock.advance(321);
+  const response=await f.call('installAfterMerge',input,'enroll');
+  expect(response.status).toBe(200);
+  const {mergeNotBefore}= (await response.json()).value;
+  expect(mergeNotBefore).toBe(new Date(Date.parse(at)+1000).toISOString());
   const [r]=waitingInstalls(f.db);
   expect(installReviewPresent(f.db,r,at,at)).toBe(false);
-  expect(installReviewPresent(f.db,r,at,new Date(f.clock.now()+1000).toISOString())).toBe(true);
+  expect(installReviewPresent(f.db,r,at,mergeNotBefore)).toBe(true);
   f.db.update(s.changeReviewRounds).set({verdict:'BLOCKING'}).run();
   expect(installReviewPresent(f.db,r,at,new Date(f.clock.now()+1000).toISOString())).toBe(false);
 });
@@ -124,4 +128,20 @@ it('permits an exact pre-merge human Allow for a reviewed migration and stops on
   f.root.services.approvals.deny(card(target),'alice');
   expect(installReviewPresent(f.db,r,now(),now())).toBe(false);
   expect((await f.call('installAfterMerge',input,'after-deny')).status).toBe(403);
+});
+
+it('accepts a late parent handoff with the loop’s exact-head merge card, and refuses another turn',async()=>{
+  const f=await fixture();f.owner();await f.send('Merge and install the reviewed change.','ask');
+  await installReview(f,7,head);
+  const headers={authorization:'Bearer '+bodyCredentials.body,'content-type':'application/json'};
+  const card=await f.root.http.request('/api/approvals/request',{method:'POST',headers,body:JSON.stringify({id:'merge-card',
+    input:{kind:'merge',target:change+'@'+head,what:'Merge',why:'Reviewed',ask:'Merge?',ifYes:'Merge',ifNo:'Keep open'}})});
+  expect((await card.json()).value.state).toBe('allowed');
+  f.clock.advance(2000);
+  f.db.update(s.changes).set({state:'merged',closedAt:new Date(f.clock.now()).toISOString()}).run();
+  const late=await f.call('installAfterMerge',input,'late');
+  expect(late.status).toBe(200);
+  expect((await late.json()).value.mergeNotBefore).toBeNull();
+  f.db.update(s.inbox).set({job:null,state:'done'}).where(eq(s.inbox.source,'handoff')).run();
+  expect((await f.call('installAfterMerge',input,'other-turn')).status).toBe(403);
 });

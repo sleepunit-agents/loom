@@ -38,7 +38,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  const defaults=bodyOperationDefaults(current,hash,'body-work');
  const common={...defaults,may:(viewer:Viewer)=>!!current(viewer)||!!session(viewer),inputHash:(input:string,identity:Readonly<{actor:Viewer}>)=>{const bound=current(identity.actor);return hash(JSON.stringify(['body-work',bound?.job.id??(session(identity.actor)?'terminal:'+identity.actor.id:undefined),bound?.cv.id,bound?.cv.agent,bound?.cv.project,bound?.cv.member,input]));}};
  operations.register(operation({...defaults,name:'conversation.installAfterMerge',
-  input:z.object({number:z.number().int().positive(),head:z.string().regex(COMMIT)}).strict(),output:z.object({watch:z.string()}).strict(),
+  input:z.object({number:z.number().int().positive(),head:z.string().regex(COMMIT)}).strict(),output:z.object({watch:z.string(),mergeNotBefore:z.string().nullable()}).strict(),
   run(ctx,input){
    const work=current(ctx.viewer),chain=work&&jobMemberChain(db,work);
    if(!work||!chain||!ownerWoken(db,work.job))throw new OperationError('denied','An owner-started conversation chain is required');

@@ -2692,7 +2692,9 @@ result with no watch behind it cannot start one.
 - *A Loom install.* A body on a household owner's conversation chain can call
   `conversation.installAfterMerge` through `loom_command`. Supply `number` and the
   full 40-character `head` of the agent's pull request into `sleepunit-agents/loom`
-  on `next` in the conversation's project. The receipt gives the once-only watch ID.
+  on `next` in the conversation's project. The receipt gives the once-only watch ID
+  and, for an open pull request, a UTC `mergeNotBefore` instant. Wait until that
+  instant to merge the authorized head so GitHub can establish the order.
   The reviewing build or the parent turn holding its end wake must have a current
   exact-head loop allowance or an explicit owner's merge Allow for that reviewed
   head. The install service checks again before activation. A request first made
