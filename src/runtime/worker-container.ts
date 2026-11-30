@@ -409,6 +409,9 @@ export function containerWorkerExecutor(config: {
       const house = structuredClone(job.house);
       return (async () => {
         const limit = new AbortController(); let ranOut = false, shared: ReturnType<typeof built> | undefined, held: string | undefined;
+        // A frozen review's copy being written, and where: one that fails or is cancelled before it is this job's
+        // (`snapshots`) is removed once its writer has stopped, so no part of it (a referee's findings) is left behind.
+        let copying: { path: string; writer: Promise<string> } | undefined;
         const cancel = () => limit.abort(), timer = setTimeout(() => { ranOut = true; limit.abort(); }, buildMs);
         signal.addEventListener('abort', cancel, { once: true });
         if (signal.aborted) cancel();
@@ -445,8 +448,9 @@ export function containerWorkerExecutor(config: {
             await forget(job.id);
             const path = join(reviews, job.id);
             await removeReviewSnapshot(path); await mkdir(reviews, { recursive: true, mode: 0o700 });
-            const before = await Promise.race([writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal, ...(findings ? { findings } : {}) }), ended]);
-            snapshots.set(job.id, { path, before, head: frozen.head });
+            copying = { path, writer: writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal, ...(findings ? { findings } : {}) }) };
+            const before = await Promise.race([copying.writer, ended]);
+            snapshots.set(job.id, { path, before, head: frozen.head }); copying = undefined;
           }
           held = undefined;
           return image;
@@ -454,6 +458,7 @@ export function containerWorkerExecutor(config: {
           // Whatever went wrong, this job will not use the image, nor its copy.
           if (held !== undefined) hold(held, -1);
           if (job.frozenReview) await forget(job.id);
+          if (copying) { limit.abort(); await copying.writer.catch(() => {}); await removeReviewSnapshot(copying.path).catch(() => {}); }
           throw ranOut || shared?.ranOut ? new BuildTimeError('Worker build ran out of time') : new Error('Worker build failed');
         } finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
       })();

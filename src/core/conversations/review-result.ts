@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
-import { findingNames, refereeLeftBlocking } from './review-brief.js';
+import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNotNull, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
@@ -15,7 +15,7 @@ import { failureOf, failureWords } from '../../runtime/job-failure.js';
 import { householdTimezone } from '../data/household-settings.js';
 import { frozenReview, reviewRequest as loopRequest, reviewSession, type ReviewLoop, type ReviewTarget } from './review-place.js';
 import { familyOf, findingLines, heldFindings, listedFindings, ownChange, loopMergeAllowance, loopSteps, nextStep, carriesMigration, MIGRATION_ASKS, RELEASED_REVIEW_STOP, LOOP_STOPPED, NONE_IN_A_ROW, NONE_IN_ALL, replyRuling, severityCounts, type Step } from './review-loop.js';
-import { sealHandoff } from './handoff-words.js';
+import { handoffDeadline, handoffEnvelope, sealHandoff } from './handoff-words.js';
 import { approvalService } from '../../apps/approvals.js';
 import { loopStopCard } from '../../apps/approval-answer.js';
 import { mergeTargetFor } from '../../apps/merge-target.js';
@@ -348,6 +348,21 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
   });
 }
 
+/** The CRITICAL and MAJOR findings a referee's file left out, as loom named them in the file it sealed in the referee's
+ * handoff (review-brief.ts, unseenBlocking); undefined when it left none out, or the handoff is one from before the
+ * file (its findings inline, never cut); null when loom can no longer read the handoff. */
+async function refereeUnseen(service:CommsMessages,conversation:string):Promise<string|null|undefined>{
+  const item=service.db.select({words:inbox.words,at:inbox.at}).from(inbox).where(and(eq(inbox.conversation,conversation),eq(inbox.source,'handoff'))).get();
+  if(!item||handoffDeadline(item,commsKeepDays(service.db))<=Date.parse(service.now()))return null;
+  let words:string;
+  try{
+    const envelope=handoffEnvelope(item.words);
+    if(!envelope)return null;
+    words=await service.key.open(Buffer.from(envelope.cipher,'base64'));
+  }catch{return null;}
+  const parts=refereeParts(words);
+  return parts?unseenBlocking(parts.findings):undefined;
+}
 /** A frozen review's ending, filed and relayed once its job has ended, whichever way it ended (Jobs.end tells loom of
  * every one: shared-root.ts, jobEnded; and recentReviewEnds after a restart). Its verdict is decided here and nowhere
  * else (frozenReviewEnding), filed on its round when it has one and on its own record always, and relayed to the asking
@@ -374,12 +389,15 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const loop=loopRequest(cv)?.loop,referee=loop?.kind==='referee';
     const given:FrozenEnding=late?{verdict:'NONE',reason:FROZEN_FILED_LATE}:!jobMatchesConversation(job,cv)?{verdict:'NONE',reason:FROZEN_JOB_MISMATCH}
       :unreadable?{verdict:'NONE',reason:FROZEN_ANSWER_UNREADABLE}:frozenReviewEnding(job,before?.tree??null,answer,householdTimezone(db),referee);
-    // A referee cannot clear findings it was not given: when its file left out a CRITICAL or MAJOR finding (review-brief.ts,
-    // refereeFindings), its SHIP is filed as FIX, and the answer relayed says why. The findings are loom's as when the
-    // referee was asked (no review round can start while it runs); one that outlived the keep time since is not held.
-    const unseen=referee&&given.verdict==='SHIP'&&target.change?refereeLeftBlocking(await heldFindings(db,service.key,target.change,service.now())):[];
-    const ending:FrozenEnding=unseen.length?{verdict:'FIX'}:given;
-    if(unseen.length&&answer!==undefined)answer=`[loom: this referee ruled SHIP, but its findings file left out ${unseen.length} CRITICAL or MAJOR finding${unseen.length===1?'':'s'} (${findingNames(unseen)}), which it could not rule on. Loom files its ruling as FIX.]\n\n${answer}`;
+    // A referee cannot clear findings it was not given: when the file it was given left out a CRITICAL or MAJOR finding
+    // (review-brief.ts, refereeFindings), its SHIP is filed as FIX, and the answer relayed says why. Read from its own
+    // sealed handoff, the file as it was given, never rebuilt from what loom holds now: findings can outlive the keep
+    // time while it runs. A handoff loom can no longer read cannot show what it was given, so its SHIP is not taken.
+    const unseen=referee&&given.verdict==='SHIP'?await refereeUnseen(service,cv.id):undefined;
+    const ending:FrozenEnding=unseen!==undefined?{verdict:'FIX'}:given;
+    if(unseen!==undefined&&answer!==undefined)answer=(unseen===null
+      ?'[loom: this referee ruled SHIP, but loom can no longer read the findings file it was given, so it cannot show the referee saw every CRITICAL or MAJOR finding. Loom files its ruling as FIX.]'
+      :`[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings (${unseen}), which it could not rule on. Loom files its ruling as FIX.]`)+`\n\n${answer}`;
     const verdict=storedVerdict(ending.verdict);
     // What the loop keeps of the round: who reviewed (the harness the job ran on), and the findings loom counted in a
     // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.

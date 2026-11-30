@@ -96,8 +96,8 @@ export interface RefereeBriefInput extends Omit<ReviewBriefInput, 'description'>
  * it (`unnoted`). Of the findings, the CRITICAL and MAJOR ones (HeldFinding.blocking) are given the room first and the
  * MINOR and NIT ones what is left, so a list too long for the file leaves out the polish before any blocking finding.
  * A list that is still too long ends with loom's line naming the findings not in it (`left`, and of them the blocking
- * ones, `leftBlocking`): a referee cannot clear findings it was not given, so loom files its SHIP as FIX when any
- * blocking one is left out (review-result.ts). Nothing is left out silently. */
+ * ones, `leftBlocking`, on a line of their own: unseenBlocking): a referee cannot clear findings it was not given, so
+ * loom files its SHIP as FIX when its file left out any blocking one (review-result.ts). Nothing is left out silently. */
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 /** The most notes a session may give a referee (handoff.ts, conversation.review). */
 export const REFEREE_NOTES_MAX = 500;
@@ -106,8 +106,20 @@ export const REFEREE_NOTES_MAX = 500;
 const NOTE_NAMES_ROOM = 120 + REFEREE_NOTES_MAX * 8;
 /** The most runs of findings loom's line names when it leaves findings out; past it, the line counts the rest. */
 const LEFT_RUNS_MAX = 20;
-/** Room for loom's line naming the findings left out: its words, and up to LEFT_RUNS_MAX runs (`F12345 to F12345, `). */
-const LEFT_ROOM = 400 + LEFT_RUNS_MAX * 20;
+/** Room for loom's two lines on the findings left out (all of them, then the CRITICAL and MAJOR ones): their words,
+ * and up to LEFT_RUNS_MAX runs (`F12345 to F12345, `) each. */
+const LEFT_ROOM = 2 * (200 + LEFT_RUNS_MAX * 20);
+/** Loom's line in a referee's findings file naming the CRITICAL and MAJOR findings left out of it (refereeFindings). */
+const UNSEEN_LINE = (names: string) => `[loom: the CRITICAL or MAJOR findings not in this file: ${names}.]`;
+/** The CRITICAL and MAJOR findings a referee's file, as it was given, left out, named (findingNames); undefined when
+ * it left none out. Read from loom's own line: every line of the findings themselves starts with `|`, so no finding
+ * or note can be read as this line. Loom files a referee's SHIP as FIX on it (review-result.ts). */
+export function unseenBlocking(file: string): string | undefined {
+  for (const line of file.split('\n')) {
+    const m = /^\[loom: the CRITICAL or MAJOR findings not in this file: (.+)\.\]$/.exec(line);
+    if (m) return m[1];
+  }
+}
 /** Loom's (and the brief's) name for some findings by number, ascending: runs, `F3, F7 to F9`, the first LEFT_RUNS_MAX
  * of them, then a count of the rest. */
 export function findingNames(numbers: readonly number[]): string {
@@ -154,12 +166,9 @@ export function refereeFindings(input: Pick<RefereeBriefInput, 'findings' | 'exp
   if (unnoted.length) parts.push(noteNames(unnoted));
   const leftBlocking = left.filter(finding => finding.blocking).map(finding => finding.n);
   if (left.length) parts.push(`[loom: this file is cut at ${REFEREE_FINDINGS_BYTES} bytes. ${left.length} finding${left.length === 1 ? ' is' : 's are'} not in it, ${leftBlocking.length ? `${leftBlocking.length} of them CRITICAL or MAJOR` : 'all MINOR or NIT'}: ${findingNames(left.map(finding => finding.n))}. Loom still holds them.]`);
+  if (leftBlocking.length) parts.push(UNSEEN_LINE(findingNames(leftBlocking)));
   return { text: parts.join('\n') + '\n', ...(left.length ? { left: left.map(finding => finding.n), leftBlocking } : {}), ...(unnoted.length ? { unnoted } : {}) };
 }
-/** The CRITICAL and MAJOR findings a referee's file leaves out (refereeFindings): a referee given these cannot clear
- * the change, so loom files its SHIP as FIX (review-result.ts). Which findings fit never depends on the notes. */
-export const refereeLeftBlocking = (held: Pick<RefereeBriefInput, 'findings' | 'expired'>) =>
-  refereeFindings({ ...held, notes: new Map() }).leftBlocking ?? [];
 /** The brief of a referee (review-loop.ts): a frozen review like any other, of the same commit and diff and against the
  * same contract, that is asked one question of the findings the rounds left open: is each a real defect, or polish, or
  * wrong. The findings are loom's, taken from the reviewers' sealed answers, never chosen by the session; the session's

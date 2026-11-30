@@ -1455,6 +1455,19 @@ it('writes a referee\'s findings file into its copy, builds one queued before th
   expect(readFileSync(join(legacy.copy, 'change.diff'), 'utf8')).toContain('+export const rate = 2;');
   expect(existsSync(join(legacy.copy, 'findings.txt'))).toBe(false);
 });
+it('removes a referee\'s copy, findings file and all, when its build is cancelled while the copy is written (t-2462, step 5)', async () => {
+  const forge = new TextEncoder().encode('acme-forge-secret'), words = new TextEncoder().encode('F1 MAJOR src/pump.ts:1 rate\n');
+  const referee: WorkerAssignment = { ...frozenJob, frozenReview: { ...frozenJob.frozenReview!, findings: true } };
+  const f = frozenFixture();
+  // The job is cancelled while the copy is being written: the build stops waiting, and the writer goes on to write the file.
+  let wrote!: Promise<unknown>;
+  const diff = f.source.diff.getMockImplementation()!;
+  f.source.diff.mockImplementation(async (...args) => { f.abort.abort(); const out = await diff(...args); wrote = new Promise(resolve => setTimeout(resolve, 50)); return out; });
+  await expect(f.executor.build(referee, f.abort.signal, undefined, forge, words)).rejects.toThrow('Worker build failed');
+  await wrote;
+  expect(existsSync(join(f.copy, 'findings.txt'))).toBe(false);
+  expect(existsSync(f.copy)).toBe(false);
+});
 it('does not start a frozen review whose copy the engine reports writable, and reports a copy changed under it', async () => {
   const forge = new TextEncoder().encode('acme-forge-secret');
   const writable = frozenFixture(true), image = await writable.executor.build(frozenJob, writable.abort.signal, undefined, forge);

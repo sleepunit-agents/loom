@@ -2479,7 +2479,12 @@ session may merge. Each rule, and why it is so:
   findings longer than the file is cut, and the file and the
   brief both say which findings are not in it. A referee cannot clear findings
   it was not given: when the cut leaves out a CRITICAL or MAJOR finding, loom
-  files the referee's SHIP as FIX, and the answer relayed says why. No size of
+  files the referee's SHIP as FIX, and the answer relayed says why. Loom reads
+  that from the file as it was given (its own line naming them, in the sealed
+  handoff), never from what it holds when the referee ends, since findings can
+  outlive the keep time while the referee runs; a handoff it can no longer read
+  takes no SHIP either. A worker removes a copy that failed or was cancelled
+  while being written, findings file and all. No size of
   the findings stops the loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
   family reported four or five MAJOR every round and the other CLEAR, so the
   referee was needed exactly when the findings were longest, and the 16,000
