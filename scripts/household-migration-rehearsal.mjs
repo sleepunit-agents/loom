@@ -1,9 +1,10 @@
+import {installEntry} from './install-entry.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {copyFileSync, createReadStream, mkdtempSync, rmSync, openSync, closeSync, fsyncSync, renameSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
 import {dataSchemaNumber, recogniseDataSchema, upgradeDataSchema} from '../dist/core/data/database.js';
 
@@ -91,7 +92,7 @@ export function applyRehearsedMigration(source, directory, from, to) {
   } finally { client.close(); }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (installEntry(import.meta.filename)) {
   const [source, directory, action, from, to] = process.argv.slice(2);
   if (action === 'apply') applyRehearsedMigration(source, directory, Number(from), Number(to));
   else console.log(JSON.stringify(await rehearseMigration(source, directory)));

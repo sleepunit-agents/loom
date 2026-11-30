@@ -21,11 +21,16 @@ async function command(file,args,cwd){
   }catch{throw Error(`Install command failed: ${file.split('/').pop()} ${args[0]??''}`);}
 }
 
+export async function requireSquashCommit(git,target) {
+  const [commit,...parents]=(await git('rev-list','--parents','-n','1',target)).split(/\s+/);
+  if(commit!==target || parents.length!==1 || !sha(parents[0]))throw Error('Expected a single-parent squash commit on next');
+}
 async function checkoutTarget(repository,target,checkout,before){
   const remote=await command('git',['remote','get-url','origin'],repository);
   await command('git',['clone','--no-local','--no-checkout','--single-branch','--branch','next','--',remote,checkout]);
   const git=(...args)=>command('git',args,checkout);
   await git('merge-base','--is-ancestor',target,'refs/remotes/origin/next');
+  await requireSquashCommit(git,target);
   for(const host of hosts)await git('merge-base','--is-ancestor',before[host],target);
   await git('checkout','--detach',target);
   if(await git('rev-parse','HEAD')!==target || await git('status','--porcelain','--untracked-files=all'))throw Error('Target checkout is not clean');

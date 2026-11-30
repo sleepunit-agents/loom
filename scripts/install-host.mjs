@@ -1,8 +1,8 @@
 #!/usr/bin/env node
+import {installEntry} from './install-entry.mjs';
 import {spawn} from 'node:child_process';
 import {createReadStream} from 'node:fs';
 import {join, isAbsolute} from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {mkdtemp, writeFile, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {pipeline} from 'node:stream/promises';
@@ -124,6 +124,6 @@ export async function installHost([action, host, target = '', checkout], env = p
   return '';
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (installEntry(import.meta.filename)) {
   console.log(await installHost(process.argv.slice(2)));
 }

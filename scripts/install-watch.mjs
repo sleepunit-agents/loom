@@ -1,8 +1,9 @@
 // A user timer runs this process outside the two services that an install restarts.
+import {installEntry} from './install-entry.mjs';
 import Database from 'better-sqlite3';
 import {execFile} from 'node:child_process';
 import {access,mkdir,readFile,writeFile,rename} from 'node:fs/promises';
-import {fileURLToPath,pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {COMMIT} from '../dist/apps/merge-target.js';
@@ -53,6 +54,10 @@ export async function deferPreparation(directory,now=Date.now()) {
   await save(file,{attempts,notBefore:now+60_000*2**(attempts-1)});
   return true;
 }
+async function reportStopped(db,r,adapter,reason) {
+  const observed=builds(await observeInstallHosts(adapter));
+  reportInstall(db,r,'stopped',reason+' This request made no live change. Observed before and after: '+observed+'.');
+}
 export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild) {
   if (!installOwnerPresent(db,r)) {
     reportInstall(db,r,'stopped','The asking owner or conversation is unavailable.');
@@ -60,7 +65,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   }
   const pr=await pull(r.number);
   if (pr.headRefOid!==r.head || pr.baseRefName!=='next' || pr.state==='CLOSED') {
-    reportInstall(db,r,'stopped','The pull request closed or its reviewed head or base changed.');
+    await reportStopped(db,r,settings.adapter,'The pull request closed or its reviewed head or base changed.');
     return;
   }
   if (pr.state!=='MERGED') return;
@@ -68,7 +73,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   if (typeof target!=='string'||!COMMIT.test(target)) throw Error('GitHub did not return the merge commit');
   const authorizedReview=()=>typeof pr.mergedAt==='string' && installReviewPresent(db,r,new Date().toISOString(),pr.mergedAt);
   if (!authorizedReview()) {
-    reportInstall(db,r,'stopped','The reviewed head no longer has its pre-merge allowance.');
+    await reportStopped(db,r,settings.adapter,'The reviewed head no longer has its pre-merge allowance.');
     return;
   }
   const evidenceDirectory=join(settings.state,r.id);
@@ -112,4 +117,4 @@ async function main() {
     }
   } finally {client.close();}
 }
-if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) await main();
+if (installEntry(import.meta.filename)) await main();
