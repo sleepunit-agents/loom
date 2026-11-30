@@ -9,17 +9,17 @@ import {COMMIT} from '../dist/apps/merge-target.js';
 import {dataDatabase} from '../dist/core/data/database.js';
 import {installOwnerPresent,installReviewPresent,reportInstall,waitingInstalls} from '../dist/core/conversations/install-watch.js';
 import {readSharedProgram} from '../dist/shared-startup.js';
-import {installMergedBuild} from './install-merged-build.mjs';
+import {installFileIdentities,installMergedBuild} from './install-merged-build.mjs';
 
 async function readPull(number) {
   const stdout=await installCommand('gh',['pr','view',String(number),'--repo','sleepunit-agents/loom','--json','state,headRefOid,baseRefName,mergeCommit,mergedAt'],{timeoutMs:30000});
   return JSON.parse(stdout);
 }
 /** Probe each host even when its peer or the household database is unavailable. */
-export async function observeInstallHosts(adapter) {
+export async function observeInstallHosts(adapter,ids={}) {
   const observed = await Promise.all(['household','one'].map(async host=>{
     try {
-      const stdout=await installCommand(adapter,['inspect',host],{timeoutMs:30000});
+      const stdout=await installCommand(adapter,['inspect',host],{timeoutMs:30000,env:{...process.env,...ids}});
       const state=JSON.parse(stdout);
       if (typeof state.build==='string' && COMMIT.test(state.build)) {
         return [host,state.servicesActive===true ? state.build : state.build+' selected (running build unverified)'];
@@ -52,8 +52,8 @@ export async function deferPreparation(directory,now=Date.now()) {
   await save(file,{attempts,notBefore:now+60_000*2**(attempts-1)});
   return true;
 }
-async function reportStopped(db,r,adapter,reason) {
-  const observed=builds(await observeInstallHosts(adapter));
+async function reportStopped(db,r,settings,reason) {
+  const observed=builds(await observeInstallHosts(settings.adapter,settings.identities));
   reportInstall(db,r,'stopped',reason+' No activation attempted. Builds observed at cancellation: '+observed+'.');
 }
 export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild) {
@@ -63,7 +63,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   }
   const pr=await pull(r.number);
   if (pr.headRefOid!==r.head || pr.baseRefName!=='next' || pr.state==='CLOSED') {
-    await reportStopped(db,r,settings.adapter,'The pull request closed or its reviewed head or base changed.');
+    await reportStopped(db,r,settings,'The pull request closed or its reviewed head or base changed.');
     return;
   }
   if (pr.state!=='MERGED') return;
@@ -71,7 +71,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   if (typeof target!=='string'||!COMMIT.test(target)) throw Error('GitHub did not return the merge commit');
   const authorizedReview=()=>typeof pr.mergedAt==='string' && installReviewPresent(db,r,new Date().toISOString(),pr.mergedAt);
   if (!authorizedReview()) {
-    await reportStopped(db,r,settings.adapter,'The reviewed head no longer has its pre-merge allowance.');
+    await reportStopped(db,r,settings,'The reviewed head no longer has its pre-merge allowance.');
     return;
   }
   const evidenceDirectory=join(settings.state,r.id);
@@ -84,18 +84,18 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
     const beforeFile=join(evidenceDirectory,'observed-before.json');
     let before=await saved(beforeFile);
     if(!before){
-      before=await observeInstallHosts(settings.adapter);
+      before=await observeInstallHosts(settings.adapter,settings.identities);
       await save(beforeFile,before);
     }
     try {
       result=await install({...settings,...r,target,evidenceDirectory,stillAuthorized});
       if(result.status==='pending')return;
-      if(result.status==='owner-required')result={...result,after:await observeInstallHosts(settings.adapter)};
+      if(result.status==='owner-required')result={...result,after:await observeInstallHosts(settings.adapter,settings.identities)};
     } catch(error) {
       // The host journal keeps the failure. The wake carries only host observations.
       console.error('Install failed for',r.id,error.name);
       if(await deferPreparation(evidenceDirectory))return;
-      result={status:'failed',before,after:await observeInstallHosts(settings.adapter)};
+      result={status:'failed',before,after:await observeInstallHosts(settings.adapter,settings.identities)};
     }
     // A journal write failure leaves the watch open; activation has its own crash marker.
     await save(receipt,result);
@@ -106,11 +106,13 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
 async function main() {
   const {LOOM_INSTALL_HOME:home,LOOM_INSTALL_REPOSITORY:repository,LOOM_INSTALL_ADAPTER:adapter=fileURLToPath(new URL('./install-host.mjs',import.meta.url)),STATE_DIRECTORY:state}=process.env;
   if (![home,repository,adapter,state].every(p=>p && p===resolve(p))) throw Error('The install service needs absolute home, repository, adapter, and state paths');
-  const client=new Database(readSharedProgram(join(home,'program.json')).database,{fileMustExist:true});
+  const {database}=readSharedProgram(join(home,'program.json'));
+  const identities=installFileIdentities(home,database);
+  const client=new Database(database,{fileMustExist:true});
   try {
     const db=dataDatabase(client);
     for (const r of waitingInstalls(db)) {
-      try {await processInstall(db,r,{home,repository,adapter,state});}
+      try {await processInstall(db,r,{home,repository,adapter,state,identities});}
       catch(error){console.error('Install watch will retry',r.id,error.name);}
     }
   } finally {client.close();}

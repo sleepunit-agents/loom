@@ -9,7 +9,7 @@ it('executes the watcher and adapter when current is a release symlink',()=>{
   const dir=mkdtempSync(join(tmpdir(),'install-entry-'));
   try{
     symlinkSync(resolve('.'),join(dir,'current'));
-    for(const [script,message] of [['install-watch','install service needs absolute'],['install-host','Invalid host action']]){
+    for(const [script,message] of [['install-watch','install service needs absolute'],['install-host','Host install action failed']]){
       const result=spawnSync(process.execPath,[join(dir,'current/scripts/'+script+'.mjs')],{env:{},encoding:'utf8'});
       expect(result.status).toBe(1);expect(result.stderr).toContain(message);
     }

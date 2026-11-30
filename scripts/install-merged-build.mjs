@@ -19,6 +19,16 @@ function fileId(path){
   return dev+':'+ino;
 }
 
+export function installFileIdentities(home,databasePath){
+  const paths={LOOM_INSTALL_DATABASE_ID:databasePath,LOOM_INSTALL_PROGRAM_ID:join(home,'program.json'),LOOM_INSTALL_HOME_ID:home};
+  return Object.fromEntries(Object.entries(paths).map(([key,path])=>[key,fileId(path)]));
+}
+
+export async function requireSquashCommit(git,target) {
+  const [commit,...parents]=(await git('rev-list','--parents','-n','1',target)).split(/\s+/);
+  if(commit!==target || parents.length!==1 || !sha(parents[0]))throw Error('Expected a single-parent squash commit on next');
+}
+
 async function checkoutTarget(repository,target,checkout,before){
   const remote=await command('git',['remote','get-url','origin'],repository);
   await command('git',['clone','--no-local','--no-checkout','--single-branch','--branch','next','--',remote,checkout]);
@@ -186,10 +196,10 @@ export async function installMergedBuild(options){
   if(typeof options.stillAuthorized!=='function')throw Error('A live owner and install watch are required');
   const {readSharedProgram}=await import('../dist/shared-startup.js');
   const {database:databasePath}=readSharedProgram(join(home,'program.json'));
-  const paths={LOOM_INSTALL_DATABASE_ID:databasePath,LOOM_INSTALL_PROGRAM_ID:join(home,'program.json'),LOOM_INSTALL_HOME_ID:home};
-  const ids=Object.fromEntries(Object.entries(paths).map(([key,path])=>[key,fileId(path)]));
+  const ids=installFileIdentities(home,databasePath);
   const checkIds=()=>{
-    for(const [key,path] of Object.entries(paths))if(fileId(path)!==ids[key])throw Error('Installed household identity changed');
+    const fresh=installFileIdentities(home,databasePath);
+    if(Object.keys(ids).some(key=>fresh[key]!==ids[key]))throw Error('Installed household identity changed');
   };
   const marker=join(evidenceDirectory,'install-started');
   // A daemon/process crash may have switched just one host or applied a migration.
