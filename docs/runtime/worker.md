@@ -2523,8 +2523,9 @@ session may merge. Each rule, and why it is so:
   4. The change carries a schema migration, or loom cannot tell that it does not:
      no, it is an approval (below).
   5. CI is not green on the head: not yet.
-  6. The caller is not the pull request's own build session, or its job was not
-     woken on an owner's word (`ownerWoken`): no.
+  6. The job must run on an owner's word (`ownerWoken`). It must belong to the
+     pull request's own build session, or to its parent conversation and hold the
+     actual end wake from that session, which asked for a review of this head.
   7. Otherwise: `{"tier":"do","scope":"review-loop"}`.
 
   A target an owner denied answers `ask`. Every no is `ask`, and **no standing rule
@@ -2538,7 +2539,7 @@ session may merge. Each rule, and why it is so:
   filtered by agent: a pull request in a repository loom does not read can be named
   by any agent, and an owner's No on it binds all of them (F3). A standing `do` does not override an approval the loop
   requires, a newer round, or a FIX. Only a change with no step in the loop is
-  answered by the standing rules as before. Terminals, owner threads, non-build
+  answered by the standing rules as before. Terminals, unrelated owner turns, non-build
   sessions and unrelated build sessions receive `ask` for a loop change. The
   session merges with nobody looking: the merge power is for the session, and loom
   itself merges nothing. *Why:* Jonathan's ruling (2026-11-28): a referee SHIP merges
@@ -2669,7 +2670,12 @@ result with no watch behind it cannot start one.
     to the session. Loom does not see who pushed a branch, and a ticket or an agent is
     shared with other sessions.
   A retried job wakes nobody until its last attempt has ended. Withdrawing a scheduled
-  brief with `conversation.handoffCancel` stops its watch.
+  brief with `conversation.handoffCancel` stops its watch. A build can end its
+  first turn while its review is running. If the parent already received that
+  end, the later build turn that receives the final verdict can wake the parent
+  once for the reviewed pull request and head. The original wake confers no
+  merge authority for a review completed later. The continuation carries the
+  owner's chain and counts toward the same hourly wake limit.
 - *A pull request.* A body in a member's private loom conversation can set a trigger with
   `sourceKind: "pull-request"`, `watches: "change-end:<change id>"`, `lifespan: "once"` and
   `conversation` set to its own conversation. The body must be on the member's chain, as
@@ -2687,6 +2693,21 @@ result with no watch behind it cannot start one.
   (`tempo.runNow`, `tempo.start`): it fires only on the end it waits for. *Why:* a wake
   follows from something the work is waiting on. A trigger that repeats would be a schedule
   without a person behind it, and one fired by hand would be used up with nothing to tell.
+
+- *A Loom install.* A body on a household owner's conversation chain can call
+  `conversation.installAfterMerge` through `loom_command`. Supply `number` and the
+  full 40-character `head` of the agent's pull request into `sleepunit-agents/loom`
+  on `next` in the conversation's project. The receipt gives the once-only watch ID
+  and, for an open pull request, a UTC `mergeNotBefore` instant. Wait until that
+  instant to merge the authorized head so GitHub can establish the order.
+  The reviewing build or the parent turn holding its end wake must have a current
+  exact-head loop allowance or an explicit owner's merge Allow for that reviewed
+  head. The install service checks again before activation. A request first made
+  after merge needs a recorded exact-head merge allowance from before the forge's
+  merge time. GitHub reports that time to the second. If the evidence and merge
+  fall in the same second and their order cannot be proved, the install stops.
+  The install service reports the outcome
+  in the conversation where the owner started the chain. See [host install](host-install.md).
 
 **The words come from the durable record.** A wake's words are loom's, read from the
 database: the session's label, its job's state and exit code, the pull request's

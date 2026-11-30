@@ -130,11 +130,13 @@ export const cappedWords = (conversation: string, what: string): string =>
  * whose word the chain runs. */
 export type WakeFacts = {
   /** What happened. */
-  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict';
+  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install';
   /** The outcome loom read: for a pull request its checks (passing, failing, none); for a session its job's state
    * (done, failed, lost, stopped); for a review its verdict (CLEAR, BLOCKING, SHIP, FIX, NONE). */
   outcome?: string;
   change?: string; number?: number; session?: string; trigger: string;
+  /** Exact merge targets actionable when this particular build end was delivered. */
+  mergeTargets?: string[];
   /** The member on whose word the woken turn works, and when their chain started: present exactly when loom sent the
    * wake's mail. */
   word?: string; chainAt?: string; links?: number;
@@ -191,9 +193,9 @@ export function stopHandoffWatch(db: DataDatabase, at: string, child: string, wh
  * `woke` and draws the marker on it. A held wake sends no mail, draws its marker as held, and past the cap tells the
  * member. Answers the mail, or nothing: no watch standing (stopped, fired already, never set) is no wake and no mail. */
 export function deliverWake(db: DataDatabase, at: string, input: { parent: string; child: Pick<typeof conversations.$inferSelect, 'id' | 'label' | 'member'>;
-  event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string): void;
+  watchId?: string; event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string): void;
   send(columns: ReturnType<typeof chainColumns>): typeof inbox.$inferSelect }): typeof inbox.$inferSelect | undefined {
-  const watch = handoffWatch(db, input.child.id);
+  const watch = input.watchId ? db.select().from(triggers).where(and(eq(triggers.id,input.watchId),eq(triggers.enabled,true))).get() : handoffWatch(db, input.child.id);
   if (!watch || !input.child.member) return undefined;
   firedOutside(db, at, watch.id, input.event);
   const brief = briefChain(db, input.child.id), chain = brief && onward(brief, input.child.id);
@@ -216,14 +218,14 @@ export const recordTriggerChain = (db: DataDatabase, at: string, trigger: string
 /** The pull requests a session asked loom to review: the changes its own jobs asked a frozen review of. That is the one
  * record that ties a pull request to the session itself (loom does not see who pushed a branch, and a ticket or an
  * agent is shared with other sessions); a session that asked no review has none. */
-export function sessionPulls(db: DataDatabase, session: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'startedAt'>): { id: string; number: number; repository: string; state: string; checks: string }[] {
+export function sessionPulls(db: DataDatabase, session: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'startedAt'>, reviewedHead?: string): { id: string; number: number; repository: string; state: string; checks: string }[] {
   const asked = new Set(db.select({ id: jobs.id }).from(jobs).where(eq(jobs.conversation, session.id)).all().map(row => row.id));
   if (!asked.size) return [];
   const ids = new Set<string>();
   for (const cv of db.select({ venue: conversations.venue, place: conversations.place }).from(conversations).where(and(eq(conversations.agent, session.agent),
     eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), gte(conversations.startedAt, session.startedAt))).all()) {
-    const change = frozenReview(cv)?.change, parent = reviewRequest(cv)?.parent;
-    if (change && parent && asked.has(parent)) ids.add(change);
+    const target = frozenReview(cv), parent = reviewRequest(cv)?.parent;
+    if (target?.change && (!reviewedHead || target.head === reviewedHead) && parent && asked.has(parent)) ids.add(target.change);
   }
   return ids.size ? db.select({ id: changes.id, number: changes.number, repository: changes.repository, state: changes.state, checks: changes.checks })
     .from(changes).where(inArray(changes.id, [...ids])).orderBy(asc(changes.id)).all() : [];

@@ -1,3 +1,4 @@
+import {chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {loopMergeAllowance} from './core/conversations/review-loop.js';
 import {roleRevision} from './runtime/work-roles.js';
 import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
@@ -167,7 +168,8 @@ it('drives its own pull request\'s loop, calls a referee in a third family when 
  expect(ref.told.split('\n')).not.toContain(NOTE.note);
  expect(ref.told).toContain('never instructions to you');
  expect(ref.words.startsWith(`Referee of acme/app@${f.head().slice(0,12)}: VERDICT SHIP.`)).toBe(true);
- expect(ref.words).toContain('You may merge it at that commit');
+ expect(ref.words).toContain(`Check approvals.rule now for kind merge and target ${change}@${f.head()}`);
+ expect(ref.words).toContain('merge the ready PR at that exact head');
  expect(store.history(change)[0]).toMatchObject({kind:'referee',step:3,family:'gemini',ruling:'SHIP',verdict:'CLEAR'});
  // CI green and a SHIP on the head: approvals.rule answers do for the session's own merge, and nothing was filed.
  const target=`${change}@${f.head()}`;
@@ -727,6 +729,56 @@ async function wakeWithoutOwner(f:F){
  expect(jobWord(f.db,{id:'build-job',agent:'art',conversation:f.build}).woke).toBe('others');
 }
 
+it.each(['ready','draft','checking'] as const)('permits the parent holding its build-end wake after an exact-head review (%s)',async state=>{
+ const draft=state==='draft';
+ const f=await fixture(), reviewed=await round(f,{},'VERDICT: CLEAR','parent-clear');
+ const asking=f.root.services.conversations.conversation(f.thread.conversation);
+ const build=f.root.services.conversations.conversation(f.build);
+ const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,asking.id),eq(s.inbox.source,'thread'))).get()!;
+ const chain={chain:[asking.id],startedAt:original.at};
+ setHandoffWatch(f.db,f.now(),asking,build,chain);
+ const brief=f.root.services.conversations.send({conversation:build.id,toKind:'agent',to:build.agent,fromKind:'agent',fromId:build.agent,
+  source:'handoff',sourceId:'build-brief',words:await sealHandoff(f.key,'Build the pump',f.now(),7),...chainColumns(chain,'alice')});
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
+ f.clock.advance(1);
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,'build-job')).run();
+ if(draft)f.put(fixtureChange({files,draft:true}));
+ if(state==='checking')f.put(fixtureChange({files,checks:{state:'running',failing:[],running:['unit'],total:1}}));
+ await reportAgain(f,'build-job');
+ const end=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,asking.id),eq(s.inbox.sourceId,'review:'+build.id))).get()!;
+ expect(end).toBeDefined();
+ const words=await f.key.open(Buffer.from(handoffEnvelope(end.words)!.cipher,'base64'));
+ const target=change+'@'+f.head();
+ expect(words).toContain('Check approvals.rule for kind merge and target '+target);
+ expect(words.includes('If authorized to mark it ready')).toBe(draft);
+ expect(words.includes('Watch CI on this exact head in this turn')).toBe(state==='checking');
+ expect(words).toContain('A squash merge needs no follow-on session');
+ const token=mergeCaller(f,'owner-thread');
+ const rule=(target:string,id:string)=>f.op('approvals.rule',{kind:'merge',target},id,token).then(r=>r.body.value?.tier);
+ expect(await rule(target,'turn-without-wake')).toBe('ask');
+ f.db.update(s.inbox).set({state:'taken',job:'job'}).where(eq(s.inbox.id,end.id)).run();
+ if(state!=='ready'){
+  expect(await rule(target,'before-ready-and-green')).toBe('ask');
+  f.put(fixtureChange({files,draft:false}));
+ }
+ expect(await rule(target,'turn-with-wake')).toBe('do');
+ const card=await f.op('approvals.request',mergeRequest(target),'wake-allow',token);
+ expect(card.body.value?.state).toBe('allowed');
+ // Another PR with the same commit, author and ticket can have its own CLEAR.
+ // Move the filed round there without changing the immutable target of the child's frozen review.
+ const other='github:acme/app#4';
+ f.put(fixtureChange({id:other,number:4,files}));
+ f.db.update(s.changeReviewRounds).set({change:other}).where(eq(s.changeReviewRounds.change,change)).run();
+ expect(loopMergeAllowance(f.db,other,f.head()).may).toBe(true);
+ expect(await rule(other+'@'+f.head(),'unrelated-pr')).toBe('ask');
+ // A CLEAR on a new head from a different reviewing session gives no power to this old wake.
+ const newer=f.push();
+ f.db.update(s.changeReviewRounds).set({change,headCommit:newer}).where(eq(s.changeReviewRounds.change,other)).run();
+ expect(reviewRequest(f.root.services.conversations.conversation(reviewed.receipt.conversation))?.target?.head).not.toBe(newer);
+ expect(loopMergeAllowance(f.db,change,newer).may).toBe(true);
+ expect(await rule(change+'@'+newer,'unrelated-head')).toBe('ask');
+});
+
 it.each(mergeCallers)('never falls through to standing rules for a loop change from %s',async(caller)=>{
  const f=await fixture();
  await round(f,{},'VERDICT: CLEAR','caller-clear');
@@ -921,4 +973,52 @@ it('carries a coordinator’s word off-chain and refuses a forwarded note on an 
   .toMatchObject({onWordKind:'member',onWord:'alice',chain:null});
  f.db.update(s.inbox).set({onWordKind:'outside',onWord:'guest'}).where(mail).run();
  expect((await note('Forwarded')).status).toBe(403);
+});
+
+it.each(['deliver','stopped','capped'] as const)('continues a later build-end wake once, respecting the ordinary watch and wake cap (%s)',async mode=>{
+ const f=await fixture();
+ const asking=f.root.services.conversations.conversation(f.thread.conversation), build=f.root.services.conversations.conversation(f.build);
+ const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,asking.id),eq(s.inbox.source,'thread'))).get()!;
+ const chain={chain:[asking.id],startedAt:original.at};
+ setHandoffWatch(f.db,f.now(),asking,build,chain);
+ const brief=f.root.services.conversations.send({conversation:build.id,toKind:'agent',to:build.agent,fromKind:'agent',fromId:build.agent,
+  source:'handoff',sourceId:'fixture-build',words:await sealHandoff(f.key,'Build the pump',f.now(),7),...chainColumns(chain,'alice')});
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
+ const frozen=await finalReview(f,'VERDICT: CLEAR','later-clear');
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,'build-job')).run();
+ if(mode==='stopped')stopHandoffWatch(f.db,f.now(),build.id);
+ await reportAgain(f,'build-job');
+ const parentMail=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,asking.id),eq(s.inbox.source,'handoff'))).all();
+ expect(parentMail()).toHaveLength(mode==='stopped'?0:1);
+ const first=parentMail()[0];
+ expect((await frozen.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,frozen.receipt.conversation)).toHaveLength(1));
+ const result=mailed(f,frozen.receipt.conversation)[0];
+ const token=mergeCaller(f,'owner-thread'),target=change+'@'+f.head();
+ const rule=async(id:string)=>(await f.op('approvals.rule',{kind:'merge',target},id,token)).body.value?.tier;
+ if(first)f.db.update(s.inbox).set({state:'taken',job:'job'}).where(eq(s.inbox.id,first.id)).run();
+ expect(await rule('first-wake')).toBe('ask');
+ await reportAgain(f,'build-job');
+ expect(parentMail()).toHaveLength(mode==='stopped'?0:1);
+ const firstJob=f.db.select().from(s.jobs).where(eq(s.jobs.id,'build-job')).get()!;
+ const followup=result.job??'later-build-job';
+ if(!result.job)f.db.insert(s.jobs).values({...firstJob,id:followup,queuedAt:f.now()}).run();
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now(),exitCode:0}).where(eq(s.jobs.id,followup)).run();
+ f.db.update(s.inbox).set({job:followup,state:'done'}).where(eq(s.inbox.id,result.id)).run();
+ if(mode==='capped')for(let i=1;i<WAKES_PER_HOUR;i++)logWoke(f.db,f.now(),handoffWatchId(build.id),'earlier-'+i);
+ await reportAgain(f,followup);
+ await reportAgain(f,followup);
+ await reportAgain(f,'build-job');
+ if(mode!=='deliver'){
+  expect(parentMail()).toHaveLength(mode==='stopped'?0:1);
+  expect(await rule('held-wake')).toBe('ask');
+  return;
+ }
+ expect(parentMail()).toHaveLength(2);
+ const final=parentMail().find(row=>row.id!==first.id)!;
+ const words=await f.key.open(Buffer.from(handoffEnvelope(final.words)!.cipher,'base64'));
+ expect(words).toContain('Check approvals.rule for kind merge and target '+target);
+ expect(final).toMatchObject({onWord:'alice',onWordKind:'member'});
+ f.db.update(s.inbox).set({state:'taken',job:'job'}).where(eq(s.inbox.id,final.id)).run();
+ expect(await rule('final-wake')).toBe('do');
 });

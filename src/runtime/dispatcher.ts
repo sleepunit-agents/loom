@@ -49,7 +49,8 @@ export class Dispatcher {
    * body-harnesses.ts). It is handed in because the harness adapters start processes, and nothing this
    * file imports may. */
   constructor(readonly db: DataDatabase, readonly now: () => string, readonly roles: () => readonly ModelRole[],
-    private readonly cannotRun: (harness: string, policy: WorkerRunPolicy | undefined) => boolean, private readonly workRoles:readonly WorkRole[] = [], private readonly nativeHarnesses:ReadonlySet<string> = new Set()) {
+    private readonly cannotRun: (harness: string, policy: WorkerRunPolicy | undefined) => boolean, private readonly workRoles:readonly WorkRole[] = [], private readonly nativeHarnesses:ReadonlySet<string> = new Set(),
+    private readonly admissionClosed: () => boolean = () => false) {
     this.jobs = new Jobs(db, now); this.machines = new Machines(db, now);
   }
   /** `frozen`: whether a worker that gives a frozen review its read-only copy can take the role's work now. */
@@ -96,7 +97,7 @@ export class Dispatcher {
       // Capability is negotiated by this poll. A downgraded worker clears its previous advertisement.
       if (programs) this.programBoxes.add(box);
       else this.programBoxes.delete(box);
-      if (machine.reportOnly) return;
+      if (this.admissionClosed() || machine.reportOnly) return;
       const at = this.now(), roles = this.roles();
       const queued = this.db.select({ job: jobs, round: { change: changeReviewRounds.change, headCommit: changeReviewRounds.headCommit }, source: { repository: changes.repository, branch: changes.branch } }).from(jobs)
         .leftJoin(changeReviewRounds, eq(jobs.id, changeReviewRounds.job)).leftJoin(changes, eq(changeReviewRounds.change, changes.id)).where(eq(jobs.state, 'queued')).orderBy(asc(jobs.queuedAt), asc(jobs.id)).all();

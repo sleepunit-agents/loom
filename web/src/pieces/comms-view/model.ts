@@ -21,7 +21,7 @@ export interface CommsMessage {
   wake?: CommsWake | null;
 }
 export interface CommsWake {
-  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict'; trigger: string; outcome?: string | null; change?: string | null; number?: number | null;
+  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install'; trigger: string; outcome?: string | null; change?: string | null; number?: number | null;
   session?: string | null; word?: string | null; chainAt?: string | null; links?: number | null; held?: 'capped' | 'unchained' | null;
 }
 export type Status = 'live' | 'loading' | 'offline' | 'denied';

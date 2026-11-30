@@ -1,3 +1,4 @@
+import { installDraining } from './runtime/install-drain.js';
 import { saveJobUsage } from './shared-job-usage.js';
 import { parseProgramResult, type ProgramResult } from './runtime/house-program.js';
 import type { Job } from './runtime/jobs.js';
@@ -37,7 +38,7 @@ export function registerSharedRuntime(operations: Operations, db: DataDatabase, 
   jobEnded(id: string): void;
   applyProgram(job: Job, result: ProgramResult, changed: (table: string, id: string) => void): void;
 }) {
-  const dispatcher = new Dispatcher(db, options.now, options.roles, harnessCannotRun, options.workRoles, new Set(Object.keys(harnesses)));
+  const dispatcher = new Dispatcher(db, options.now, options.roles, harnessCannotRun, options.workRoles, new Set(Object.keys(harnesses)), () => installDraining(db));
   const reviewStore = changeReviewStore(db, options.now);
   const roundFor = (job: string) => db.select().from(changeReviewRounds).where(eq(changeReviewRounds.job, job)).get();
   /** A cold review's round: any round but a frozen review's. A frozen review's round is filed from its reply. */

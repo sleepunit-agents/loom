@@ -1,5 +1,5 @@
 import {shellCommandRequest, shellCommandSpend} from './apps/shell-command-approval.js';
-import {parseMergeTarget} from './apps/merge-target.js';
+import {COMMIT,parseMergeTarget} from './apps/merge-target.js';
 import {changeAnswers} from './apps/changes-answers.js';
 import {requestApprovalWithRules} from './apps/approval-request.js';
 /** Work commands for an agent's own credential (a current body, or its terminal), never input-selected actors.
@@ -18,7 +18,8 @@ import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
 import {MESSAGE_WORDS_MAX} from './core/conversations/words.js';
 import {loopMergeRule} from './core/conversations/review-loop.js';
-import {ownerWoken} from './shared-place-mail.js';
+import {requestInstall} from './core/conversations/install-watch.js';
+import {jobMemberChain,ownerWoken} from './shared-place-mail.js';
 /** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
 export const LOOP_SCOPE='review-loop';
 
@@ -36,6 +37,14 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  const session=(viewer:Viewer)=>{const own=current(viewer)?undefined:terminal(viewer);return own&&holds(policyRules.agentItself,viewer,{agent:own.agent},sharedSharing(db))?own:undefined;};
  const defaults=bodyOperationDefaults(current,hash,'body-work');
  const common={...defaults,may:(viewer:Viewer)=>!!current(viewer)||!!session(viewer),inputHash:(input:string,identity:Readonly<{actor:Viewer}>)=>{const bound=current(identity.actor);return hash(JSON.stringify(['body-work',bound?.job.id??(session(identity.actor)?'terminal:'+identity.actor.id:undefined),bound?.cv.id,bound?.cv.agent,bound?.cv.project,bound?.cv.member,input]));}};
+ operations.register(operation({...defaults,name:'conversation.installAfterMerge',
+  input:z.object({number:z.number().int().positive(),head:z.string().regex(COMMIT)}).strict(),output:z.object({watch:z.string(),mergeNotBefore:z.string().nullable()}).strict(),
+  run(ctx,input){
+   const work=current(ctx.viewer),chain=work&&jobMemberChain(db,work);
+   if(!work||!chain||!ownerWoken(db,work.job))throw new OperationError('denied','An owner-started conversation chain is required');
+   return requestInstall(db,new Date(ctx.now).toISOString(),work.cv,work.job.id,chain,input.number,input.head);
+  },
+ }));
  const boundedText=z.string().trim().min(1).max(2000),target=z.object({kind:approvalRuleKind,target:boundedText}).strict();
  const namedRequest = target.extend({
    kind: z.enum(['merge','command']), what: boundedText, why: boundedText, ask: boundedText,
@@ -84,7 +93,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const context=source(ctx.viewer),binding=merge(context,input.kind,input.target,true);
    const request={...input,agent:context.agent,conversation:context.conversation,askedFrom:context.askedFrom,actingFor:context.actingFor,member:context.member,project:binding.project};
    const bound=current(ctx.viewer),target=input.kind==='merge'?parseMergeTarget(input.target):undefined;
-   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
+   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job),bound?.job.id):undefined;
    // The same final decision as approvals.rule: once the loop answers, never consult a standing rule.
    const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
    if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
@@ -104,12 +113,12 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const project=merge(context,input.kind,input.target,true).project;
    const denied=lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event==='deny';
    // The review loop (core/conversations/review-loop.ts, loopMergeRule): for every caller of a pull request with a
-   // step in the loop, the loop's answer is final. Only its own build session receives `do`: the latest step is CLEAR
+   // step in the loop, the loop's answer is final. Its build session or the parent turn holding its end wake may receive `do`: the latest step is CLEAR
    // or referee SHIP on this head, CI green, no migration or approval, and the job woke on an owner's word; `ask` otherwise, and
    // no standing rule is read after it. An owner's deny still answers ask.
    if(input.kind==='merge'){
     const bound=current(ctx.viewer),target=parseMergeTarget(input.target);
-    const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
+    const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job),bound?.job.id):undefined;
     if(loop)return {tier:denied?'ask' as const:loop.tier,scope:LOOP_SCOPE,person:null};
    }
    const rule=denied?undefined:rules.resolve({...input,project,actingFor:context.actingFor});
@@ -131,7 +140,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   run(ctx,input){
    refuseHeld(ctx.viewer);const row=card(ctx.viewer,input.id);
    const bound=current(ctx.viewer),target=row.kind==='merge'?parseMergeTarget(row.target):undefined;
-   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job)):undefined;
+   const loop=target?loopMergeRule(db,bound?.cv,target.change,target.head,!!bound&&ownerWoken(db,bound.job),bound?.job.id):undefined;
    const answer=loop?service.record(row.id).filter(event=>event.event==='allow').at(-1):undefined;
    // A cached automatic allowance is not an owner's override of a newer loop state.
    if(loop?.tier==='ask'&&answer&&automaticAllowance(row)){

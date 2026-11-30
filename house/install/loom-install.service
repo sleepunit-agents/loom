@@ -1,0 +1,10 @@
+[Unit]
+Description=Install reviewed Loom merges on the household and worker
+
+[Service]
+Type=oneshot
+StateDirectory=loom-install
+Environment=LOOM_INSTALL_HOUSEHOLD_ROOT=%h/.local/share/loom-new
+EnvironmentFile=%h/.config/loom-install/environment
+ExecStart=/usr/bin/env node ${LOOM_INSTALL_HOUSEHOLD_ROOT}/current/scripts/install-watch.mjs
+UMask=0077
