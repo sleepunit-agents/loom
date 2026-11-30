@@ -199,13 +199,19 @@ const agentRoster = (field: string): Rule => any(householdOwner, ownsAgent(field
 const agentSetup = (field: string): Rule => any(householdOwner, ownsAgent(field));
 /** Something one member owns (a machine, a model account's private detail): that member and household owners. */
 const ownedByMember = (field: string): Rule => any(householdOwner, self(field));
-const trigger: Rule = any(householdOwner,
+/** A trigger that names one member's private loom conversation (a watch that wakes it, a handoff's end) is read with
+ * that conversation and by nobody else: its note, what it watches and its log (each event it observed, a pull request
+ * leaving the state it was set in) tell of that member's work, which a household owner and the agent's other owners do
+ * not read (rule `conversation`; t-2466). A bridge conversation's trigger keeps the rule below, so the agent's owners
+ * still run the schedules set in its rooms and direct messages. Any other trigger: household owners, whoever set it or it is for, its
+ * project's people and the owners of the agent it is for. */
+const trigger: Rule = first([[seenWith('conversations', 'conversation', all(equal('venue', 'loom'), set('member'))), seenWith('conversations', 'conversation')]], any(householdOwner,
   // A person sees, and so can stop, a trigger they set for themselves or one that is for them.
   all(equal('ownerKind', 'member'), self('owner')), all(equal('toKind', 'person'), self('to')),
   inProject('project'),
   all(equal('toKind', 'agent'), ownsAgent('to')),
   // An agent's own operation trigger has no recipient; it belongs to the agent.
-  all(equal('targetKind', 'operation'), equal('toKind', null), equal('to', null), equal('ownerKind', 'agent'), ownsAgent('owner')));
+  all(equal('targetKind', 'operation'), equal('toKind', null), equal('to', null), equal('ownerKind', 'agent'), ownsAgent('owner'))));
 /** Who may address something to this recipient (new scheduled work, an inbox item's volume). To an agent:
  * whoever directs it. To a person: that person, or a household owner on their behalf. The recipient must be
  * in the household now. */

@@ -54,5 +54,5 @@ it.each(['abort','status failure'])('cancels pending default startup on %s witho
   f.clock.advance(120_000);
  }
  // An abort stops it in the startup stage; a failed report is recorded as lost contact, whatever stage it interrupted.
- expect(await running).toBe(mode==='abort'?11:20);expect(spawn).not.toHaveBeenCalled();expect(f.calls).not.toContain('read');expect(f.env.GITHUB_TOKEN).toBeUndefined();expect(f.cancel).toHaveBeenCalledOnce();expect(f.errors).toHaveBeenCalledExactlyOnceWith(mode==='abort'?'Body stopped: invalid input or unavailable execution\n':expect.stringMatching(/unavailable after 120 seconds/));expect(f.bytes.every(b=>b===0)).toBe(true);
+ expect(await running).toBe(mode==='abort'?11:20);expect(spawn).not.toHaveBeenCalled();expect(f.calls).not.toContain('read');expect(f.env.GITHUB_TOKEN).toBeUndefined();expect(f.cancel).toHaveBeenCalledOnce();expect(f.errors).toHaveBeenCalledExactlyOnceWith(mode==='abort'?expect.stringMatching(/^Body stopped: invalid input or unavailable execution\nloom-job-failure \{"reason":"[a-z-]+"\}\n$/):expect.stringMatching(/unavailable after 120 seconds/));expect(f.bytes.every(b=>b===0)).toBe(true);
 });

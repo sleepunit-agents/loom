@@ -190,3 +190,38 @@ it('keeps program state and configuration out of table projections, including fi
     '{ triggers(orderBy:{program:{direction:asc,priority:0}}) { id } }',
   ]) expect((await graphql({ schema, source })).errors?.length).toBeGreaterThan(0);
 });
+
+it('reads a trigger that names a member\'s private conversation with that conversation, and nobody else (t-2466)', async () => {
+  client.exec(`
+    INSERT INTO conversations (id,agent,member,venue,place,label,direct,started_at,last_at,turn_count) VALUES
+      ('cv-other','art','other','loom','p-other','',0,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z',0),
+      ('cv-room','art',NULL,'discord','p-room','',0,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z',0);
+    INSERT INTO triggers (id,owner_kind,owner,source_kind,watches,lifespan,target_kind,to_kind,"to",conversation,asked_by_kind,asked_by,asked_at,note,instructions,enabled,state,created_at,changed_at) VALUES
+      ('h-watch','agent','art','job','job:secret-job','once','inbox','agent','art','cv-other','member','other','2026-11-14T00:00:00Z','h-watch','words h-watch',1,'standing','2026-11-14T00:00:00Z','2026-11-14T00:00:00Z'),
+      ('i-room','agent','art','time',NULL,'once','inbox','agent','art','cv-room','member','sam','2026-11-14T00:00:00Z','i-room','words i-room',1,'standing','2026-11-14T00:00:00Z','2026-11-14T00:00:00Z');
+    INSERT INTO trigger_log (seq,trigger,at,event,note) VALUES
+      (100,'h-watch','2026-11-14T01:00:00Z','observed','["job","secret-job","2026-11-14T01:00:00Z","failed"]'),
+      (101,'h-watch','2026-11-14T01:00:00Z','baseline-spent','github:fictional/pump#7'),
+      (102,'i-room','2026-11-14T01:00:00Z','set','log i-room');
+  `);
+  const read = async (viewer: Viewer) => {
+    const result = await graphql({schema:schemaFor(viewer),source:'{ triggers(orderBy:{id:{direction:asc,priority:0}}) { id } triggerLog(orderBy:{seq:{direction:asc,priority:0}}) { trigger event } }'});
+    expect(result.errors).toBeUndefined();
+    const data = result.data as { triggers: {id:string}[]; triggerLog: {trigger:string;event:string}[] }, ours = (id: string) => id === 'h-watch' || id === 'i-room';
+    return { triggers: data.triggers.filter(t => ours(t.id)), triggerLog: data.triggerLog.filter(l => ours(l.trigger)) };
+  };
+  // sam owns the agent the watch is for, and the household owner runs the household: neither reads other's conversation,
+  // so neither reads the watch on it, what it watches, or its log (a job's end, a pull request leaving its baseline).
+  for (const viewer of [{kind:'member',id:'sam'},{kind:'member',id:'owner'}] as const) {
+    const seen = await read(viewer);
+    expect(seen.triggers.map(t => t.id)).toEqual(['i-room']);
+    expect(seen.triggerLog.map(l => l.trigger)).toEqual(['i-room']);
+  }
+  // The agent's own token, working for nobody, reads it no more than it reads the conversation.
+  expect((await read({kind:'agent',id:'art'})).triggers.map(t => t.id)).toEqual(['i-room']);
+  // other, whose conversation it is, reads the watch and all of its log; a shared room's trigger keeps the wider rule.
+  client.exec("INSERT INTO member_agents (member,agent) VALUES ('other','art')");
+  const own = await read({kind:'member',id:'other'});
+  expect(own.triggers.map(t => t.id)).toEqual(['h-watch','i-room']);
+  expect(own.triggerLog.map(l => l.event)).toEqual(['observed','baseline-spent','set']);
+});

@@ -40,6 +40,14 @@ export const FAILED_REASONS = [
   'harness-crashed',
   /** The harness ended and nothing above could be read from it. */
   'unknown',
+  /** The body left at a stage of its own (job-exit.ts, BODY_EXIT) because loom answered one of its requests with a
+   * refusal or a failure; `status` is the HTTP status loom answered with. */
+  'loom-refused',
+  /** The body left at a stage of its own because loom could not be reached, or its answer did not arrive in time. */
+  'loom-unreachable',
+  /** The body left at a stage of its own and loom's answers were not why: its input, or a check of its own, failed.
+   * Also what loom keeps for a body that left at such a stage and said nothing of why (Jobs.finish). */
+  'body-error',
 ] as const;
 export type FailedReason = typeof FAILED_REASONS[number];
 /** The signals a failure may name. Any other is left out: the reason still says a signal ended it. */
@@ -126,8 +134,8 @@ export function storedFailure(row: { failedReason: string | null; failedDetail: 
 }
 
 /** Why an ended job failed, for saying it: what its row holds; or, for a job that failed in its harness with no
- * reason kept (the body could read none, or the job ended before reasons were kept), `unknown`. Undefined for a
- * job that did not fail, or failed at another stage: its exit code names that stage (job-exit.ts). */
+ * reason kept (a job that ended before reasons were kept), `unknown`. A body's failed exit at any stage now keeps one
+ * (bodyExitFailure). Undefined for a job that did not fail, or for an older row of another stage that kept none. */
 export function failureOf(row: { state: string; exitCode: number | null; exitBy: string | null; failedReason: string | null; failedDetail: unknown }): JobFailure | undefined {
   if (row.state !== 'failed') return undefined;
   return storedFailure(row) ?? (row.exitBy === 'body' && row.exitCode === BODY_EXIT.harness ? { reason: 'unknown' } : undefined);
@@ -163,6 +171,14 @@ export function failureLines() {
     },
     failure: () => last,
   };
+}
+
+/** The reason loom keeps for a body that failed at `exitCode` and handed no reason of its own (Jobs.finish): every
+ * failed exit of the body's names one, so the row says why whatever the stage (t-2473). Its harness stage without one is
+ * `unknown`, as failureOf has always said of it; a lost contact is loom unreachable; any other stage is `body-error`. */
+export function bodyExitFailure(exitCode: number): JobFailure | undefined {
+  if (exitCode === 0 || exitCode === BODY_EXIT.stopped || !Object.values(BODY_EXIT).includes(exitCode as never)) return undefined;
+  return { reason: exitCode === BODY_EXIT.harness ? 'unknown' : exitCode === BODY_EXIT.contact ? 'loom-unreachable' : 'body-error' };
 }
 
 /** A reason for which the same job would fail the same way: it is not tried again (Jobs.retry).
@@ -214,5 +230,8 @@ export function failureWords(failure: JobFailure, zone = 'UTC'): string {
     case 'killed': return `a signal ended the session${failure.signal ? ` (${failure.signal})` : ''}`;
     case 'harness-crashed': return `the harness stopped with an error of its own${failure.exitCode !== undefined ? ` (exit code ${failure.exitCode})` : ''}`;
     case 'unknown': return unknownWords(failure);
+    case 'loom-refused': return `loom refused or failed a request the body made${status}`;
+    case 'loom-unreachable': return 'the body could not reach loom, or loom did not answer in time';
+    case 'body-error': return 'the body program failed a check of its own';
   }
 }

@@ -48,6 +48,39 @@ it('accepts within the child, settles its mail only after the answer is recorded
   expect(f.calls.find(row => row.path === 'turn')?.body.input).toEqual({ kind: 'action', model: 'action-model', outcome: 'progressed' });
   expect(JSON.stringify(f.calls)).not.toContain(raw); expect(f.error).not.toHaveBeenCalled(); expect(f.input.every(byte => byte === 0)).toBe(true);
 });
+it.each([[503, 'unavailable'], [403, 'denied']] as const)('says why it left at the mail stage when loom refuses its take (%s), as one fixed reason (t-2473)', async (status, code) => {
+  const f = fixture();
+  const fetcher = vi.fn<typeof fetch>(async (url, init) => String(url).endsWith('/take')
+    ? Response.json({ ok: false, code, message: 'Body input could not complete' }, { status }) : f.options.fetch(url, init));
+  expect(await bodyProgram({ ...f.options, fetch: fetcher })).toBe(BODY_EXIT.mail);
+  expect(f.native).not.toHaveBeenCalled();
+  const said = f.error.mock.calls.flat().join('').split('\n');
+  expect(said[0]).toBe('Body stopped: invalid input or unavailable execution');
+  expect(said.map(readFailureLine).filter(Boolean)).toEqual([{ reason: 'loom-refused', status }]);
+});
+it('never blames loom for an answer a request may expect (404, 409): its own check is why', async () => {
+  for (const status of [404, 409]) {
+    const f = fixture();
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => String(url).endsWith('/take')
+      ? Response.json({ ok: false, code: 'conflict', message: 'Fictional' }, { status }) : f.options.fetch(url, init));
+    expect(await bodyProgram({ ...f.options, fetch: fetcher })).toBe(BODY_EXIT.mail);
+    expect(f.error.mock.calls.flat().join('').split('\n').map(readFailureLine).filter(Boolean)).toEqual([{ reason: 'body-error' }]);
+  }
+});
+it('says loom was unreachable when its take never answers, and gives its own check when loom\'s answer was not this job\'s mail', async () => {
+  const f = fixture();
+  const lost = vi.fn<typeof fetch>(async (url, init) => { if (String(url).endsWith('/take')) throw new TypeError('fetch failed'); return f.options.fetch(url, init); });
+  const clock = new FakeClock(0), running = bodyProgram({ ...f.options, fetch: lost, clock });
+  for (let i = 0; i < 400 && !f.error.mock.calls.length; i++) { await new Promise(resolve => setImmediate(resolve)); clock.advance(1_000); }
+  // Its contact budget ran out: the contact stage, and loom unreachable is why.
+  expect(await running).toBe(BODY_EXIT.contact);
+  expect(f.error.mock.calls.flat().join('').split('\n').map(readFailureLine).filter(Boolean)).toEqual([{ reason: 'loom-unreachable' }]);
+  const g = fixture();
+  const odd = vi.fn<typeof fetch>(async (url, init) => String(url).endsWith('/take')
+    ? Response.json({ ok: true, value: { job: 'other', conversation: 'cv', stopRequested: false, items: [] } }) : g.options.fetch(url, init));
+  expect(await bodyProgram({ ...g.options, fetch: odd })).toBe(BODY_EXIT.mail);
+  expect(g.error.mock.calls.flat().join('').split('\n').map(readFailureLine).filter(Boolean)).toEqual([{ reason: 'body-error' }]);
+});
 it('runs startup inside the receiving child before any mail acceptance', async () => {
   const f = fixture(); let bytes: Uint8Array | undefined;
   expect(await bodyProgram({ ...f.options, startup: async (assigned, bootstrap, signal) => {
@@ -72,7 +105,9 @@ it.each(['token', 'job', 'origin', 'harness', 'conversation', 'thread', 'malform
   const stage = mode === 'pre-abort' ? 'input' : mode === 'harness' || mode === 'conversation' || mode === 'thread' ? 'assignment' : 'envelope';
   expect(await bodyProgram({ ...f.options, stdin: async () => bytes })).toBe(BODY_EXIT[stage]); expect(f.native).not.toHaveBeenCalled(); expect(f.calls).toEqual([]);
   if (mode !== 'pre-abort') expect(bytes.every(byte => byte === 0)).toBe(true);
-  expect(f.error).toHaveBeenCalledWith('Body stopped: invalid input or unavailable execution\n');
+  // The stage is in the exit code; why, as one of the fixed reasons, is the one line after (job-failure.ts): loom never
+  // answered this body, so it is the body's own check (t-2473).
+  expect(f.error).toHaveBeenCalledWith('Body stopped: invalid input or unavailable execution\nloom-job-failure {"reason":"body-error"}\n');
 });
 it('erases bootstrap at cancellation while startup remains pending, before its promise settles', async () => {
   const f = fixture(); let entered!: () => void, release!: () => void, bytes: Uint8Array | undefined;

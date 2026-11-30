@@ -596,11 +596,23 @@ it('keeps why a job failed on its row, for a private conversation too, and only 
   expect(failedRun(fixture(), { reason: 'max-turns' }).job).toMatchObject({ failedReason: 'max-turns', failedDetail: null });
   expect(failedRun(fixture(), { reason: 'out-of-memory' }, 'worker', 29).job).toMatchObject({ exitBy: 'worker', failedReason: 'out-of-memory' });
   // Anything else is not kept: free text, an unknown field, a machine's own runner's word, nobody's word, or a job that did not fail.
+  // A body's failed exit still leaves a reason of loom's own on the row (bodyExitFailure): at its harness stage, `unknown`.
   for (const [failure, by, code] of [[{ reason: 'PRIVATE WORDS' }, 'body', 14], [{ reason: 'unknown', words: 'PRIVATE' }, 'body', 14], [{ reason: 'overloaded' }, 'runner', 14], [{ reason: 'overloaded' }, null, 14]] as const)
-    expect(failedRun(fixture(), failure, by, code).job).toMatchObject({ state: 'failed', failedReason: null, failedDetail: null });
+    expect(failedRun(fixture(), failure, by, code).job).toMatchObject({ state: 'failed', failedReason: by === 'body' ? 'unknown' : null, failedDetail: null });
   const f = fixture(), mail = f.send(), job = f.runtime.admit(f.conversation.id)!;
   f.runtime.claim(job.id, 'worker'); f.runtime.started(job.id, 'worker', 'image'); f.comms.take(f.conversation.id, job.id); f.comms.confirm(mail.id, job.id);
   expect(f.runtime.finish(job.id, 'worker', 0, '', 'body', { reason: 'overloaded' }).job).toMatchObject({ state: 'done', failedReason: null });
+});
+it('keeps a reason on the row whatever stage a body failed at, said by the body or not (t-2473)', () => {
+  // Said: loom refused the body's take, and the body left at the mail stage.
+  expect(failedRun(fixture(), { reason: 'loom-refused', status: 503 }, 'body', BODY_EXIT.mail).job)
+    .toMatchObject({ state: 'failed', exitCode: BODY_EXIT.mail, failedReason: 'loom-refused', failedDetail: { status: 503 } });
+  // Not said (an older body, a worker that forwards no line): loom keeps its own reason for the stage, never nothing.
+  for (const [stage, reason] of [['mail', 'body-error'], ['startup', 'body-error'], ['identity', 'body-error'], ['record', 'body-error'], ['input', 'body-error'],
+    ['contact', 'loom-unreachable'], ['harness', 'unknown']] as const)
+    expect(failedRun(fixture(), undefined, 'body', BODY_EXIT[stage]).job).toMatchObject({ state: 'failed', exitCode: BODY_EXIT[stage], failedReason: reason, failedDetail: null });
+  // A Stop is no failure of the body's, and a code that is none of the body's is not its to explain.
+  expect(failedRun(fixture(), undefined, 'body', 99).job).toMatchObject({ state: 'failed', failedReason: null });
 });
 it.each(['context-too-large', 'max-turns', 'output-limit'] as const)('does not try again a job that would fail the same way (%s)', reason => {
   const f = fixture(), result = failedRun(f, { reason });
