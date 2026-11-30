@@ -28,7 +28,7 @@ export const approvalTone = (state: string): Tone => (state === 'pending' ? 'wai
 
 /** Allow and Deny, drawn from the shared steps. Keyed by the reading it answers (answerKey): a request read again
  * in a new version starts over. */
-function Answer({ approval, actions }: { approval: Row; actions?: ApprovalActions }) {
+function Answer({ approval, actions, refused }: { approval: Row; actions?: ApprovalActions; refused?: string }) {
   // An answer is never given to a request the page only remembers: the controls wait for the fresh reading.
   const answer = useAnswering(approval, actions, { askStanding: true }), stale = useSettling(), busy = answer.busy || stale;
   const caution = cautionWords(approval), always = answer.always;
@@ -52,7 +52,8 @@ function Answer({ approval, actions }: { approval: Row; actions?: ApprovalAction
         </div>
       )}
       {answer.busy && <p role="status" className="board-note">Saving answer…</p>}
-      <Problem>{answer.error}</Problem>
+      {/* `refused`: a refusal kept by the list, which outlives this part being drawn anew for a new version. */}
+      <Problem>{answer.error || (answer.busy ? '' : refused)}</Problem>
     </>
   );
 }
@@ -64,7 +65,8 @@ const untracked: Track = (send) => send();
 
 /** The primary and side forms. Only these ask loom whether the member may answer. `inRow`: drawn under a list's row,
  * which already says its title. */
-export function ApprovalCard({ stored, record, form, act, track = untracked, inRow }: { stored: Row; record: ApprovalSnapshot['record']; form: Form; act: Act; track?: Track; inRow?: boolean }) {
+export function ApprovalCard({ stored, record, form, act, track = untracked, inRow, refused }: { stored: Row; record: ApprovalSnapshot['record']; form: Form; act: Act; track?: Track; inRow?: boolean;
+  /** loom's words for the last answer it refused here, kept by the list: said under the answer until another is sent. */ refused?: string }) {
   const access = useWorkAccess(), owner = access.owner, viewer = useViewer();
   // For an owner, a household change is read as it stands now, and read again when the window is looked at, every
   // minute, and after a refused Allow. The row drawn below is the one that reading produced, version and all.
@@ -106,7 +108,7 @@ export function ApprovalCard({ stored, record, form, act, track = untracked, inR
       )}
     </>
   );
-  const answer = <Answer key={JSON.stringify([answerKey(a), a.state])} approval={a} actions={actions} />;
+  const answer = <Answer key={JSON.stringify([answerKey(a), a.state])} approval={a} actions={actions} refused={refused} />;
   return (
     <>
       {!inRow && <Lead>{r.title}</Lead>}

@@ -60,7 +60,7 @@ export function Approvals(props: { params: Params; form: Form; act: Act; raise: 
 }
 
 /** A refused answer, kept to say under its row, or above the list once the request has left it. */
-type Refusal = { id: string; title: string; words: string; at: number };
+type Refusal = { id: string; title: string; words: string; /** When loom's reading dropped the request. */ gone?: number };
 
 /** What waits on this member: pending, theirs to answer, oldest first; each row opens to its answer in place. */
 function Waiting({ form, act, raise }: { form: Form; act: Act; raise: Raise }) {
@@ -69,25 +69,34 @@ function Waiting({ form, act, raise }: { form: Form; act: Act; raise: Raise }) {
   // Sent from here and not yet gone from loom's reading: off the list, unless loom refuses the answer.
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
   const [refused, setRefused] = useState<readonly Refusal[]>([]);
-  const known = snapshot.status === 'live' && access.status === 'live';
+  // Who may answer is never taken from a remembered answer: a member who lost the right since the page last asked
+  // would see requests that are no longer theirs. Until loom says it afresh, the list waits.
+  const known = snapshot.status === 'live' && access.fresh;
   const waiting = known && access.owner ? rows(snapshot, 'pending', '') : [];
   const shown = waiting.filter((a) => !leaving.has(a.id));
-  useOwnFlag(known ? shown.length : undefined, raise, (was, n) => (n > was ? 'New approval' : null));
+  // The flag follows loom's count, not the list's: a row taken off while its answer is sent, and put back when loom
+  // refuses it, is no new request.
+  useOwnFlag(known ? waiting.length : undefined, raise, (was, n) => (n > was ? 'New approval' : null));
   // Reconciled with loom's reading: a request that left it is no longer held as leaving.
   const ids = waiting.map((a) => a.id).join(' ');
   useEffect(() => {
     const now = new Set(ids.split(' '));
     setLeaving((held) => ([...held].every((id) => now.has(id)) ? held : new Set([...held].filter((id) => now.has(id)))));
   }, [ids]);
-  // A refusal is said for a while, then let go.
+  // A refusal stays under its row while the request is listed (until another answer is sent). Once loom's reading
+  // drops the request, the refusal is said above the list for a while, then let go.
   useEffect(() => {
-    if (!refused.length) return;
-    const first = Math.min(...refused.map((r) => r.at));
-    const timer = setTimeout(() => setRefused((all) => all.filter((r) => Date.now() - r.at < REFUSED_MS)), Math.max(0, first + REFUSED_MS - Date.now()));
+    const now = new Set(ids.split(' '));
+    setRefused((all) => (all.some((r) => r.gone === undefined && !now.has(r.id)) ? all.map((r) => (r.gone === undefined && !now.has(r.id) ? { ...r, gone: Date.now() } : r)) : all));
+  }, [ids, refused]);
+  useEffect(() => {
+    const going = refused.flatMap((r) => (r.gone === undefined ? [] : [r.gone]));
+    if (!going.length) return;
+    const timer = setTimeout(() => setRefused((all) => all.filter((r) => r.gone === undefined || Date.now() - r.gone < REFUSED_MS)), Math.max(0, Math.min(...going) + REFUSED_MS - Date.now()));
     return () => clearTimeout(timer);
   }, [refused]);
 
-  if (snapshot.status === 'loading' || access.status === 'loading') return <Loading />;
+  if (snapshot.status === 'loading' || access.status === 'loading' || (access.status === 'live' && !access.fresh)) return <Loading />;
   if (!known) return <Unavailable what="list of approvals" />;
   const reading = (a: Row) => approvalReading(a, snapshot.record, name);
   const listedIds = new Set(waiting.map((a) => a.id));
@@ -103,7 +112,7 @@ function Waiting({ form, act, raise }: { form: Form; act: Act; raise: Raise }) {
     try { await send(); }
     catch (error) {
       setLeaving((held) => { const next = new Set(held); next.delete(a.id); return next; });
-      setRefused((all) => [...all.filter((r) => r.id !== a.id), { id: a.id, title: reading(a).title, words: refusalWords(error), at: Date.now() }]);
+      setRefused((all) => [...all.filter((r) => r.id !== a.id), { id: a.id, title: reading(a).title, words: refusalWords(error) }]);
       throw error;
     }
     setOpen((now) => (now === a.id ? undefined : now));
@@ -116,7 +125,7 @@ function Waiting({ form, act, raise }: { form: Form; act: Act; raise: Raise }) {
         meta={full ? undefined : <>{name(a.agent)} · {r.kind}</>} end={full ? <><State tone="waiting">pending</State><Time at={a.askedAt} /></> : <Time at={a.askedAt} />}>
         {opened ? (
           <Opened>
-            <ApprovalCard key={a.id} stored={a} record={snapshot.record.filter((x) => x.approval === a.id)} form="side" inRow track={track(a)}
+            <ApprovalCard key={a.id} stored={a} record={snapshot.record.filter((x) => x.approval === a.id)} form="side" inRow track={track(a)} refused={refusal?.words}
               act={(action) => act(action, { approval: a.id })} />
           </Opened>
         ) : (full || refusal) && (

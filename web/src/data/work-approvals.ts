@@ -15,6 +15,8 @@ const ownerQuery = 'query WorkAnswerOwner { workAnswerOwner workChangesRefresh m
 export function useWorkAccess() {
   const snapshot = useDataQuery<{workAnswerOwner:boolean;workChangesRefresh:boolean;members:RulePerson[]}>(ownerQuery);
   return {/** Whether loom has said yet: `loading` until it does. */ status:snapshot.status,
+    /** loom has said it now: a live answer that is not one the page remembered from before (../data/graphql/remembered.ts). */
+    fresh:snapshot.status === 'live' && !snapshot.settling,
     owner:snapshot.status === 'live' && snapshot.data?.workAnswerOwner === true,
     refresh:snapshot.status === 'live' && snapshot.data?.workChangesRefresh === true,
     members:snapshot.status === 'live' && snapshot.data?.workAnswerOwner === true ? snapshot.data?.members ?? [] : []};

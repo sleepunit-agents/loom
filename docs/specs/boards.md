@@ -1809,7 +1809,8 @@ the pattern the approvals pair set:
 
 - **The list's default is what waits on the member, and only what the member can act on.** `approvals` in `pending`
   lists the requests still pending that loom says this member may answer (`useWorkAccess`); a member who may answer
-  none has an empty list. Other states (answered, history) are parameters, never the default.
+  none has an empty list. Who may answer is never taken from an answer the page remembered: until loom says it
+  afresh the list says "Loading…", so a member who lost the right meanwhile never sees the requests. Other states (answered, history) are parameters, never the default.
 - **A row opens in place.** Pressing a row's title (the kit's `Opens`) draws the record whole under it (`Opened`),
   with the record's own actions, by the same component the single brick draws (`approval-card.tsx`, shared, so the
   two cannot offer different answers; neither brick imports the other). One row is open at a time. No second brick
@@ -1817,13 +1818,16 @@ the pattern the approvals pair set:
   project) still place their bricks.
 - **An act takes the row away at once.** The row leaves the list, and the count drops, the moment the act is sent
   (it stays drawn, unseen, so nothing of it is lost); when loom's reading no longer has it, it is gone for good.
-  If loom refuses the act, the row comes back, open, with loom's own words under it and its controls. If the refusal
+  If loom refuses the act, the row comes back, open, with loom's own words under it and its controls; the list keeps
+  those words for the row until another answer is sent, so they are still said when the card is drawn anew for a new
+  version of the request, or the row is closed and opened again. If the refusal
   is because the record no longer waits (another member answered it, it was withdrawn), loom's next reading drops it,
   and the list says once, above the rows, which one left and loom's words, for 12 s (`REFUSED_MS`).
 - **The board is told which record.** The list's actions carry the record's id in their detail (`approve
   {approval}`), an id loom sent and nobody typed; the single brick's carry nothing, its placement already names it.
 - **Empty folds.** With nothing in it the list is `Empty` and the board folds it away ("The page"); it comes back
-  when something arrives (and flags itself as it always did). The single brick is `Empty` once its record is gone or
+  when something arrives (and flags itself as it always did: by loom's count, so a row put back after a refusal is
+  no new request). The single brick is `Empty` once its record is gone or
   over with nothing to say (an approval gone, expired, or withdrawn with no word of why).
 
 **`Empty`.** A body with nothing to show draws the kit's `Empty` with its one line ("No approvals are waiting for
@@ -2566,7 +2570,9 @@ member who may not; loading while loom has not said; unavailable when it cannot)
 and Deny; an Allow takes the row off the list and out of the count while it is sent, tells the board `approve` with
 the request's id, and loom's reading then drops it; a Deny of the last one leaves the brick `Empty`; a refusal (409)
 puts the row back with loom's words, says once above the list why one no longer waiting left it, and lets those
-words go after `REFUSED_MS`; the flag on a new request and none on an answer given here. `page.test.tsx`, "a brick
+words go after `REFUSED_MS`; the flag on a new request and none on an answer given here, nor on a row put back after
+a refusal; a remembered answer about who may answer shows no request until loom says it afresh; a household change
+refused and read again in a new version keeps loom's words under its reopened row. `page.test.tsx`, "a brick
 with nothing to show": an `Empty` brick drawn unseen and left out of the layout, the rest laid out without it, no
 attention chip for it, back when its record returns and folded again when it is over, and the one line when every
 brick is empty. `bricks-loading.test.tsx`: the slow line after `LOADING_BOUND_MS`. The empty lines of `approval`,
