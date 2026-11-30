@@ -72,13 +72,13 @@ it('ships a core house that meets the image contract and the layout by itself, a
   // The two labels, with the harnesses it has a body file for.
   expect(lines).toContain(`LABEL ${HOUSE_LABEL}="${HOUSE_VERSION}"`);
   const served = new RegExp(`${HOUSE_LABEL_HARNESSES.replaceAll('.', '\\.')}="([a-z ]+)"`).exec(lines)![1].split(' ');
-  expect(served).toEqual(['claude', 'codex']);
+  expect(served).toEqual(['claude', 'codex', 'agy']);
   for (const harness of served) {
     const file = houseBodyFile(harness).slice('/etc/loom/body/'.length), body = bodyFileSchema.parse(JSON.parse(readFileSync(join(shipped, 'body', file), 'utf8')));
     // A body file starts its harness in the repository, from a place this Housefile puts the program.
     expect(body.cwd).toBe(HOUSE_REPOSITORY); expect(body.command).toMatch(/^\/(home\/agent\/\.local|usr\/local)\/bin\/[a-z]+$/);
   }
-  expect(lines).toContain('COPY body/claude.json body/codex.json /etc/loom/body/');
+  expect(lines).toContain('COPY body/claude.json body/codex.json body/agy.json /etc/loom/body/');
   // The layout: the home, node where the worker starts it, the repository's place, each harness pointed at its mounted sign-in.
   expect(lines).toContain(`HOME=${HOUSE_HOME}`); expect(lines).toContain(`${HOUSE_NODE} -v`); expect(lines).toContain(`mkdir -p /home/agent/.codex ${HOUSE_REPOSITORY}`);
   expect(lines).toContain(`CLAUDE_SECURESTORAGE_CONFIG_DIR=${houseLogin('claude')}`);
@@ -91,10 +91,11 @@ it('ships a core house that meets the image contract and the layout by itself, a
   // Nothing a house may not have: a volume, a user of its own, anything at /opt/loom, an argument without a default, a secret, a copy of a sign-in.
   expect(lines).not.toMatch(/^\s*(VOLUME|USER|ENTRYPOINT|CMD)\b/m); expect(lines).not.toContain('/opt/loom');
   expect(lines.match(/^ARG .*$/gm)!.every(line => line.includes('='))).toBe(true);
-  expect(lines).not.toMatch(/--mount=type=secret|TOKEN|PASSWORD|API_KEY|\.credentials|cp [^\n]*auth\.json/i);
+  expect(lines.replace('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true', '').replaceAll('antigravity-oauth-token', '')).not.toMatch(/--mount=type=secret|TOKEN|PASSWORD|API_KEY|\.credentials|cp [^\n]*auth\.json/i);
   // Every program it fetches is pinned to a version, and those fetched as one file to a checksum.
+  expect(lines).toContain('sha512sum -c'); expect(lines).toContain(`ln -s ${houseLogin('agy')}/antigravity-oauth-token /home/agent/.gemini/antigravity-cli/antigravity-oauth-token`);
   expect(lines).toContain('CLAUDE_VERSION=2.1.326'); expect(lines.match(/sha256sum -c/g)).toHaveLength(2); expect(lines).toMatch(/@openai\/codex@\$\{CODEX_VERSION\}/);
   expect(lines).not.toMatch(/curl[^\n|]*\|\s*(sh|bash)/);
   // Only what the Housefile copies is in the definition.
-  expect(readdirSync(shipped, { recursive: true }).sort()).toEqual(['Housefile', 'body', 'body/claude.json', 'body/codex.json', 'check-signoff.sh', 'git', 'pre-push', 'test-fix-push']);
+  expect(readdirSync(shipped, { recursive: true }).sort()).toEqual(['Housefile', 'body', 'body/agy.json', 'body/claude.json', 'body/codex.json', 'check-signoff.sh', 'git', 'pre-push', 'test-fix-push']);
 });

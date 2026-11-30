@@ -90,3 +90,16 @@ it('does not follow a link, wait on a pipe, read a directory or take a file too 
     expect([what, outcome]).toEqual([what, 'Sign-in file unreadable']);
   }
 }, 20_000);
+
+it('watches the agy subscription in its configured directory using only a renewable consumer sign-in', async () => {
+  const path = '/subscription/antigravity-oauth-token';
+  for (const [contents, state] of [
+    [{ auth_method: 'consumer', token: { refresh_token: 'fixture' } }, 'signed-in'],
+    [{ auth_method: 'consumer', token: {} }, 'signed-out'],
+    [{ auth_method: 'other', token: { refresh_token: 'fixture' } }, 'signed-out'],
+  ] as const) {
+    const login = await readLogin('agy', '/subscription', { read: files({ [path]: JSON.stringify(contents) }) });
+    expect(login).toEqual(state === 'signed-in' ? { state } : { state, why: 'no-sign-in' });
+  }
+  expect(await readLogin('agy', '/subscription', { read: files({}) })).toEqual({ state: 'signed-out', why: 'no-file' });
+});

@@ -75,6 +75,13 @@ const readers = {
     const expiresAt = new Date(ends).toISOString();
     return ends <= now ? out('ended') : { state: 'signed-in', expiresAt };
   },
+  /** A Google consumer subscription uses a renewable OAuth token in agy's file store. */
+  async agy(directory: string, read: Read): Promise<LoginRead> {
+    const found = await file(read, join(directory, 'antigravity-oauth-token'));
+    if ('none' in found) return found.none;
+    return found.json.auth_method === 'consumer' && filled(object(found.json.token).refresh_token)
+      ? { state: 'signed-in' } : out('no-sign-in');
+  },
   /** Codex keeps no end time for a sign-in: it is there or it is not. */
   async codex(directory: string, read: Read): Promise<LoginRead> {
     const found = await file(read, join(directory, 'auth.json'));
@@ -85,7 +92,7 @@ const readers = {
 };
 
 /** The harnesses whose sign-in the worker can read: the only ones a sign-in record can name. */
-export const LOGIN_HARNESSES = ['claude', 'codex'] as const satisfies readonly (keyof typeof readers)[];
+export const LOGIN_HARNESSES = ['claude', 'codex', 'agy'] as const satisfies readonly (keyof typeof readers)[];
 /** Whether this harness's sign-in is one the worker can read. */
 export const watchesLogin = (harness: string) => (LOGIN_HARNESSES as readonly string[]).includes(harness);
 /** Throws when the file is there and cannot be read or is not whole: that is not knowing, which is not signed out. */
