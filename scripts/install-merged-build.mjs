@@ -53,10 +53,21 @@ export async function mergeActivityBase(target,run=installCommand) {
   throw Error('GitHub has not confirmed the PR merge ref update on next');
 }
 
-export async function requireSquashCommit(git,target,readBase=mergeActivityBase) {
+// GitHub creates unsigned rewritten commits for Rebase and Merge. A one-commit
+// rebase has the same parent shape as a squash, so check who signed the object.
+export async function githubSignedCommit(target,run=installCommand) {
+  const query='query($oid:GitObjectID!){repository(owner:"sleepunit-agents",name:"loom"){object(oid:$oid){... on Commit{oid signature{isValid wasSignedByGitHub state}}}}}';
+  const raw=await run('gh',['api','graphql','-f','query='+query,'-f','oid='+target],{timeoutMs:30_000});
+  const reply=JSON.parse(raw);
+  const commit=reply.data?.repository?.object, signature=commit?.signature;
+  return !reply.errors?.length && commit?.oid===target && signature?.isValid===true &&
+    signature.wasSignedByGitHub===true && signature.state==='VALID';
+}
+
+export async function requireSquashCommit(git,target,readBase=mergeActivityBase,signed=githubSignedCommit) {
   const [commit,...parents]=(await git('rev-list','--parents','-n','1',target)).split(/\s+/);
-  if(commit!==target || parents.length!==1 || !sha(parents[0]) || parents[0]!==await readBase(target))
-    throw Error('Expected the PR merge to add a single squash commit to next');
+  if(commit!==target || parents.length!==1 || !sha(parents[0]) || parents[0]!==await readBase(target) || !await signed(target))
+    throw Error('Expected a GitHub-signed squash commit adding one commit to next');
 }
 
 async function checkoutTarget(repository,target,checkout,before){
