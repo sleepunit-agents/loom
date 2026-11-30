@@ -56,6 +56,10 @@ const programSchema=z.object({
   agents:z.array(z.object({agent:z.string().min(1),directory:path,memories:path}).strict()).optional(),
  }).strict()}).strict(),
 }).strict();
+export function readSharedProgram(config:string){
+ const bytes=privateBytes(config);
+ try{return programSchema.parse(JSON.parse(bytes.toString('utf8')));}finally{bytes.fill(0);}
+}
 export {StartupRefusal};
 /** Every agent's Memory directory is in here, named after the agent. */
 export const agentsDirectory=(home:string)=>join(home,'agents');
@@ -75,8 +79,7 @@ export async function startSharedHome(options:{home:string;program?:string;host?
  const home=resolve(options.home),clock=options.clock??systemClock;
  if(!options.program)await initializeSharedHome(home,clock);
  const config=options.program??join(home,'program.json');
- let bytes:Buffer|undefined;
- const program=(()=>{try{bytes=privateBytes(config);return programSchema.parse(JSON.parse(bytes.toString('utf8')));}finally{bytes?.fill(0);}})();
+ const program=readSharedProgram(config);
  const webRoot=resolve(options.webRoot??program.webRoot??resolve(import.meta.dirname,'../dist/web'));
  const canonical=(path:string):string=>{try{return realpathSync(path);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;const parent=resolve(path,'..');if(parent===path)throw error;return resolve(canonical(parent),relative(parent,path));}};
  const inside=(parent:string,child:string)=>{const part=relative(canonical(resolve(parent)),canonical(resolve(child)));return !part||part!=='..'&&!part.startsWith('..'+sep)&&!isAbsolute(part);};
