@@ -438,7 +438,7 @@ it('withdraws a pending loop card when loom reads a new head, saying why, and re
  expect(old).not.toBe(head);
  // The loop goes on at the new head: the next round is requested there.
  const next=await round(f,{},'VERDICT: CLEAR','after-move');
- expect(next.receipt).toMatchObject({kind:'review'});expect(next.assignment).toBeDefined();
+ expect(next.receipt).toMatchObject({kind:'review',commit:head});expect(next.assignment).toBeDefined();
  expect(f.head()).toBe(head);
  expect(next.words).toContain('VERDICT CLEAR');
 });

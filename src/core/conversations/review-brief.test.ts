@@ -1,6 +1,6 @@
 /** A frozen review's brief sets every word that is not loom's off as quoted data (finding 7). All text here is fictional. */
 import { expect, it } from 'vitest';
-import { quotedData, reviewBrief, REVIEW_DESCRIPTION_MAX, refereeBrief, refereeHandoff, refereeParts, REFEREE_FINDINGS_BYTES, REFEREE_FINDINGS_MARK } from './review-brief.js';
+import { quotedData, reviewBrief, REVIEW_DESCRIPTION_MAX, refereeBrief, refereeFindings, refereeHandoff, refereeParts, REFEREE_FINDINGS_BYTES, REFEREE_FINDINGS_MARK } from './review-brief.js';
 
 const target = { repository: 'acme/app', head: 'a'.repeat(40), base: 'b'.repeat(40), change: 'github:acme/app#3', tier: 'medium' as const };
 const role = { id: 'review', description: 'Review the supplied change.' };
@@ -116,4 +116,20 @@ it('keeps room to name every note it leaves out, even when the findings fill the
   const { findings: file } = refereeBrief({ ...refereeInput, findings, notes });
   expect(new TextEncoder().encode(file).byteLength).toBeLessThanOrEqual(REFEREE_FINDINGS_BYTES);
   expect(file).toMatch(/are not in it; loom still holds them\.\]\n$/);
+});
+
+it('chooses the same findings with notes as without: a note never decides which findings fit (t-2462, step 3)', () => {
+  // Findings that just overflow the file, so it is cut: notes on every one must not move the cut.
+  const findings = Array.from({ length: 1700 }, (_, i) => finding(i + 1, 'MAJOR ' + 'x'.repeat(394)));
+  const bare = refereeFindings({ findings, expired: [], notes: new Map() });
+  const noted = refereeFindings({ findings, expired: [], notes: new Map(findings.slice(0, 500).map(row => [row.n, 'n'.repeat(1000)])) });
+  expect(bare.cut).toBeDefined();
+  expect(noted.cut).toBe(bare.cut);
+  expect(new TextEncoder().encode(noted.text).byteLength).toBeLessThanOrEqual(REFEREE_FINDINGS_BYTES);
+  expect(noted.unnoted?.length).toBe(500);
+});
+
+it('tells the referee that loom\'s own [loom: …] lines are not quoted data (t-2462, step 3)', () => {
+  const { brief } = refereeBrief({ ...refereeInput, findings: [finding(1, 'MAJOR a')], notes: new Map() });
+  expect(brief).toContain('except loom\'s own lines at its end, each a whole line in square brackets starting "[loom:"');
 });

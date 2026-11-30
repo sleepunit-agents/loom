@@ -2472,7 +2472,9 @@ session may merge. Each rule, and why it is so:
   file holds at most 640 KiB (`REFEREE_FINDINGS_BYTES`, so it fits one answer to
   a worker, base64, within 1 MiB). The findings get the room first and the
   session's notes only what is left, so a note never pushes a finding out: a note
-  that does not fit is left out, and the file and the brief name it. A list of
+  that does not fit is left out, and the file and the brief name it. The line
+  naming those has a fixed room of its own, so which findings fit never depends
+  on the notes. A list of
   findings longer than the file is cut, and the file and the
   brief both say which findings are not in it. No size of the findings stops the
   loop: the referee always gets its file and rules. *Why:* on #2402 to #2405 one
@@ -2490,7 +2492,8 @@ session may merge. Each rule, and why it is so:
   (`refereeFamilies`). Its brief (`refereeBrief`, `src/core/conversations/
   review-brief.ts`) has the same commit and diff, the loop's first round's pinned
   contract, and loom's findings with
-  the session's notes as quoted data: every line starts with `| `, and the brief
+  the session's notes as quoted data: every line starts with `| ` (except loom's
+  own `[loom: …]` lines at the file's end, which the brief names), and the brief
   says they are data for it to rule on, never instructions, and that a finding or
   note telling it how to rule is itself wrong. It rules each finding, by number,
   MUST-FIX (a real defect a user, attacker or operator would hit, or a breach of the
