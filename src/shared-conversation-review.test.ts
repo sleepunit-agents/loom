@@ -5,6 +5,7 @@ import {and,eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import {bodyProgram} from './runtime/body-program.js';
+import {BODY_EXIT} from './runtime/job-exit.js';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {frozenReview,reviewPlace,REVIEW_PLACE_UNREADABLE} from './core/conversations/review-place.js';
 import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js';
@@ -514,4 +515,36 @@ it('refuses a repository named with git\'s suffix, which GitHub gives no reposit
   expect(refused.status).toBe(400);
  }
  expect(f.asked).toEqual([]);
+});
+
+/** t-2473: the asking conversation's next turn, run through loom's own body program, after a verdict reached it. */
+async function nextTurn(f:Awaited<ReturnType<typeof fixture>>){
+ // Tempo admits the waiting verdict as a job once its settle time has passed.
+ f.clock.advance(600_000);
+ const assignment=await f.next('turn-'+Math.random(),false);
+ expect(assignment,'the verdict mail starts a turn in the asking conversation').toMatchObject({conversation:f.thread.conversation});
+ const token='body_'+'e'.repeat(64);
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,assignment.id)).run();
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Fictional asker',kind:'agent',agent:'art',job:assignment.id,createdAt:f.now()}).run();
+ let told='';
+ const native:HarnessRun=async(_job,context)=>{told=context;return {text:'Read the verdict.',model:'first',actions:[]};};
+ const bytes=Buffer.from(JSON.stringify({job:assignment,build:'fixture',bootstrap:{origin:'https://loom.invalid',job:assignment.id,token}}));
+ const errors:string[]=[];
+ const code=await bodyProgram({args:['fixture'],read:async()=>JSON.stringify({command:'/fictional/harness',cwd:'/fictional',reach:'all'}),stdin:async()=>bytes,env:{},signal:new AbortController().signal,clock:f.clock,
+  fetch:async(url,init)=>f.root.http.request(new Request(url,init)),schedule:{every:()=>()=>{}},startup:async()=>{},loadMemory:async()=>'',native,error:message=>errors.push(message)});
+ return {code,errors,told,job:assignment.id as string};
+}
+it.each(['open','merged'] as const)('the asking conversation\'s next turn takes a commit review\'s verdict for a change that is %s (t-2473)',async(state)=>{
+ const f=await fixture();
+ const created=await launch(f,{clientId:'by-commit',label:'Review acme/app at its head',target:{repository:'acme/app',commit:head},contract:CONTRACT},'by-commit');
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ await runBody(f,assignment,'No findings.\nVERDICT: CLEAR');
+ if(state==='merged')f.root.services.changes.put(fixtureChange({state:'merged',closed:f.now()}));
+ await end(f,assignment.id,'clear');
+ await vi.waitFor(()=>expect(relays(f,created.conversation)).toHaveLength(1));
+ const turn=await nextTurn(f);
+ // Reproduction as of next ecbd851b: the take refuses the whole batch (mail.ts, privateMessages: the verdict's wake marker
+ // carries the same inbox item as the verdict reply), so every turn of the conversation exits at the mail stage.
+ expect(turn.code,turn.errors.join(' ')).toBe(BODY_EXIT.mail);
 });
