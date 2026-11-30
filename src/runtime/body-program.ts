@@ -106,7 +106,19 @@ export async function bodyProgram(input: {
   const tell=(value:Parameters<NonNullable<typeof client>['status']>[0])=>client!.status(value).catch((error:unknown)=>{if(error instanceof BodyContactExpired)contactExpired=true;if(!first)unavailable=true;throw error;});
   const stopBeats=async()=>{cancel?.();cancel=undefined;await pending;};
   const nativeAbort = new AbortController(), signal = AbortSignal.any([jobSignal,nativeAbort.signal]);
-  const secrets = bodyStartupSecrets(input.env, {fetch:input.fetch,clock:input.clock,onJobEnded});
+  // loom's last failed answer to each of the body's requests, by path; an answer that later succeeds clears its path. A body
+  // that leaves at a stage of its own says why from these (job-failure.ts: loom-refused, loom-unreachable), never in words.
+  const loomFailures=new Map<string,JobFailure>();
+  const loomFetch:typeof fetch=async(url,init)=>{
+    const path=url instanceof Request?url.url:String(url);
+    try{
+      const response=await (input.fetch??fetch)(url,init);
+      loomFailures.delete(path);
+      if(!response.ok&&response.status>=100&&response.status<=599)loomFailures.set(path,{reason:'loom-refused',status:response.status});
+      return response;
+    }catch(error){loomFailures.delete(path);loomFailures.set(path,{reason:'loom-unreachable'});throw error;}
+  };
+  const secrets = bodyStartupSecrets(input.env, {fetch:loomFetch,clock:input.clock,onJobEnded});
   const erase = () => { bytes?.fill(0); eraseBootstrap(bootstrap); context.length = 0; incoming.length=0; };
   let retirement:Promise<void>|undefined;
   let measuredDelivery: Promise<unknown> | undefined;
@@ -132,7 +144,7 @@ export async function bodyProgram(input: {
     if (!input.native && harnessCannotRun(job.harness, job.run?.policy, plan.reach)) throw new Error();
     exit=BODY_EXIT.report;
     client = bodyConversationClient({ url: bootstrap.origin, token: parsed.bootstrap.token,
-      job: job.id, conversation: job.conversation, signal: jobSignal, onJobEnded, fetch: input.fetch, clock: input.clock });
+      job: job.id, conversation: job.conversation, signal: jobSignal, onJobEnded, fetch: loomFetch, clock: input.clock });
     let work='Preparing startup inputs',state:'working'|'waiting'='working',secretWaiting=false;
     let reporting:ReturnType<typeof tell>|undefined;
     const report=()=>reporting??(reporting=tell(secretWaiting&&state!=='waiting'?{state:'waiting',work:'Waiting for a Secret decision'}:{state,work}).finally(()=>{reporting=undefined;}));
@@ -166,7 +178,7 @@ export async function bodyProgram(input: {
     // loom also refuses a thread that is no one member's, or archived: that body keeps none either.
     const ownThread=job.venue==='loom'&&!!job.thread&&!job.review;
     if((bridge||ownThread)&&!hasGuest(job.run?.policy)){
-      sessionClient=bodyCommandClient({url:bootstrap.origin,token:parsed.bootstrap.token,signal:jobSignal,onJobEnded,fetch:input.fetch,clock:input.clock});
+      sessionClient=bodyCommandClient({url:bootstrap.origin,token:parsed.bootstrap.token,signal:jobSignal,onJobEnded,fetch:loomFetch,clock:input.clock});
       keeper=input.sessions??(input.native?undefined:bodySessions(sessionClient,job.harness,input.env));
     }
     let resume=await keeper?.take();
@@ -235,7 +247,7 @@ export async function bodyProgram(input: {
     // this body cannot answer, so it fails here, as mail, before anything else is loaded for it.
     if(bridge&&!incoming.length&&!placed)throw new Error();
     exit=BODY_EXIT.identity;
-    memoryClient=bodyCommandClient({url:bootstrap.origin,token:parsed.bootstrap.token,signal,onJobEnded,fetch:input.fetch,clock:input.clock});
+    memoryClient=bodyCommandClient({url:bootstrap.origin,token:parsed.bootstrap.token,signal,onJobEnded,fetch:loomFetch,clock:input.clock});
     if (journalDeliveries.length) {
       const result = await memoryClient.command('tempo.wakeLessons', {items:journalDeliveries}, randomUUID());
       // A worker can be upgraded before its coordinator during a rolling deployment.
@@ -346,7 +358,7 @@ export async function bodyProgram(input: {
       exit=BODY_EXIT.tools;
       // The last two are read by the tools server and by nothing else this is spread into: with the agent's name the
       // body is served the named tools a terminal has, and `identity` there knows what was handed over above (body-named-tools.ts).
-      const rootAccess={url:bootstrap.origin,token:parsed.bootstrap.token,signal,onJobEnded,clock:input.clock,fetch:input.fetch,agent:job.agent,identityHanded:!!memory};
+      const rootAccess={url:bootstrap.origin,token:parsed.bootstrap.token,signal,onJobEnded,clock:input.clock,fetch:loomFetch,agent:job.agent,identityHanded:!!memory};
       const houseShell=reach==='all'&&Object.hasOwn(input.env,BODY_OWN_HARNESS);
       programTools=bodyProgramTools({...rootAccess,...(frozen?{frozen:true}:{}),
         ...(houseShell&&hasFileTools(reach,policy)&&mayAttachNoteFile(deniedTools(policy))?{
@@ -546,7 +558,11 @@ export async function bodyProgram(input: {
     }
     // A report that failed is why the work was dropped, whichever stage was dropped.
     // The harness's reason goes with the harness's exit code, as one line that holds no words (job-failure.ts, failureLine).
-    const why=failed&&!unavailable&&exit===BODY_EXIT.harness?failureLine(failed):'';
+    // Any other stage, or a lost contact, says why too, so the job's row keeps a reason whatever stage it failed at (t-2473):
+    // loom's last failed answer, or the body's own check. A harness that gave no reason says none; loom keeps `unknown`.
+    const atHarness=!unavailable&&exit===BODY_EXIT.harness;
+    const reason=atHarness?failed:[...loomFailures.values()].at(-1)??{reason:unavailable?'loom-unreachable' as const:'body-error' as const};
+    const why=reason?failureLine(reason):'';
     input.error((contactExpired?BODY_CONTACT_MESSAGE+'\n':'Body stopped: invalid input or unavailable execution\n')+why); return unavailable?BODY_EXIT.contact:exit;
   }
   finally { await retire(); await measuredDelivery; if(!saved){try{keeper?.discard();}catch{}} sessionClient?.close(); client?.close(); input.signal.removeEventListener('abort', erase); }

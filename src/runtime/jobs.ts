@@ -22,7 +22,7 @@ import { BODY_EXIT, LOOM_EXIT, type WorkerExitBy } from './job-exit.js';
 import { claimedJobStates, jobUnended, unendedJobStates } from '../core/data/job-states.js';
 import { CONTACT_PROBE_MS, REPORT_MS, SILENCE_MS, WORKER_FAILURE_OBSERVATION_MS } from './silence.js';
 import { LOG_TAIL_MAX } from './log-tail.js';
-import { failsAgain, jobFailure, type JobFailure } from './job-failure.js';
+import { bodyExitFailure, failsAgain, jobFailure, type JobFailure } from './job-failure.js';
 import { limitHold } from './limit-hold.js';
 
 export type Job = typeof jobs.$inferSelect;
@@ -402,7 +402,9 @@ export class Jobs {
       // Work someone asked to stop is not run again because its body died before noticing.
       if (failed || unsettled) { const asked = this.endIfStopAsked(before, { exitCode }); if (asked) return { job: asked }; }
       // Checked again here, whoever calls: one of the fixed reasons with bounded detail, or nothing.
-      const said = failed && exitCode !== 0 && (exitBy === 'body' || exitBy === 'worker') ? jobFailure.safeParse(failure).data : undefined;
+      // A body that failed at a stage and said nothing of why still leaves a reason on the row (bodyExitFailure).
+      const said = failed && exitCode !== 0 && (exitBy === 'body' || exitBy === 'worker')
+        ? jobFailure.safeParse(failure).data ?? (exitBy === 'body' ? bodyExitFailure(exitCode) : undefined) : undefined;
       const { reason, ...detail } = said ?? { reason: null };
       // The hold reads the account's own windows and those of the model the attempt ran on (limit-hold.ts).
       const limitedUntil = limitHold(this.db, said, before.account, at, { model: before.model, series: seriesOf?.(before.model) }) ?? null;

@@ -213,7 +213,13 @@ means for the next attempt have one home, `src/runtime/job-failure.ts`.
 | `out-of-memory` | A signal ended the harness and the container's count of processes the memory killer ended (`memory.events`, `oom_kill`) rose during the run. Or a signal ended the body itself and the engine says `State.OOMKilled`, which the worker reads before it removes the container. |
 | `killed` | A signal ended the harness (the body says which) or the body (the worker says which), and the memory killer was not seen. |
 | `harness-crashed` | The harness left with a code other than 0 and said none of the above. |
-| `unknown` | The harness ended and nothing above could be read: for instance it left with 0 and no answer loom could vouch for. A job that failed at "body harness" with no reason on its row is shown as this too. |
+| `unknown` | The harness ended and nothing above could be read: for instance it left with 0 and no answer loom could vouch for. A body that failed at "body harness" and said no reason is kept as this. |
+| `loom-refused` | The body left at a stage of its own (any but "body harness") because loom answered one of its requests with a refusal or a failure; the detail is the HTTP status loom answered with. A take loom could not complete (the mail stage, exit 12) is this, with 503. |
+| `loom-unreachable` | The body left at a stage of its own, or ran out of contact (exit 20), because loom could not be reached or did not answer in time. Kept too for exit 20 when the body said nothing. |
+| `body-error` | The body left at a stage of its own and loom's answers were not why: its input, or a check of its own, failed. Kept too for a body that failed at any other stage of its own and said nothing (an older body, a worker that forwards no line). |
+
+Every failed exit of loom's body program leaves a reason on the row (`bodyExitFailure`,
+`Jobs.finish`), whatever stage it names, so a job whose container is gone still says why.
 
 #### An unknown failure says how it ended
 
