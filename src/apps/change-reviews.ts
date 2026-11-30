@@ -106,7 +106,7 @@ export function changeReviewStore(db: DataDatabase, now = () => new Date().toISO
     loop: Partial<Pick<Review, 'family' | 'critical' | 'major' | 'minor' | 'nit' | 'ruling' | 'openFindings'>> = {}) {
     db.update(rounds).set({ verdict, findings, completedAt: now(), ...loop }).where(and(eq(rounds.job, job), isNull(rounds.completedAt))).run();
   }
-  /** A later step finished before an older job. The stale decision belongs on that already-filed step. */
+  /** Attach the stale decision to the step it concerns, once its frozen result is filed. */
   function releaseFiledStop(job: string) {
     const prefix = RELEASED_REVIEW_STOP + '\n';
     db.update(rounds).set({findings: sql`${prefix} || ${rounds.findings}`})

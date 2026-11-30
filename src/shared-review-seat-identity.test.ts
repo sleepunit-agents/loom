@@ -204,7 +204,11 @@ it('files an owner approval for an oversized real referee payload and keeps both
  f.push();
  expect(f.root.services.approvals.get(answer.approval).state).toBe('withdrawn');
  expect(f.root.services.approvals.record(answer.approval).at(-1)?.note).toBe('#3 moved on. Nothing for you here.');
- expect((await (await f.ask({},'oversized-after-push')).json()).value).toMatchObject({kind:'review',commit:f.head()});
+ const checked=await round(f,{},'- MAJOR pump output is still wrong.\nVERDICT: BLOCKING','oversized-after-push');
+ expect(checked.receipt).toMatchObject({kind:'review',commit:f.head()});
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([
+  expect.objectContaining({target:`${change}@${f.head()}`,why:expect.stringContaining('replacement head')})]);
+ expect((await f.ask({},'another-cycle')).status).toBe(409);
  await mergeStillAsks(f,'oversized-new-head');
 });
 it('releases a manually withdrawn referee stop on the first new head read, even if the original head returns',async()=>{

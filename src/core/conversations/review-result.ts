@@ -91,7 +91,9 @@ async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Ste
   }
   const failed = `this round gave no verdict. Loom asks again only ${NONE_IN_A_ROW} times in a row and ${NONE_IN_ALL} times in all before the merge is an owner's approval.`;
   switch (next.kind) {
-    case 'pending': return { next: 'the other seat of this round is still running; loom tells you when it has ended.' };
+    case 'pending': return { next: steps.some(step => step.pending && step.step !== filing.step)
+      ? 'another round of this pull request is still running. Its completion will decide the next step.'
+      : 'the other seat of this round is still running; loom tells you when it has ended.' };
     case 'review': return { next: next.retry
       ? `${failed} Ask conversation.review again at the pull request's head${next.mustFix ? ', with the referee\'s MUST-FIX list as the contract' : ''}.`
       : next.mustFix
@@ -427,7 +429,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       if(snapshot!==undefined&&target.change&&loopSnapshot(target.change)!==snapshot)return;
       if(told?.approval&&target.change&&loop){
         try{
-          if(!decisionLoop||decisionLoop.step!==deciding?.step)throw new Error('The deciding review request is unavailable');
+          if(!decisionLoop||!deciding||decisionLoop.step!==deciding.step)throw new Error('The deciding review request is unavailable');
           fileLoopApproval(service,decisionCv,previous?reviewSession(db,decisionCv):session,decisionLoop,
             {change:target.change,head:deciding.head,...told.approval},briefChain(db,decisionCv.id));
         }
@@ -438,11 +440,10 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
         .onConflictDoUpdate({target:frozenReviewResults.job,set:{verdict,filedAt:at,answer:null}}).run();
       const line=ending.verdict==='NONE'?ending.reason:`VERDICT ${ending.verdict}.`+(counted?` Loom counted ${counted.critical} CRITICAL, ${counted.major} MAJOR, ${counted.minor} MINOR and ${counted.nit} NIT.`:'')+` ${FROZEN_FINDINGS_SEALED}`;
       // Reserve the first line for the coordinator even if a job's diagnostic text happens to begin with it.
-      const findings = told?.releaseStop && !previous ? RELEASED_REVIEW_STOP + '\n' + line
-        : line.startsWith(RELEASED_REVIEW_STOP) ? 'Review result: ' + line : line;
+      const findings = line.startsWith(RELEASED_REVIEW_STOP) ? 'Review result: ' + line : line;
       const store=changeReviewStore(db,service.now);
       store.fileFrozen(job.id,verdict,findings,kept);
-      if(told?.releaseStop && previous)store.releaseFiledStop(previous.job);
+      if(told?.releaseStop)store.releaseFiledStop(previous?.job ?? job.id);
       // A watch whose verdict can no longer be told never fires: it is stopped with the filing, not left standing.
       if(!relay&&thread)stopHandoffWatch(db,at,cv.id,'The review was filed, and its thread could not be told.');
       if(relay&&tell()){
