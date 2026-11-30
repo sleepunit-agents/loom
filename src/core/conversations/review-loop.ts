@@ -74,13 +74,6 @@ export function severityCounts(answer: string): Severity {
   return counts;
 }
 
-/** A round's count converges when its CRITICAL+MAJOR count is lower than the last round's and no new CRITICAL appears.
- * Loom does not match one finding's words to another's across rounds (the reviewers' words are sealed, and phrased
- * freely), so "a new CRITICAL" is a CRITICAL count higher than the last round's. The files findings cite tell the rest
- * (`trend`). */
-export function converging(previous: Severity, current: Severity): boolean {
-  return current.critical + current.major < previous.critical + previous.major && current.critical <= previous.critical;
-}
 
 /** Loom's churn measure (t-2483): what each CRITICAL or MAJOR finding of a round cites, as the change's own files, so
  * the next round can be told apart as the same problems whittled down or new ones each time. It is kept as a line of the
@@ -90,14 +83,15 @@ export function converging(previous: Severity, current: Severity): boolean {
 export const CITED_FILES = 'Files of the change its CRITICAL and MAJOR findings cite, one list a finding (loom\'s churn measure): ';
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The change's files a finding line cites: by its path in the repository (or the frozen copy's), or by its file name
- * alone when that name has an extension. A name that is the end of another directory's path (`lib/x.ts` for `src/x.ts`)
+ * alone when that name has an extension and is the name of exactly one of the change's files (a name several share is
+ * ambiguous, and cites none of them). A name that is the end of another directory's path (`lib/x.ts` for `src/x.ts`)
  * is not a citation of it. */
 export function citedFiles(line: string, paths: readonly string[]): string[] {
   const text = line.replaceAll('/review/tree/', '');
   const cites = (name: string) => new RegExp(`(?<![\\w./-])${escaped(name)}(?![\\w/-]|\\.\\w)`, 'u').test(text);
   return [...new Set(paths.filter(path => {
     const name = path.slice(path.lastIndexOf('/') + 1);
-    return cites(path) || name.includes('.') && cites(name);
+    return cites(path) || name.includes('.') && paths.filter(other => other.slice(other.lastIndexOf('/') + 1) === name).length === 1 && cites(name);
   }))].sort();
 }
 /** The cited files of each CRITICAL and MAJOR finding of an answer's finding lines, in order (citedFiles). */
@@ -115,8 +109,12 @@ export function readCited(findings: string | null | undefined): string[][] | und
     return Array.isArray(parsed) && parsed.every(one => Array.isArray(one) && one.every(path => typeof path === 'string')) ? parsed as string[][] : undefined;
   } catch { return; }
 }
-/** The paths of a change's files, as loom read them. */
-export function changePaths(db: DataDatabase, change: string): string[] {
+/** The paths of a change's files at `head`, as loom read them; undefined when the change's head is no longer `head`.
+ * Loom keeps one file list a change, the one read with its current head, so a review of a head the change has since
+ * moved from has no list of its own: its citations are unknown, never matched against another head's files. */
+export function changePaths(db: DataDatabase, change: string, head: string): string[] | undefined {
+  const current = db.select({ head: changes.headCommit }).from(changes).where(eq(changes.id, change)).get()?.head;
+  if (current !== head) return;
   return db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all().map(row => row.path);
 }
 
@@ -313,7 +311,8 @@ function counted(all: readonly Step[]): Next {
 /** How a review round moved from the rounds before it in its stretch (`earlier`, oldest first), by Jonathan's ruling
  * (2026-11-30, t-2483): rounds that keep finding the same problems and whittle them down are the loop working; rounds
  * that each find completely different problems are a reviewer primed to always find something.
- * - `dropping`: CRITICAL+MAJOR is lower than the round before's, with no new CRITICAL (`converging`).
+ * - `dropping`: CRITICAL+MAJOR is lower than the round before's, whatever its CRITICAL count did: fewer blocking
+ *   findings is the loop working, even when one of them is newly CRITICAL.
  * - `whittling`: not dropping, but at least half of its CRITICAL and MAJOR findings cite a file that the round before's
  *   findings cited (CITED_FILES).
  * - `churn`: not dropping, and more than half of them cite files only, none of which any earlier round's findings cited.
@@ -322,7 +321,8 @@ export type Trend = 'dropping' | 'whittling' | 'churn' | 'stalled';
 export function trend(earlier: readonly Pick<Step, 'severity' | 'cited'>[], current: Pick<Step, 'severity' | 'cited'>): Trend {
   const previous = earlier.at(-1);
   if (!previous) return 'stalled';
-  if (converging(previous.severity, current.severity)) return 'dropping';
+  const total = (severity: Severity) => severity.critical + severity.major;
+  if (total(current.severity) < total(previous.severity)) return 'dropping';
   const found = current.cited;
   if (!found?.length || !previous.cited) return 'stalled';
   const before = new Set(previous.cited.flat());

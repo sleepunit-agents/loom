@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { blockingCitations, carriesMigration, citedFiles, citedLine, CITED_FILES, converging, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { blockingCitations, carriesMigration, citedFiles, citedLine, CITED_FILES, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -94,12 +94,17 @@ describe('counting and convergence', () => {
   ])('reads the supported severity-first shape: %s', (answer, severity) => {
     expect(findingLines(answer)).toEqual(severity ? [{ severity, line: answer }] : []);
   });
-  it('converges only when CRITICAL+MAJOR falls and no new CRITICAL appears', () => {
-    expect(converging(sev(1, 3), sev(1, 1))).toBe(true);
-    expect(converging(sev(0, 3), sev(0, 3))).toBe(false);
-    expect(converging(sev(0, 3), sev(0, 4))).toBe(false);
-    // Fewer in all, but a CRITICAL where there was none: a new CRITICAL is not convergence.
-    expect(converging(sev(0, 4), sev(1, 0))).toBe(false);
+  it('drops when CRITICAL+MAJOR falls, whatever its CRITICAL count did (t-2483)', () => {
+    expect(trend([step(1, { severity: sev(1, 3) })], step(2, { severity: sev(1, 1) }))).toBe('dropping');
+    expect(trend([step(1, { severity: sev(0, 3) })], step(2, { severity: sev(0, 3) }))).toBe('stalled');
+    expect(trend([step(1, { severity: sev(0, 3) })], step(2, { severity: sev(0, 4) }))).toBe('stalled');
+    // Fewer in all, with a CRITICAL where there was none, and in a file no round cited: still dropping, another round.
+    const before = { severity: sev(0, 4), cited: [['a.ts'], ['a.ts'], ['a.ts'], ['a.ts']] };
+    expect(trend([step(1, before)], step(2, { severity: sev(1, 2), cited: [['z.ts'], ['z.ts'], ['z.ts']] }))).toBe('dropping');
+    expect(nextStep([step(1, before), step(2, { severity: sev(1, 2), cited: [['z.ts'], ['z.ts'], ['z.ts']] })])).toEqual({ kind: 'review', mustFix: false, retry: false });
+    const three = { severity: sev(0, 3), cited: [['a.ts'], ['a.ts'], ['a.ts']] };
+    expect(trend([step(1, three)], step(2, { severity: sev(1, 0), cited: [['z.ts']] }))).toBe('dropping');
+    expect(nextStep([step(1, three), step(2, { severity: sev(1, 0), cited: [['z.ts']] })]).kind).toBe('review');
   });
   it('reads a referee\'s ruling from the last line alone', () => {
     expect(replyRuling('- POLISH x\nVERDICT: SHIP')).toBe('SHIP');
@@ -275,8 +280,9 @@ describe('the churn measure (t-2483)', () => {
     expect(citedFiles('MAJOR: `src/core/conversations/review-loop.ts:74` miscounts.', paths)).toEqual(['src/core/conversations/review-loop.ts']);
     expect(citedFiles('MAJOR: /review/tree/src/core/conversations/handoff.ts:12 and review-loop.ts:9.', paths))
       .toEqual(['src/core/conversations/handoff.ts', 'src/core/conversations/review-loop.ts']);
-    // A bare file name two files share cites both; a path ending in another directory cites only that one.
-    expect(citedFiles('MAJOR: x.ts:3 is wrong.', paths)).toEqual(['lib/x.ts', 'src/x.ts']);
+    // A bare file name two files share is ambiguous and cites neither; a path ending in another directory cites only that one.
+    expect(citedFiles('MAJOR: x.ts:3 is wrong.', paths)).toEqual([]);
+    expect(citedFiles('MAJOR: x.ts:3 and handoff.ts:2 are wrong.', paths)).toEqual(['src/core/conversations/handoff.ts']);
     expect(citedFiles('MAJOR: src/x.ts:3 is wrong.', paths)).toEqual(['src/x.ts']);
     expect(citedFiles('MAJOR: other/x.ts:3 and x.tsx and handoff.tsx are wrong.', paths)).toEqual([]);
     // A name with no extension is cited only by its path.

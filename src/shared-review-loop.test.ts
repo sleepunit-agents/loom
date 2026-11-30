@@ -1,5 +1,6 @@
 import {approvalWatchId,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
-import {CITED_FILES,loopMergeAllowance} from './core/conversations/review-loop.js';
+import {CITED_FILES,loopMergeAllowance,loopSteps,nextStep} from './core/conversations/review-loop.js';
+import {QUOTA_WAIT_REASON} from './runtime/placement.js';
 import {roleRevision} from './runtime/work-roles.js';
 import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
@@ -495,6 +496,34 @@ it('records a failed usage reading while queued and reports it when the review w
  await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
 });
 
+it('waits up to 15 minutes for a family that is only out of quota, then places the round in the author\'s family (t-2483)',async()=>{
+ const f=await fixture();
+ const at=new Date(f.clock.now()).toISOString(),day=new Date(f.clock.now()+86400000).toISOString();
+ // Codex and Gemini are signed in on an account whose week is full; Claude, the author's family, on another with room.
+ f.db.update(s.modelAccounts).set({usageReadSucceeded:true,hasRoom:false}).where(eq(s.modelAccounts.id,'paid')).run();
+ f.db.update(s.modelAccountWindows).set({usage:1,usageReadAt:at}).where(eq(s.modelAccountWindows.account,'paid')).run();
+ f.db.update(s.modelAccountLogins).set({state:'signed-out'}).where(and(eq(s.modelAccountLogins.account,'paid'),eq(s.modelAccountLogins.harness,'claude'))).run();
+ f.db.insert(s.modelAccounts).values({id:'author-room',owner:'alice',provider:'openai',label:'Other subscription',hasRoom:true,usageReadSucceeded:true}).run();
+ f.db.insert(s.modelAccountWindows).values({account:'author-room',window:'week',usage:0.1,usageReadAt:at,resetsAt:day,durationMs:604800000}).run();
+ f.db.insert(s.modelAccountBoxes).values({account:'author-room',box:'box'}).run();
+ for(const one of ['claude','codex','agy'] as const)f.db.insert(s.modelAccountLogins).values({account:'author-room',box:'box',harness:one,place:'containers',state:one==='claude'?'signed-in':'signed-out',checkedAt:at,since:at,learnedFrom:'check'}).run();
+ const receipt=(await (await f.ask({},'busy-family')).json()).value;
+ const job=()=>f.db.select().from(s.jobs).where(eq(s.jobs.conversation,receipt.conversation)).get()!;
+ f.clock.advance(60_000);f.alive();
+ await f.next('busy-wait');
+ // Inside the bound: it waits for Codex, out of quota, never falling to the author's family.
+ expect(job()).toMatchObject({state:'queued'});
+ expect(job().placementDecision?.[0].reason).toBe(QUOTA_WAIT_REASON);
+ f.db.update(s.jobs).set({queuedAt:new Date(f.clock.now()-14*60_000).toISOString()}).where(eq(s.jobs.id,job().id)).run();
+ await f.next('busy-wait-14');
+ expect(job()).toMatchObject({state:'queued'});
+ // Past it: the first family that can run it now takes it, here the author's own.
+ f.db.update(s.jobs).set({queuedAt:new Date(f.clock.now()-15*60_000).toISOString()}).where(eq(s.jobs.id,job().id)).run();
+ const placed=await f.next('busy-placed');
+ expect(placed).toMatchObject({conversation:receipt.conversation,harness:'claude'});
+ expect(job()).toMatchObject({harness:'claude',account:'author-room'});
+});
+
 it.each([[['claude','codex','agy'],'agy'],[['claude','codex'],'claude']] as const)('gives a high tier two reviewers: a third family, else a fresh body of the author\'s family (%j signed in)',async(families,second)=>{
  const f=await fixture(families);
  const asked=await f.ownerAsk({tier:'high'},'high');
@@ -940,6 +969,23 @@ async function finalReview(f:F,reply:string,id:string){
  const finish=()=>f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-'+id);
  return {head,receipt,assignment,finish};
 }
+it('keeps no citations for a round whose reviewed head the change moved from before it was filed (t-2483)',async()=>{
+ const f=await fixture();
+ const first=await finalReview(f,blocking(2),'cited-current');
+ expect((await first.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,first.receipt.conversation)).toHaveLength(1));
+ const row=(job:string)=>f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,job)).get()!;
+ expect(row(first.assignment.id).findings.split('\n').at(-1)).toBe(CITED_FILES+'[["src/pump.ts"],["src/pump.ts"]]');
+ // The second round is placed at this head; a push (with another file list) lands before its answer is filed.
+ const moved=await finalReview(f,elsewhere(2),'cited-moved');
+ f.push({files:[{path:'src/other.ts',additions:1,deletions:0}]});
+ expect((await moved.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(row(moved.assignment.id).completedAt).not.toBeNull());
+ expect(row(moved.assignment.id).findings).not.toContain(CITED_FILES);
+ expect(row(moved.assignment.id).major).toBe(2);
+ // Its citations are unknown, so it is not churn: the loop asks another round, not a referee.
+ expect(nextStep(loopSteps(f.db,change)).kind).toBe('review');
+});
 const reportAgain=(f:F,job:string)=>reportReviewEnd(f.root.services.comms!,job,()=>true,write=>{f.root.writes.run(write);});
 
 it.each(['current','moved'] as const)('attributes out-of-order completion to the later review step when its head is %s',async state=>{

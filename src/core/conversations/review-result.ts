@@ -414,7 +414,9 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const counted=lines&&answer!==undefined?severityCounts(answer):undefined;
     // Loom's churn measure: which of the change's files each CRITICAL and MAJOR finding cites (review-loop.ts, CITED_FILES),
     // kept in loom's own line on the round, so the next step can tell whittling from churn without opening sealed words.
-    const cited=lines&&target.change?blockingCitations(lines,changePaths(db,target.change)):undefined;
+    // Matched against the reviewed head's files only: when the change has moved on, its citations are unknown.
+    const paths=lines&&target.change?changePaths(db,target.change,target.head):undefined;
+    const cited=lines&&paths?blockingCitations(lines,paths):undefined;
     // Its finding lines, sealed, so a referee is given them by loom and not by the session (review-loop.ts, heldFindings).
     // A SHIP filed as FIX keeps the findings its file left out as its MUST-FIX list, whatever lines the referee gave.
     const evidence=referee&&answer&&ending.verdict!=='NONE'

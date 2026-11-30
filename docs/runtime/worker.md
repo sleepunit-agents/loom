@@ -2443,9 +2443,9 @@ session may merge. Each rule, and why it is so:
   The counts are on the round (`critical`, `major`, `minor`,
   `nit`, schema 59) and in loom's own line ("Loom counted …"); the reviewer's words
   stay sealed as before. A step's count is the larger of its seats' for each
-  severity. A round converges when its CRITICAL+MAJOR count is lower than the last
-  round's and its CRITICAL count is not higher (`converging`); the rounds are also
-  compared by the files their findings cite (below, "Churn or whittling"). *Why:* the brief asks
+  severity. A round's count drops when its CRITICAL+MAJOR total is lower than the
+  last round's, whatever its CRITICAL count did; the rounds are also compared by
+  the files their findings cite (below, "Churn or whittling"). *Why:* the brief asks
   for findings in exactly that shape, so the count is a measure loom can take
   without reading meaning into the answer; Jonathan's ruling (2026-11-28, round 1)
   fixes the word rule, because a pattern that let `MAJOR-ish` through and missed
@@ -2456,13 +2456,18 @@ session may merge. Each rule, and why it is so:
 - **Churn or whittling** (`trend`, t-2483). When a round is filed, loom notes which
   of the change's own files (`change_files`, the paths it already holds unsealed)
   each CRITICAL and MAJOR finding cites, by its repository path, its frozen-copy
-  path, or its file name when that has an extension and no other directory precedes
-  it (`citedFiles`). The lists go in loom's own line on the round, after the counts
+  path, or its file name when that has an extension, no other directory precedes
+  it, and exactly one of the change's files has that name (a name several share
+  cites none of them) (`citedFiles`). Loom holds one file list a change, the one
+  read with its current head, so a round whose reviewed head the change has moved
+  from by the time it is filed keeps no line: its citations are unknown, never
+  matched against another head's files. The lists go in loom's own line on the round, after the counts
   (`Files of the change its CRITICAL and MAJOR findings cite, one list a finding
   (loom's churn measure): [["src/x.ts"],[]]`, `CITED_FILES`); nothing else of the
   reviewer's words, and no path that is not one of the change's files, is kept
   unsealed, and no schema changes. Against the round before it, a round is
-  *dropping* when its count fell (`converging`), *whittling* when it did not but at
+  *dropping* when its CRITICAL+MAJOR total fell (a CRITICAL where there was none
+  included), *whittling* when it did not but at
   least half of its CRITICAL and MAJOR findings cite a file the round before's cited,
   and *churn* when its count did not fall and more than half of them cite only files
   no earlier round of the stretch cited. A finding that cites none of the change's
