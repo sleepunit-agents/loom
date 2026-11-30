@@ -4,8 +4,8 @@ import { eq, notInArray, sql } from 'drizzle-orm';
 import { createDataSchema } from '../core/data/database.js';
 import { Conversations } from '../core/conversations/index.js';
 import { agents, members, projects, triggers, boxes, agentModels, agentRunSettings, conversations, inbox, jobNeeds, jobs, modelAccounts, modelAccountWindows, threads as threadRows } from '../core/data/schema.js';
-import { Jobs, QUEUE_DEADLINE_MS, agentMailAdmission } from './jobs.js';
-import { BODY_EXIT, LOOM_EXIT, exitStage } from './job-exit.js';
+import { Jobs, QUEUE_DEADLINE_MS, INPUT_RETRY_MS, agentMailAdmission } from './jobs.js';
+import { BODY_EXIT, LOOM_EXIT, WORKER_EXIT, exitStage } from './job-exit.js';
 import { LIMIT_HOLD_MAX_MS, RATE_LIMIT_HOLD_MS, USAGE_LIMIT_HOLD_MS } from './limit-hold.js';
 import { FakeClock } from '../core/clock.js';
 import { SettledInbox } from '../core/tempo/settle.js';
@@ -123,6 +123,24 @@ it('retries a failed start three times as new linked jobs, without retrying the 
   expect(f.runtime.admit(f.conversation.id)).toBeUndefined();
   f.tick(1); f.send();
   expect(f.runtime.admit(f.conversation.id)?.state).toBe('queued');
+});
+it('spreads the retries of a start that failed at the worker input stage over minutes, not seconds (t-2465)', () => {
+  const f = fixture(); f.send();
+  let job = f.runtime.admit(f.conversation.id)!;
+  for (let n = 0; n < 4; n++) {
+    expect(f.runtime.claim(job.id, 'worker')?.state).toBe('starting');
+    const result = f.runtime.finish(job.id, 'worker', WORKER_EXIT.input, 'Worker could not start the body: input', 'worker');
+    expect(result.job).toMatchObject({ state: 'failed', exitCode: WORKER_EXIT.input, exitBy: 'worker' });
+    if (n === 3) { expect(result.retry).toBeUndefined(); break; }
+    // Loom could not hand over credentials: every job shares that, so a retry seconds later fails the same way.
+    const wait = INPUT_RETRY_MS[n];
+    expect(wait).toBeGreaterThanOrEqual(30_000);
+    expect(result.retry).toMatchObject({ retryOf: job.id, state: 'queued', retryAt: new Date(Date.parse(f.now()) + wait).toISOString() });
+    f.tick(wait - 1); expect(f.runtime.claim(result.retry!.id, 'worker')).toBeUndefined();
+    f.tick(1); job = result.retry!;
+  }
+  // Three retries now cover minutes: a short stall is outlasted instead of spending every attempt.
+  expect(INPUT_RETRY_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(5 * 60_000);
 });
 it('tries a body that failed after starting again only for mail it left unconfirmed, and no more than the same three times', () => {
   const f = fixture(); f.send();

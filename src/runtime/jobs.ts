@@ -18,7 +18,7 @@ import { Conversations, lateMailWaits } from '../core/conversations/index.js';
 import { finishProgramFiring, logTrigger } from '../core/tempo/triggers.js';
 import type { AdmitInbox } from '../core/tempo/settle.js';
 import { wakePlaceTriggers } from '../core/tempo/tempo.js';
-import { BODY_EXIT, LOOM_EXIT, type WorkerExitBy } from './job-exit.js';
+import { BODY_EXIT, LOOM_EXIT, WORKER_EXIT, type WorkerExitBy } from './job-exit.js';
 import { claimedJobStates, jobUnended, unendedJobStates } from '../core/data/job-states.js';
 import { CONTACT_PROBE_MS, REPORT_MS, SILENCE_MS, WORKER_FAILURE_OBSERVATION_MS } from './silence.js';
 import { LOG_TAIL_MAX } from './log-tail.js';
@@ -35,6 +35,10 @@ export const JOB_RETRIES = 3;
  * silent most often lost loom itself, to a restart or an upgrade, so those retries are spread over a few
  * minutes: a schedule of seconds would spend every attempt before loom is back. */
 const START_RETRY_MS = [1_000, 2_000, 4_000], RUN_RETRY_MS = [5_000, 30_000, 120_000];
+/** A start that failed at the worker's input stage could not read its credentials from loom. That is loom's
+ * own trouble, shared by every job at once (t-2465: 24 failures in 40 minutes), and it is not over in seconds:
+ * its retries are spread over minutes so that they outlast a stall and are not spent in a tight loop. */
+export const INPUT_RETRY_MS = [30_000, 2 * 60_000, 5 * 60_000];
 /** How long a queued job waits for a machine, counted from when it could first be claimed (when it was
  * queued, or its retry time). Placement leaves a job queued while no allowed machine is reporting, no
  * account has room or no allowed harness can run it, and most of those pass: a machine wakes, a usage
@@ -415,7 +419,8 @@ export class Jobs {
       // The same job would fail the same way: its mail stays with it, as when a chain runs out of attempts.
       // A limit is tried again at the normal backoff: its account is held (limitedUntil, above), not the job.
       // The retry waits on that hold from the start, as placement will find it (heldUntil).
-      const retry = failsAgain(said) ? undefined : this.retry(before, at, -Infinity, limitedUntil);
+      const input = failed && exitBy === 'worker' && exitCode === WORKER_EXIT.input;
+      const retry = failsAgain(said) ? undefined : this.retry(before, at, -Infinity, limitedUntil, input);
       // Out of attempts: what this body left was not delivered, and says so like a failure's.
       if (unsettled && !retry) this.delivery(id, 'failed');
       return retry ? { job, retry } : { job };
@@ -423,7 +428,7 @@ export class Jobs {
   }
 
   /** Queue the next attempt of work whose last attempt ended with a reason to run again, if it has any left. */
-  private retry(before: Job, at: string, earliest = -Infinity, heldUntil: string | null = null): Job | undefined {
+  private retry(before: Job, at: string, earliest = -Infinity, heldUntil: string | null = null, input = false): Job | undefined {
     if (before.startedByKind === 'program' || reviewJob(this.db, before.id)) return undefined;
     const unconfirmed = and(eq(inbox.job, before.id), eq(inbox.state, 'waiting'));
     // Once a body has started, only mail it left unconfirmed is a reason to run again.
@@ -436,7 +441,7 @@ export class Jobs {
       if (depth >= JOB_RETRIES) return undefined;
     }
     const { id: _id, ...snapshot } = before;
-    const backoff = (before.state === 'starting' ? START_RETRY_MS : RUN_RETRY_MS)[depth];
+    const backoff = (input ? INPUT_RETRY_MS : before.state === 'starting' ? START_RETRY_MS : RUN_RETRY_MS)[depth];
     const retryAt = new Date(Math.max(earliest, Date.parse(at) + backoff)).toISOString();
     const retry = this.db.insert(jobs).values({ ...snapshot, brief: this.keepText(before) ? before.brief : '', id: `job-${randomUUID()}`, state: 'queued', box: null, account: null, harness: null,
       placementDecision: null, signInBlocked: false, retryOf: before.id, retryAt, queuedAt: at,

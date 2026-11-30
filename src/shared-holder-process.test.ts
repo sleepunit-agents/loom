@@ -18,7 +18,7 @@ it('kills and joins the original process after a lost ready deadline without ado
  const {parent}=holderChannelPair(),clock=new FakeClock();let killed!:()=>void;const signalled=new Promise<void>(yes=>{killed=yes;});const kill=vi.fn(()=>{parent.disconnect();killed();return true;});Object.assign(parent,{kill});vi.mocked(fork).mockReturnValue(parent as unknown as ReturnType<typeof fork>);
  const pending=startSharedHolder('/private/home/secret-holder',clock),failure=expect(pending).rejects.toThrow('unavailable');clock.advance(5000);await signalled;let settled=false;void pending.catch(()=>{settled=true;});await Promise.resolve();expect(settled).toBe(false);parent.emit('close',null,'SIGKILL');await failure;expect(kill).toHaveBeenCalledWith('SIGKILL');expect(fork).toHaveBeenCalledOnce();
 });
-it('retires the original owner on an unexpected post-ready exit and refuses all later IO',async()=>{
+it('retires the original owner on an unexpected post-ready exit and refuses IO until a new child may start',async()=>{
  const {parent,child}=holderChannelPair(),clock=new FakeClock();Object.assign(parent,{kill:vi.fn()});vi.mocked(fork).mockReturnValue(parent as unknown as ReturnType<typeof fork>);
  const starting=startSharedHolder('/private/home/secret-holder',clock);child.send({op:'ready',key:Buffer.alloc(32,3)},()=>{});const owner=await starting;
  parent.emit('close',1,null);await expect(owner.source.read('TOKEN')).rejects.toThrow('unavailable');await expect(owner.close()).rejects.toThrow('unavailable');expect(owner.fingerprintKey.every(byte=>byte===0)).toBe(true);expect(fork).toHaveBeenCalledOnce();
@@ -46,6 +46,8 @@ it('starts a fresh holder after a read outlives its deadline, so reads come back
  vi.mocked(fork).mockImplementation((()=>{
   const pair=holderChannelPair();pairs.push(pair);
   Object.assign(pair.parent,{kill:vi.fn(()=>true)});
+  // Every child after the first answers its reads.
+  if(pairs.length>1)pair.child.on('message',(raw:{seq:number;op:string})=>{if(raw.op==='read')pair.child.send({op:'result',seq:raw.seq,ok:true,value:Buffer.from('value-bytes')},()=>{});});
   queueMicrotask(()=>pair.child.send({op:'ready',key:Buffer.alloc(32,3)},()=>{}));
   return pair.parent as unknown as ReturnType<typeof fork>;
  }) as unknown as typeof fork);
@@ -58,7 +60,6 @@ it('starts a fresh holder after a read outlives its deadline, so reads come back
  // The stall has passed. The next read is served, by a new child, with no restart of loom.
  clock.advance(1000);
  const served=owner.source.read('TOKEN');
- await vi.waitFor(()=>expect(fork).toHaveBeenCalledTimes(2));
- pairs[1].child.on('message',(raw:{seq:number;op:string})=>{if(raw.op==='read')pairs[1].child.send({op:'result',seq:raw.seq,ok:true,value:Buffer.from('value-bytes')},()=>{});});
  expect(Buffer.from(await served).toString()).toBe('value-bytes');
+ expect(fork).toHaveBeenCalledTimes(2);
 });

@@ -2,7 +2,7 @@ import {testProgramPin} from './runtime/pinned-program.fixture.js';
 import {reviewPlace} from './core/conversations/review-place.js';
 import {DataLive} from './core/data/live.js';
 import {httpWorkerControl} from './runtime/worker-http.js';
-import {SecretPrivateInputs} from './pieces/secrets/private-inputs.js';
+import {SecretPrivateInputs,SECRET_SOURCE_NOTICE,SECRET_SOURCE_NOTICE_AFTER} from './pieces/secrets/private-inputs.js';
 import {privateSecretClient} from './pieces/secrets/private-client.js';
 import Database from 'better-sqlite3';
 import {createHash,randomUUID} from 'node:crypto';
@@ -387,4 +387,60 @@ it('a frozen review\'s worker, through its real secret client and this door, is 
  // A frozen job's worker confirms only its two fetches: a use id of any other attempt of the same job is refused.
  expect((await f.post('confirm',{use:secretUseId('art','build','startup:API_TOKEN'),job:'build'},raw.runner)).status).toBe(403);
  expect(f.client.serialize().includes(Buffer.from('FORGE_FETCH_VALUE'))).toBe(false);
+});
+
+/** t-2465: a source that failed, or outlived its deadline, never kept the engine failed; each failed use says why
+ * in the log, without the value; and a run of source failures raises one notice for the owners, settled when
+ * reads come back. */
+function flakySource(f:ReturnType<typeof fixture>){
+ const plan:('fail'|'hang'|'ok')[]=[];
+ const read=vi.fn(async(_name:string):Promise<Uint8Array>=>{const next=plan.shift()??'ok';if(next==='fail')throw Error('holder stalled');if(next==='hang')return new Promise<Uint8Array>(()=>{});return Buffer.from('PRIVATE_SOURCE_VALUE');});
+ const lines:string[]=[];
+ const engine=new SecretPrivateInputs(f.db,f.clock,{read},write=>f.root.writes.run(write).value,{note:line=>lines.push(line)});clean.push(()=>engine.close());
+ let n=0;
+ const use=async()=>{const attempt='flaky:'+(++n);const pending=engine.dispatch({job:'body',secret:'TOKEN',attempt,standing:()=>true},()=>true,(_id,bytes)=>Buffer.from(bytes).toString());
+  // Let the read start, then pass its deadline: a hanging read fails there and nowhere later.
+  for(let i=0;i<20;i++)await Promise.resolve();f.clock.advance(5000);
+  return pending.then(value=>({ok:true as const,value}),()=>({ok:false as const}));};
+ const notices=()=>f.db.select().from(inbox).where(eq(inbox.source,'notice')).all().filter(row=>row.sourceId?.startsWith(SECRET_SOURCE_NOTICE));
+ return {plan,read,lines,use,notices};
+}
+it('reads come back after a source fails once and after one outlives its deadline, without a new engine',async()=>{
+ const f=fixture();f.grant();const s=flakySource(f);
+ s.plan.push('fail');expect(await s.use()).toEqual({ok:false});
+ s.plan.push('hang');expect(await s.use()).toEqual({ok:false});
+ expect(await s.use()).toEqual({ok:true,value:'PRIVATE_SOURCE_VALUE'});
+ expect(s.read).toHaveBeenCalledTimes(3);
+ expect(f.db.select({state:secretUses.state}).from(secretUses).all().map(row=>row.state).sort()).toEqual(['failed','failed','started']);
+});
+it('logs why each use failed, never the value',async()=>{
+ const f=fixture();f.grant();const s=flakySource(f);
+ s.plan.push('fail','hang');await s.use();await s.use();await s.use();
+ expect(s.lines.filter(line=>line.includes('failed:')).map(line=>line.replace(/use-input-[a-f0-9]+/,'USE'))).toEqual([
+  'loom: secret use USE of TOKEN for job body failed: source-failed',
+  'loom: secret use USE of TOKEN for job body failed: deadline',
+ ]);
+ expect(s.lines.join('\n')).not.toContain('PRIVATE_SOURCE_VALUE');
+ // A refusal before any read says why too.
+ const none=new SecretPrivateInputs(f.db,f.clock,undefined,write=>f.root.writes.run(write).value,{note:line=>s.lines.push(line)});clean.push(()=>none.close());
+ await expect(none.dispatch({job:'body',secret:'TOKEN',attempt:'none',standing:()=>true},()=>true,()=>undefined)).rejects.toThrow('unavailable');
+ expect(s.lines.at(-1)).toBe('loom: secret use (none) of TOKEN for job body failed: no-source');
+});
+it('a run of source failures raises one notice for the owners, settled when a read comes back',async()=>{
+ const f=fixture();f.grant();const s=flakySource(f);
+ for(let i=1;i<SECRET_SOURCE_NOTICE_AFTER;i++){s.plan.push(i%2?'fail':'hang');await s.use();}
+ expect(s.notices()).toEqual([]);
+ s.plan.push('fail','fail','hang');await s.use();await s.use();await s.use();
+ expect(s.notices()).toMatchObject([{to:'owner',toKind:'person',state:'waiting',words:"Jobs can't read their credentials"}]);
+ expect(s.notices()[0].why).not.toContain('PRIVATE_SOURCE_VALUE');
+ expect(await s.use()).toMatchObject({ok:true});
+ expect(s.notices()).toMatchObject([{state:'resolved'}]);
+ // The next outage is news again.
+ s.plan.push('fail','fail','fail');await s.use();await s.use();await s.use();
+ expect(s.notices().filter(row=>row.state==='waiting')).toHaveLength(1);expect(s.notices()).toHaveLength(2);
+});
+it('a grant refusal is not a source failure and raises no notice',async()=>{
+ const f=fixture();const s=flakySource(f);
+ for(let i=0;i<SECRET_SOURCE_NOTICE_AFTER+1;i++)expect(await s.use()).toEqual({ok:false});
+ expect(s.read).not.toHaveBeenCalled();expect(s.notices()).toEqual([]);expect(s.lines.at(-1)).toMatch(/failed: denied$/);
 });
