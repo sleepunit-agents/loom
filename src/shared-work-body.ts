@@ -18,9 +18,8 @@ import {sharedSharing} from './shared-sharing.js';
 import {readsRepository} from './apps/changes.js';
 import {MESSAGE_WORDS_MAX} from './core/conversations/words.js';
 import {loopMergeRule} from './core/conversations/review-loop.js';
-import {onward,setApprovalWatch} from './core/conversations/wakes.js';
 import {requestInstall} from './core/conversations/install-watch.js';
-import {jobMemberChain,ownerWoken} from './shared-place-mail.js';
+import {jobMemberChain,ownerWoken,watchBodyApproval} from './shared-place-mail.js';
 /** The scope approvals.rule names when the review loop, not a standing rule, answers a merge. */
 export const LOOP_SCOPE='review-loop';
 
@@ -99,9 +98,8 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
    const row=loop?service.request(request):requestApprovalWithRules(db,service,rules,request,'literalShell' in input);
    if(loop?.tier==='do'&&binding.change&&target&&context.member&&lastApprovalAnswer(db,context.agent,input.kind,input.target)?.event!=='deny')
     changeAnswers(db,service).answer({change:binding.change.id,head:target.head,approval:row.id,member:context.member,allow:true,basis:LOOP_ALLOWANCE,automatic:true});
-   const state=service.get(row.id).state;
-   const chain=state==='pending'&&bound?jobMemberChain(db,bound):undefined;
-   if(chain&&bound)setApprovalWatch(db,new Date(ctx.now).toISOString(),bound.cv,row.id,onward(chain,bound.cv.id));
+   const card=service.get(row.id),state=card.state;
+   watchBodyApproval(db,new Date(ctx.now).toISOString(),bound,card);
    if(binding.change&&state==='allowed')ctx.changed('changes',binding.change.id);
    ctx.changed('approvals',row.id);return {id:row.id,state};
   },

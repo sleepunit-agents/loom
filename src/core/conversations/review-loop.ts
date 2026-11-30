@@ -160,7 +160,8 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   const pull = db.select({head: changes.headCommit}).from(changes).where(eq(changes.id, change)).get();
   let start = 0;
   for (const [i, step] of ordered.entries()) {
-    // If the head moved before a stopping verdict arrived, there was never an actionable card to withdraw.
+    // Card filing and round completion share a transaction. If filing failed, the round remains pending
+    // and nextStep cannot return approval. A completed stopping verdict without a card crossed a head read.
     const next = ordered[i + 1];
     const moved = evidence.get(step.step) ?? ((!filing || !!next) && step.head !== (next?.head ?? pull?.head));
     if (oversized.has(step.step) || moved && nextStep(ordered.slice(start, i + 1)).kind === 'approval') {
@@ -407,7 +408,7 @@ export const FINDINGS_EXPIRED = (step: number) => `Loom no longer holds the find
  * them, never leave one out. `filing`: the round being filed now, whose lines are not stored yet. */
 export async function heldFindings(db: DataDatabase, key: WordsKey, change: string, now: string, steps: readonly Step[] = loopSteps(db, change),
   filing?: { job: string; family: string | null; lines: readonly string[] }): Promise<{ findings: HeldFinding[]; expired: string[] }> {
-  const clear = Math.max(0, ...steps.filter(step => step.released || step.outcome === 'CLEAR' || step.outcome === 'SHIP').map(step => step.step));
+  const clear = Math.max(0, ...steps.filter(step => step.outcome === 'CLEAR' || step.outcome === 'SHIP').map(step => step.step));
   const rows = db.select({ job: rounds.job, step: rounds.step, family: rounds.family, verdict: rounds.verdict, completedAt: rounds.completedAt, openFindings: rounds.openFindings })
     .from(rounds).where(and(eq(rounds.change, change), eq(rounds.kind, 'review'))).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
   const findings: HeldFinding[] = [], expired: string[] = [];

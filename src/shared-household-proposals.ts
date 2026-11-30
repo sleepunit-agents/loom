@@ -65,6 +65,7 @@ import {measuringValues} from './core/measuring/change.js';
 import {SETTLE_SECONDS_MAX,QUIET_DAYS_MAX} from './core/tempo/volume.js';
 import type {MeasuringSettings} from './core/measuring/index.js';
 import {endBrowser} from './core/signin/shared-browser.js';
+import {watchBodyApproval} from './shared-place-mail.js';
 import type {conversationBodyScope} from './core/conversations/body-scope.js';
 import {OperationError,type Operations} from './core/operations/index.js';
 import {ASKED_FROM_TERMINAL,type approvalService,type Approval} from './apps/approvals.js';
@@ -654,6 +655,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
      if(ctx.viewer.kind==='member'&&!cardAgent)throw new OperationError('invalid','Choose a live agent for this card');
      const card=ctx.viewer.kind==='member'?file(service,cardAgent!,raw,undefined,ctx.viewer.id)
       :file(service,ctx.viewer.id,raw,where,undefined,ctx.viewer.kind==='agent'?ctx.viewer.atTerminalOf:undefined);
+     watchBodyApproval(db,new Date(ctx.now).toISOString(),current?.(ctx.viewer),card);
      ctx.changed('approvals',card.id);ctx.changed('inbox',card.id);return{id:card.id,state:card.state};
     },
    });

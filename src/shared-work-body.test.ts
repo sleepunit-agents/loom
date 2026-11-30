@@ -364,3 +364,42 @@ it('keeps the decision readable after a member stops the approval watch', async 
  expect(receipt).toMatchObject({state:'done', job:null, conversation:f.thread.conversation, why:'Wait for inspection.'});
  expect(f.db.select().from(s.inbox).where(eq(s.inbox.source,'trigger')).all()).toHaveLength(0);
 });
+
+it('returns the watched card and the distinct owner decision when a denial overrides an allowance before delivery',async()=>{
+ const f=await fixture();
+ await f.send('Ask before merging.','start-override');
+ const id=await f.ask(), laterTarget=change+'@'+'b'.repeat(40);
+ const svc=f.root.services.approvals, at=new Date(f.clock.now()+1000).toISOString();
+ f.db.update(s.members).set({role:'owner'}).where(eq(s.members.id,'alice')).run();
+ const tempo=f.root.services.tempo;
+ tempo.triggers.pause('art');
+ expect((await f.call('answer',{id,answer:'allow'},'original-allow',raw.member)).status).toBe(200);
+ tempo.sources.approval(id);
+ f.clock.advance(1000);
+ const later=svc.request({...request,target:laterTarget,agent:'art',actingFor:'alice',askedFrom:f.thread.conversation,conversation:f.thread.conversation,member:'alice',project:'pond'});
+ expect((await f.call('answer',{id:later.id,answer:'deny'},'later-denial',f.owner)).status).toBe(200);
+ expect(svc.get(id)).toMatchObject({overriddenBy:later.id,decidedBy:'alice'});
+ tempo.sources.recover();
+ tempo.triggers.resume('art');
+ const mail=f.db.select().from(s.inbox).where(eq(s.inbox.source,'trigger')).all();
+ expect(mail).toHaveLength(1);
+ const words=mail[0].words!;
+ expect(JSON.parse(words.slice(words.indexOf('{'),-1))).toEqual({approval:id,kind:'merge',target:request.target,state:'denied',answer:'overridden',
+  decision:{id:later.id,target:laterTarget,answer:'deny',answeredBy:'pat',answeredAt:at}});
+ const marker=f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()!;
+ expect(JSON.parse(marker.tool!)).toMatchObject({approval:id,outcome:'overridden',answeredBy:'pat'});
+});
+
+it('wakes the body that proposed a household change when the owner answers its card', async () => {
+ const f = await fixture();
+ await f.send('Ask the owner to change the retention setting.', 'settings');
+ const response = await f.root.http.request('/api/household/propose', {
+  method:'POST', headers:{authorization:'Bearer '+raw.body,'content-type':'application/json'},
+  body:JSON.stringify({id:'propose',input:{change:'settings',input:{commsDays:7},why:'Requested here'}}),
+ });
+ const filed = await response.json();
+ expect(filed).toMatchObject({ok:true,value:{state:'pending'}});
+ const id = filed.value.id;
+ expect((await f.call('answer',{id,answer:'deny'},'decline-settings',f.owner)).status).toBe(200);
+ expect(f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()?.inboxItem).toEqual(expect.any(String));
+});

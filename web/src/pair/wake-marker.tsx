@@ -11,6 +11,7 @@ export function wakeWhat(w: CommsWake): string {
   switch (w.event) {
     case 'approval': {
       const action = w.approvalKind === 'merge' && w.change ? 'merging ' + pull : 'the request' + (w.change ? ' for ' + pull : '');
+      if (w.outcome === 'overridden') return (w.answeredBy ?? 'The owner') + '’s denial overrode the earlier allowance for ' + action;
       return (w.answeredBy ?? 'The owner') + (w.outcome === 'allow' ? ' allowed ' : ' denied ') + action;
     }
     case 'merged': case 'closed': return pull + ' ' + w.event;

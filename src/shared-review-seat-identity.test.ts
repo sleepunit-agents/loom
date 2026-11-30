@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import {heldFindings} from './core/conversations/review-loop.js';
 import {fileLoopApproval} from './core/conversations/review-result.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
@@ -212,7 +213,10 @@ it('releases a manually withdrawn referee stop on the first new head read, even 
  f.root.writes.run(()=>f.root.services.approvals.withdraw(approval,'art'));
  expect((await f.ask({},'after-manual-withdrawal')).status).toBe(409);
  const original=f.head();
+ const beforePush=await heldFindings(f.db,f.key,change,f.now());
+ expect(beforePush.findings.map(row=>row.step)).toEqual([...Array(12).fill(1),...Array(12).fill(2)]);
  f.push();
+ expect(await heldFindings(f.db,f.key,change,f.now())).toEqual(beforePush);
  const moved=f.root.services.approvals.record(approval);
  expect(moved.filter(row=>row.event==='withdraw').map(row=>row.note)).toEqual(['','#3 moved on. Nothing for you here.']);
  f.put(fixtureChange({head:{id:f.head(),ref:'art/t1781-fix'},files}));

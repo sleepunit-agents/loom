@@ -2651,6 +2651,7 @@ result with no watch behind it cannot start one.
 
 - *An approval it asked the owner to decide.* File the card with
   `approvals.request`. Chat can explain the decision and its consequences.
+  For a household change, use its existing proposal operation to file the card.
   The owner answers on the card. For a pending request on a member’s chain,
   loom watches `approval:<id>` once. A review-loop request for that chain
   takes the same path. On an answer, the conversation receives the decision,

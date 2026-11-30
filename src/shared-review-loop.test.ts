@@ -900,6 +900,25 @@ it.each(['migration','no-verdict','second-fix'] as const)('records the review wi
  expect((await next.json()).value).toMatchObject({conversation:expect.any(String),commit:f.head()});
 });
 
+it('keeps review admission pending after a failed stopping-card write, even after a new head is read',async()=>{
+ const f=await fixture();
+ await round(f,{},'No verdict.','failed-none-first');
+ const final=await finalReview(f,'Still no verdict.','failed-none-final');
+ f.db.$client.exec("CREATE TEMP TRIGGER reject_stop BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT, 'fixture stop filing failed'); END");
+ expect((await final.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,'review:'+final.receipt.conversation+':approval-failed')).get()).toBeDefined());
+ f.push();
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,final.assignment.id)).get()).toMatchObject({completedAt:null});
+ expect(f.db.select().from(s.frozenReviewResults).where(eq(s.frozenReviewResults.job,final.assignment.id)).get()).toMatchObject({filedAt:null});
+ const blocked=await f.ask({},'before-filing-retry');
+ expect(blocked.status).toBe(409);
+ expect(await blocked.text()).toContain('still running');
+ f.db.$client.exec('DROP TRIGGER reject_stop');
+ await reportAgain(f,final.assignment.id);
+ expect((await (await f.ask({},'after-filing-retry')).json()).value).toMatchObject({kind:'review',commit:f.head()});
+});
+
 it('reports approval filing failure truthfully and retries the still-pending result exactly once',async()=>{
  const f=await fixture();
  f.put(fixtureChange({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]}));
@@ -1068,4 +1087,40 @@ it.each(['deliver','stopped','capped'] as const)('continues a later build-end wa
  expect(final).toMatchObject({onWord:'alice',onWordKind:'member'});
  f.db.update(s.inbox).set({state:'taken',job:'job'}).where(eq(s.inbox.id,final.id)).run();
  expect(await rule('final-wake')).toBe('do');
+});
+
+it('wakes a build on a later member message passed in a coordinator session note',async()=>{
+ const f=await fixture(), db=f.db;
+ const initial=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
+ const brief=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',fromKind:'agent',fromId:'art',source:'handoff',
+  sourceId:JSON.stringify(['job','build-t1781']),words:await sealHandoff(f.key,'Build the pump',f.now(),7),
+  ...chainColumns({chain:[f.thread.conversation],startedAt:initial.at},'alice')});
+ db.update(s.inbox).set({state:'done'}).where(eq(s.inbox.id,brief.id)).run();
+ await f.send('Ask me before inspecting the pump.','fresh-instruction');
+ const fresh=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.state,'waiting'),eq(s.inbox.source,'thread'))).get()!;
+ expect(fresh.at).not.toBe(initial.at);
+ f.clock.advance(60_000);
+ const coordinator=db.select().from(s.jobs).where(and(eq(s.jobs.conversation,f.thread.conversation),eq(s.jobs.state,'queued'))).get()!;
+ const token='body_'+'f'.repeat(64);
+ db.update(s.jobs).set({state:'running',box:'box',heardAt:f.now()}).where(eq(s.jobs.id,coordinator.id)).run();
+ db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Later coordinator',kind:'agent',agent:'art',job:coordinator.id,createdAt:f.now()}).run();
+ const sent=await f.op('conversation.sessionNote',{conversation:f.build,words:'Ask before inspecting the pump.'},'fresh-note',token);
+ expect(sent.status,JSON.stringify(sent.body)).toBe(200);
+ const item=db.select().from(s.inbox).where(eq(s.inbox.id,String(sent.body.value?.item))).get()!;
+ expect(item.chainStartedAt).toBe(fresh.at);
+ db.update(s.inbox).set({state:'taken',job:'build-job'}).where(eq(s.inbox.id,item.id)).run();
+ const request={kind:'command',target:'inspect-pump',what:'Inspect pump',why:'Before release',ask:'Inspect?',ifYes:'Inspect it',ifNo:'Wait'};
+ db.update(s.inbox).set({sourceId:'ordinary-note'}).where(eq(s.inbox.id,item.id)).run();
+ const ordinary=await f.op('approvals.request',request,'ordinary-mail');
+ expect(ordinary.status).toBe(200);
+ expect(db.select().from(s.triggers).where(eq(s.triggers.id,approvalWatchId(String(ordinary.body.value!.id)))).get()).toBeUndefined();
+ db.update(s.inbox).set({sourceId:item.sourceId}).where(eq(s.inbox.id,item.id)).run();
+ const asked=await f.op('approvals.request',request,'fresh-card');
+ expect(asked.status).toBe(200);
+ const id=String(asked.body.value!.id);
+ const answer=await f.op('approvals.answer',{id,answer:'allow'},'owner-allows-fresh',bodyCredentials.member);
+ expect(answer.status,JSON.stringify(answer.body)).toBe(200);
+ const wake=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.build),eq(s.inbox.source,'trigger'))).get();
+ expect(wake).toMatchObject({chainStartedAt:fresh.at,onWord:'alice',chain:JSON.stringify([f.thread.conversation,f.build])});
+ expect(db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()).toMatchObject({thread:f.thread.id,inboxItem:wake!.id});
 });
