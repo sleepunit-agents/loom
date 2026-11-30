@@ -5,7 +5,7 @@ import { approvals, approvalRecord, changeReviewRounds, changes, conversations, 
 import { firedOutside, logTrigger, recordWatch } from '../tempo/triggers.js';
 import { OperationError } from '../operations/index.js';
 import { Conversations } from './index.js';
-import { cappedWords, chainColumns, drawWake, logWoke, onward, recordTriggerChain, triggerChain, wakeHeld, type Chain } from './wakes.js';
+import { cappedWords, chainColumns, logCapped, drawWake, logWoke, onward, recordTriggerChain, triggerChain, wakeHeld, type Chain } from './wakes.js';
 import { askedFrom, heldBuild, loopSteps, loopMergeAllowance, ownChange } from './review-loop.js';
 import { sessionPulls } from './wakes.js';
 import { lastChangeAnswer, LOOP_ALLOWANCE } from '../../apps/approval-answer.js';
@@ -111,6 +111,7 @@ export function reportInstall(db: DataDatabase, r: InstallRequest, status: strin
     const item = held ? undefined : mail.send({conversation:r.conversation,toKind:'agent',to:r.agent,member:r.member,agent:r.agent,
       project:r.project,fromKind:'schedule',fromId:r.id,source:'trigger',sourceId:r.id,words,...chainColumns(chain!,r.member),refs:[change]});
     if (item) logWoke(db,at,r.id,item.id);
+    if (held === 'capped') logCapped(db,at,r.id);
     if (held === 'capped') mail.send({toKind:'person',to:r.member,source:'notice',sourceId:r.id,fromKind:'unknown',words:cappedWords(r.conversation,'the install result')+' '+words});
     drawWake(db,at,r.conversation,{event:'install',number:r.number,change,outcome:status,trigger:r.id,
       ...(item?{word:r.member,chainAt:chain!.startedAt,links:chain!.chain.length}:{held})},item?.id??null,false);

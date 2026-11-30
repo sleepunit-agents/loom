@@ -465,6 +465,41 @@ it('holds a watched pull request\'s wake past the hourly cap: no mail, no turn, 
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
 });
 
+it('keeps the loop stopped past the hour once the cap has held a wake, until the member writes there (t-2459)',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7 and #8 end, and carry on.','start');
+ addPump7(f,{});
+ const at=()=>new Date(f.clock.now()).toISOString(),PUMP8='github:fictional/pump#8';
+ f.db.insert(s.changes).values({id:PUMP8,repository:'fictional/pump',number:8,title:'Pump docs',body:'',url:'https://example.invalid/8',state:'open',draft:false,authorLogin:'art',project:'pond',agent:'art',
+  branch:'b8',headCommit:'d'.repeat(40),baseBranch:'next',checks:'running',review:'not_required',mergeable:'yes',waitingOn:'ci',openedAt:at(),updatedAt:at()}).run();
+ const set7=await setChangeWatch(f,'watch-cap-7');
+ expect(set7.status,await set7.clone().text()).toBe(200);
+ const set8=await f.root.http.request('/api/tempo/set',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.body},body:JSON.stringify({id:'watch-cap-8',input:{
+  ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:'+PUMP8,lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Wake when #8 ends',instructions:'',conversation:f.thread.conversation}})});
+ expect(set8.status,await set8.clone().text()).toBe(200);
+ const id8=(await set8.json()).value.id as string,tempo=f.root.services.tempo;
+ const wakeMail=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'trigger'))).all();
+ priorWakes(f,WAKES_PER_HOUR);
+ // #7 merges past the cap: held, and the member is told nothing runs until they write.
+ f.db.update(s.changes).set({state:'merged',checks:'passing'}).where(eq(s.changes.id,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakeMail()).toHaveLength(0);
+ // An hour later the count has room again, but the member has not written: #8's end is held too, not mail on their word.
+ f.clock.advance(61*60_000);
+ expect(wakesInHour(f.db,f.thread.conversation,at())).toBe(0);
+ f.db.update(s.changes).set({state:'merged',checks:'passing'}).where(eq(s.changes.id,PUMP8)).run();
+ tempo.sources.changeEnd(PUMP8);tempo.triggers.tick();
+ expect(wakeMail()).toHaveLength(0);
+ expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,f.thread.conversation),eq(s.turns.kind,'wake'))).all()).toHaveLength(0);
+ expect(markers(f).map(wakeFacts).find(facts=>facts?.trigger===id8)).toMatchObject({event:'merged',held:'capped'});
+ const chain={chain:[f.thread.conversation],startedAt:memberMessage(f).at};
+ expect(wakeHeld(f.db,f.thread.conversation,at(),chain)).toBe('capped');
+ // The member writes there: the stop is lifted, and a wake has room again.
+ f.clock.advance(1000);
+ await f.send('Carry on.','again');
+ expect(wakeHeld(f.db,f.thread.conversation,at(),chain)).toBeUndefined();
+});
+
 it('refuses a watch on a pull request that has merged or closed already',async()=>{
  const f=await bodyFixture(clean);
  await f.send('Tell me when #7 is done.','start');
