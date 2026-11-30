@@ -914,7 +914,7 @@ it('writes a day in milliseconds once', () => {
 
 it('keeps the reasons a job may fail for, and the words said for each, in one place', async () => {
   const { FAILED_REASONS, FAILURE_LIMITS, FAILURE_SIGNALS, jobFailure } = await import('./runtime/job-failure.js');
-  expect(FAILED_REASONS).toEqual(['usage-limit', 'rate-limited', 'overloaded', 'api-error', 'context-too-large', 'max-turns', 'output-limit', 'timed-out', 'sign-in-needed', 'out-of-memory', 'killed', 'harness-crashed', 'unknown']);
+  expect(FAILED_REASONS).toEqual(['usage-limit', 'rate-limited', 'overloaded', 'api-error', 'context-too-large', 'max-turns', 'output-limit', 'timed-out', 'sign-in-needed', 'out-of-memory', 'killed', 'harness-crashed', 'unknown', 'loom-refused', 'loom-unreachable', 'body-error']);
   expect(FAILURE_LIMITS).toEqual(['stream-idle', 'output-close']); expect(FAILURE_SIGNALS).toContain('SIGKILL');
   // After the reason and its few numbers, how an `unknown` failure ended: counts, choices from the lists here, and yes or no.
   expect(Object.keys(jobFailure.shape).sort()).toEqual(['compacted', 'events', 'exitCode', 'finalText', 'isError', 'limit', 'numTurns', 'partialLine', 'quietMs', 'reason', 'refusal', 'resetsAt', 'result', 'resultEmpty',

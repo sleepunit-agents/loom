@@ -6,7 +6,8 @@ import { createDataSchema } from '../data/database.js';
 import { agents, household, inbox, inboxRefs, jobs, members, messages } from '../data/schema.js';
 import { wordsKey } from '../../pieces/comms/crypto.js';
 import { CommsMessages } from './messages.js';
-import { ConversationMail } from './mail.js';
+import { ConversationMail, MAIL_UNREADABLE, MAIL_WORDS_UNREADABLE } from './mail.js';
+import { sealHandoff } from './handoff-words.js';
 import { Conversations, lateMailWaits } from './index.js';
 
 const clients: Database.Database[] = [];
@@ -129,13 +130,74 @@ it('does not decrypt or claim muted mail and rejects preparation inside a transa
   await expect(pending).rejects.toThrow('outside a transaction');
 });
 
-it('rejects a malformed private reference, failed decryption, and a stale confirmation without taking mail', async () => {
-  const { db, key, comms, thread, mail, send } = await fixture();
+it('sets aside a private item whose message is not where it says, with a note its member sees, and hands over the rest (t-2473)', async () => {
+  const { db, comms, thread, mail, send, plain } = await fixture();
   const message = await send('Private');
   const other = await comms.send({ thread: thread.id, sender: 'art', kind: 'reply', words: 'A different valid message' });
   db.update(inbox).set({ messageSeq: other.seq }).where(eq(inbox.id, message.inboxItem!)).run();
-  await expect(mail.prepareTake(thread.conversation, 'job-1')).rejects.toThrow('reference differs');
-  db.update(inbox).set({ messageSeq: message.seq }).where(eq(inbox.id, message.inboxItem!)).run();
+  const after = await send('Later private words'), trigger = plain('Trigger');
+  const result = db.transaction(await mail.prepareTake(thread.conversation, 'job-1'));
+  // The rest of the conversation's mail is handed over; the bad item is not, and never will be.
+  expect(result.map(row => [row.item.id, row.words])).toEqual([[after.inboxItem, 'Later private words'], [trigger.id, 'Trigger']]);
+  expect(comms.threads.conversations.item(message.inboxItem!)).toMatchObject({ state: 'resolved', resolution: MAIL_UNREADABLE });
+  const notice = db.select().from(inbox).where(eq(inbox.sourceId, 'mail-set-aside:' + message.inboxItem)).get();
+  expect(notice).toMatchObject({ toKind: 'person', to: 'jonathan', source: 'notice', words: MAIL_UNREADABLE, state: 'waiting' });
+  expect(db.select().from(inboxRefs).where(eq(inboxRefs.item, notice!.id)).all().map(row => row.ref)).toEqual([thread.conversation]);
+  // Taking again is the same take: nothing new is set aside or told.
+  expect(db.transaction(await mail.prepareTake(thread.conversation, 'job-1')).map(row => row.item.id)).toEqual([after.inboxItem, trigger.id]);
+  expect(db.select().from(inbox).where(eq(inbox.source, 'notice')).all()).toHaveLength(1);
+});
+
+it('sets aside an item this job already holds from an earlier attempt the same way', async () => {
+  const { db, comms, thread, mail, send } = await fixture();
+  const message = await send('Private');
+  db.transaction(await mail.prepareTake(thread.conversation, 'job-1'));
+  expect(comms.threads.conversations.item(message.inboxItem!)).toMatchObject({ state: 'taken', job: 'job-1' });
+  db.update(messages).set({ inboxItem: null }).where(eq(messages.inboxItem, message.inboxItem!)).run();
+  expect(db.transaction(await mail.prepareTake(thread.conversation, 'job-1'))).toEqual([]);
+  expect(comms.threads.conversations.item(message.inboxItem!)).toMatchObject({ state: 'resolved', resolution: MAIL_UNREADABLE });
+});
+
+it('sets aside an item whose words the working household key cannot open, and hands over the rest (t-2473)', async () => {
+  const { db, key, comms, thread, send, plain } = await fixture();
+  const corrupt = await send('Private'), after = await send('Later private words'), trigger = plain('Trigger');
+  db.update(messages).set({ words: Buffer.from('not age ciphertext') }).where(eq(messages.inboxItem, corrupt.inboxItem!)).run();
+  const mail = new ConversationMail(new CommsMessages(db, key, comms.now));
+  const result = db.transaction(await mail.prepareTake(thread.conversation, 'job-1'));
+  expect(result.map(row => [row.item.id, row.words])).toEqual([[after.inboxItem, 'Later private words'], [trigger.id, 'Trigger']]);
+  expect(comms.threads.conversations.item(corrupt.inboxItem!)).toMatchObject({ state: 'resolved', resolution: MAIL_WORDS_UNREADABLE });
+  expect(db.select().from(inbox).where(eq(inbox.sourceId, 'mail-set-aside:' + corrupt.inboxItem)).get()).toMatchObject({ toKind: 'person', words: MAIL_WORDS_UNREADABLE });
+});
+
+it('sets aside a lone unopenable item when the key opens words stored before it, and nothing with a key that opens none of them (t-2473)', async () => {
+  const { db, key, comms, thread, send } = await fixture();
+  // A line loom stored and sealed earlier, which is no mail: the agent's own reply.
+  await comms.send({ thread: thread.id, sender: 'art', kind: 'reply', words: 'Earlier sealed words' });
+  const corrupt = await send('Private');
+  db.update(messages).set({ words: Buffer.from('not age ciphertext') }).where(eq(messages.inboxItem, corrupt.inboxItem!)).run();
+  // A different working key: a fresh value it seals it opens, and nothing loom stored. Nothing is set aside.
+  const wrong = new ConversationMail(new CommsMessages(db, wordsKey(await generateX25519Identity()), comms.now));
+  await expect(wrong.prepareTake(thread.conversation, 'job-1')).rejects.toThrow();
+  expect(comms.threads.conversations.item(corrupt.inboxItem!).state).toBe('waiting');
+  // The household's own key opens the earlier line: the lone corrupt item is its own fault.
+  expect(db.transaction(await new ConversationMail(new CommsMessages(db, key, comms.now)).prepareTake(thread.conversation, 'job-1'))).toEqual([]);
+  expect(comms.threads.conversations.item(corrupt.inboxItem!)).toMatchObject({ state: 'resolved', resolution: MAIL_WORDS_UNREADABLE });
+});
+
+it('sets aside a sealed handoff whose envelope does not parse, whatever the key, and hands over the rest (t-2473)', async () => {
+  const { db, key, comms, thread, plain } = await fixture();
+  const brief = comms.threads.conversations.send({ conversation: thread.conversation, toKind: 'agent', to: 'art', source: 'handoff', fromKind: 'agent', fromId: 'art',
+    words: await sealHandoff(key, 'Fictional brief', comms.now(), 14) });
+  db.update(inbox).set({ words: 'loom:handoff:v1:{not json' }).where(eq(inbox.id, brief.id)).run();
+  const trigger = plain('Trigger');
+  const result = db.transaction(await new ConversationMail(comms).prepareTake(thread.conversation, 'job-1'));
+  expect(result.map(row => [row.item.id, row.words])).toEqual([[trigger.id, 'Trigger']]);
+  expect(comms.threads.conversations.item(brief.id)).toMatchObject({ state: 'resolved', resolution: MAIL_WORDS_UNREADABLE });
+});
+
+it('rejects failed decryption and a stale confirmation without taking mail', async () => {
+  const { db, key, comms, thread, mail, send } = await fixture();
+  const message = await send('Private');
   const broken = new ConversationMail(new CommsMessages(db, { ...key, open: async () => { throw new Error('Decrypt failed'); } }, comms.now));
   await expect(broken.prepareTake(thread.conversation, 'job-1')).rejects.toThrow('Decrypt failed');
   expect(comms.threads.conversations.item(message.inboxItem!).state).toBe('waiting');

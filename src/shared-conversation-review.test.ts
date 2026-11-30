@@ -1,10 +1,13 @@
 /** Frozen reviews (conversation.review) through the real Root, dispatcher, worker door and body program. Every repository,
  * commit, person and word here is fictional. */
 import {afterEach,expect,it,vi} from 'vitest';
+import {randomBytes} from 'node:crypto';
 import {and,eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import {bodyProgram} from './runtime/body-program.js';
+import {ConversationMail} from './core/conversations/mail.js';
+import {BODY_EXIT} from './runtime/job-exit.js';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {frozenReview,reviewPlace,REVIEW_PLACE_UNREADABLE} from './core/conversations/review-place.js';
 import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js';
@@ -18,7 +21,9 @@ import {FROZEN_REVIEW_CALLS,FROZEN_REVIEW_REPLY} from './core/conversations/revi
 import {handoffWatchId,wakeFacts} from './core/conversations/wakes.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
-afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
+/** What the fictional forge says of the pull request beyond the fixture's: a test may merge it. */
+let forge:Partial<Parameters<typeof fixtureChange>[0]>={};
+afterEach(async()=>{forge={};for(const close of clean.splice(0).reverse())await close();});
 const head='a'.repeat(40),base='b'.repeat(40),change='github:acme/app#3';
 const AUTHOR_THREAD='AUTHOR THREAD REASONING: the fix is safe because the pump never stalls.';
 const AUTHOR_DESCRIPTION='AUTHOR PR DESCRIPTION: I chose a doubled rate after a long session.';
@@ -28,7 +33,7 @@ const role={agent:'art',id:'review',description:'Review the supplied change for 
 async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:string,head:string,branch?:string)=>Promise<string>=async()=>base){
  const asked:(string|undefined)[][]=[];
  const f=await bodyFixture(clean,{workRoles:[role],modelRoles:()=>[{model:'first',provider:'openai',harness:'claude',series:'first'},{model:'reviewer',provider:'openai',harness,series:'reviewer'}],
-  changes:{read:async()=>[fixtureChange({body:AUTHOR_DESCRIPTION,files:[{path:'src/pump.ts',additions:1,deletions:1}]})],reviewBindings:{acme:'github-acme'},reviewBase:async(...args)=>{asked.push(args);return readBase(...args);}}});
+  changes:{read:async()=>[fixtureChange({body:AUTHOR_DESCRIPTION,files:[{path:'src/pump.ts',additions:1,deletions:1}],...forge})],reviewBindings:{acme:'github-acme'},reviewBase:async(...args)=>{asked.push(args);return readBase(...args);}}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
  db.insert(s.agentModels).values([{agent:'art',model:'first',position:0},{agent:'art',model:'reviewer',position:1}]).run();
  db.insert(s.agentRunSettings).values({agent:'art',houseRepository:'repo',houseFile:'Housefile',houseBranch:'next',nestedContainers:false,gpu:false}).run();
@@ -514,4 +519,76 @@ it('refuses a repository named with git\'s suffix, which GitHub gives no reposit
   expect(refused.status).toBe(400);
  }
  expect(f.asked).toEqual([]);
+});
+
+/** t-2473: the asking conversation's next turn, run through loom's own body program, after a verdict reached it. */
+async function nextTurn(f:Awaited<ReturnType<typeof fixture>>){
+ // Tempo admits the waiting verdict as a job once its settle time has passed.
+ f.clock.advance(600_000);
+ const assignment=await f.next('turn-'+Math.random(),false);
+ expect(assignment,'the verdict mail starts a turn in the asking conversation').toMatchObject({conversation:f.thread.conversation});
+ const token='body_'+randomBytes(32).toString('hex');
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,assignment.id)).run();
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Fictional asker '+assignment.id,kind:'agent',agent:'art',job:assignment.id,createdAt:f.now()}).run();
+ let told='';
+ const native:HarnessRun=async(_job,context)=>{told=context;return {text:'Read the verdict.',model:'first',actions:[]};};
+ const bytes=Buffer.from(JSON.stringify({job:assignment,build:'fixture',bootstrap:{origin:'https://loom.invalid',job:assignment.id,token}}));
+ const errors:string[]=[];
+ const code=await bodyProgram({args:['fixture'],read:async()=>JSON.stringify({command:'/fictional/harness',cwd:'/fictional',reach:'all'}),stdin:async()=>bytes,env:{},signal:new AbortController().signal,clock:f.clock,
+  fetch:async(url,init)=>f.root.http.request(new Request(url,init)),schedule:{every:()=>()=>{}},startup:async()=>{},loadMemory:async()=>'',native,error:message=>errors.push(message)});
+ return {code,errors,told,job:assignment.id as string};
+}
+it.each(['open','merged'] as const)('the asking conversation\'s next turn takes a commit review\'s verdict for a change that is %s (t-2473)',async(state)=>{
+ const f=await fixture();
+ const created=await launch(f,{clientId:'by-commit',label:'Review acme/app at its head',target:{repository:'acme/app',commit:head},contract:CONTRACT},'by-commit');
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ await runBody(f,assignment,'No findings.\nVERDICT: CLEAR');
+ await end(f,assignment.id,'clear');
+ await vi.waitFor(()=>expect(relays(f,created.conversation)).toHaveLength(1));
+ // Merged before the verdict is taken, as loom's poll records it (#2407 merged before its two verdicts arrived).
+ if(state==='merged'){forge={state:'merged',closed:f.now()};f.db.update(s.changes).set({state:'merged'}).where(eq(s.changes.id,change)).run();}
+ const verdict=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).get()!;
+ // The wake's marker names the same inbox item as the verdict it woke with; the item carries the verdict, not the marker.
+ expect(f.db.select({kind:s.messages.kind}).from(s.messages).where(eq(s.messages.inboxItem,verdict.id)).all().map(row=>row.kind).sort()).toEqual(['notice','reply']);
+ const turn=await nextTurn(f);
+ // As of next ecbd851b the take refused the whole batch over that marker, and every later turn exited at the mail
+ // stage (BODY_EXIT.mail). Now the turn runs either way.
+ expect(turn.code,turn.errors.join(' ')).toBe(0);
+ expect(f.db.select().from(s.jobs).where(eq(s.jobs.id,turn.job)).get()?.exitCode).not.toBe(BODY_EXIT.mail);
+ if(state==='open'){
+  // A review the conversation asked for is real work: its verdict reaches the body.
+  expect(turn.told).toContain(`Frozen review of acme/app@${head.slice(0,12)}: VERDICT CLEAR.`);
+  expect(f.root.services.conversations.item(verdict.id).state).toBe('done');
+ }else{
+  // A verdict for a pull request that has merged asks nothing: settled with loom's note, where the member sees it.
+  const note=`The review of acme/app#3 at ${head.slice(0,12)} arrived after it merged; nothing to act on.`;
+  expect(turn.told).toBe('');
+  expect(f.root.services.conversations.item(verdict.id)).toMatchObject({state:'resolved',resolution:note});
+  expect(f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,'mail-set-aside:'+verdict.id)).get()).toMatchObject({toKind:'person',to:'alice',source:'notice',words:note});
+ }
+ // And the conversation goes on: the member's next message is a turn like any other.
+ await f.send('And the next thing?','after-verdict');
+ const after=await nextTurn(f);
+ expect(after.code,after.errors.join(' ')).toBe(0);
+ expect(after.told).toContain('And the next thing?');
+});
+
+it('settles a verdict whose pull request merges while the take is being prepared, in the take\'s own write (t-2473)',async()=>{
+ const f=await fixture();
+ const created=await launch(f,{clientId:'by-commit',label:'Review acme/app at its head',target:{repository:'acme/app',commit:head},contract:CONTRACT},'by-commit');
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ await runBody(f,assignment,'No findings.\nVERDICT: CLEAR');
+ await end(f,assignment.id,'clear');
+ await vi.waitFor(()=>expect(relays(f,created.conversation)).toHaveLength(1));
+ f.clock.advance(600_000);
+ const turn=await f.next('race',false);
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,turn.id)).run();
+ const verdict=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'handoff'))).get()!;
+ const commit=await new ConversationMail(f.root.services.comms!).prepareTake(f.thread.conversation,turn.id);
+ // Merged after the words were opened and before the take is written.
+ f.db.update(s.changes).set({state:'merged'}).where(eq(s.changes.id,change)).run();
+ expect(f.root.writes.run(commit).value).toEqual([]);
+ expect(f.root.services.conversations.item(verdict.id)).toMatchObject({state:'resolved',resolution:`The review of acme/app#3 at ${head.slice(0,12)} arrived after it merged; nothing to act on.`});
 });
