@@ -2,7 +2,7 @@
  * notification and provenance adapters; none is derived from operation input. */
 import { randomUUID } from 'node:crypto';
 import { loomWatchRefusal, recordWatchChain } from './shared-place-triggers.js';
-import { NO_OWNER_TO_ASK, SCHEDULE_ASKED, applyPlaceSchedule, asking, continueComeBack, heldRefusal, ownersFirst, placeFiring, partRewordRefusal, placeCrowded, privateRewordRefusal, wordRefusal, placeTriggerAsker, type PlaceScheduleAsk } from './shared-place-triggers.js';
+import { NO_OWNER_TO_ASK, SCHEDULE_ASKED, applyPlaceSchedule, asking, continueComeBack, heldRefusal, ownersFirst, placeFiring, placeObserves, partRewordRefusal, placeCrowded, privateRewordRefusal, wordRefusal, placeTriggerAsker, type PlaceScheduleAsk } from './shared-place-triggers.js';
 import { named } from './shared-place-mail.js';
 import { OperationError } from './core/operations/index.js';
 import { jobMemberChain, jobWord } from './shared-place-mail.js';
@@ -91,6 +91,7 @@ export function installSharedTempo(db: DataDatabase, clock: Clock, writes: DataW
         return jobStore.admitProgram(trigger, conversation.id, words);
       },
       placeFiring: (trigger, at, occurrence) => placeFiring(db, trigger, at, occurrence),
+      placeObserves: trigger => placeObserves(db, trigger),
       worksFor(trigger) {
         if (trigger.member === null || trigger.toKind !== 'agent') return undefined;
         const sharing = sharedSharing(db), member = isHouseholdOwner({ kind: 'member', id: trigger.member }, sharing) ? undefined : trigger.member;

@@ -38,6 +38,10 @@ export interface TempoOptions {
      * drawn once the mail is written (with the mail's id) or, for a wake that is `held`, with none: a held wake sends no
      * mail, so no turn runs. */
     chain?: { chain: string[]; startedAt: string }; held?: true; drew?(item: string | null, at: string): void };
+  /** For a trigger that names a conversation, asked before an event it watches is logged: why it may no longer see that
+   * event (its member has lost the record it watches) and whom to tell, or nothing. The trigger is then stopped with no
+   * event recorded (TriggerEffects.observes). */
+  placeObserves?(trigger: Trigger): { stop: string; tell: string[] } | undefined;
   /** Read Changes' persisted occurrence revision during source recovery. */
   changeRevision?(id: string): string | undefined;
   /** Publish committed table changes to the generated query subscriptions. */
@@ -93,6 +97,13 @@ export function createTempo(db: DataDatabase, clock: Clock, options: TempoOption
       const conversation = opened?.id;
       options.conversations.send({ toKind: t.toKind!, to: t.to!, conversation, source: 'trigger', sourceId: occurrence,
         fromKind: 'schedule', fromId: t.owner ?? undefined, member: t.toKind === 'person' ? t.to! : member, words, project: t.project, agent: t.toKind === 'agent' ? t.to! : undefined, refs: [t.id] });
+    },
+    observes(t) {
+      const how = t.conversation ? options.placeObserves?.(t) : undefined;
+      if (!how) return undefined;
+      for (const member of how.tell) options.conversations.send({ toKind: 'person', to: member, member, source: 'notice', sourceId: `place-trigger-stopped:${t.id}:unread`, fromKind: 'schedule',
+        words: `A schedule was stopped and did not fire: ${how.stop}. Its note, in the words of whoever set it and not loom's: ${JSON.stringify(t.note)}`, refs: [t.id] });
+      return how.stop;
     },
     program: options.program,
     operation(name, t, occurrence) {

@@ -334,6 +334,15 @@ export function recordWatchChain(db: DataDatabase, now: string, work: Work | und
   // The end the pull request already has is no wake: only an end after this write is (wakes.ts, recordChangeBaseline).
   if (trigger.watches?.startsWith('change-end:')) recordChangeBaseline(db, now, trigger.id, trigger.watches.slice('change-end:'.length));
 }
+/** Asked before Tempo logs an event of a watch into a member's private loom conversation: a member who no longer reads
+ * what it watches is told it stopped, and the event (a job's end time and state, a pull request's outcome) is never
+ * written to the trigger's log, which the member reads with the trigger (t-2466). The firing checks again (loomFiring). */
+export function placeObserves(db: DataDatabase, trigger: Trigger): { stop: string; tell: string[] } | undefined {
+  if (!trigger.conversation || (trigger.sourceKind !== 'job' && trigger.sourceKind !== 'pull-request')) return undefined;
+  const cv = db.select({ venue: conversations.venue, member: conversations.member, agent: conversations.agent }).from(conversations).where(eq(conversations.id, trigger.conversation)).get();
+  if (cv?.venue !== 'loom' || !cv.member) return undefined;
+  return watchReadable(db, addressee(cv.member), trigger.sourceKind, trigger.watches) ? undefined : { stop: 'its member no longer reads what it watches', tell: [cv.member] };
+}
 /** The end of a watched job, read from the firing's own event id (core/tempo/sources.ts, job: `["job", id, endedAt, state]`)
  * and held to the record: the job it names, ended then and in that state. Nothing for an event loom did not write. */
 function jobEndOf(db: DataDatabase, trigger: Trigger, occurrence: string) {

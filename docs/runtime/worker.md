@@ -2705,7 +2705,9 @@ result with no watch behind it cannot start one.
   for a role handoff or a review. What it watches must be a record the conversation's member
   reads themself: the door judges it as theirs, so a watch set on an owner's chain, where the
   body has the agent's reach, watches nothing the member could not. It is judged again when it
-  fires: if the member no longer reads the record by then, the watch stops and wakes nothing. That trigger fires once, when the pull request merges or
+  fires: if the member no longer reads the record by then, the watch stops and wakes nothing,
+  and the member is told it stopped. It is stopped before the end is logged, so the trigger's
+  log, which the member reads with the trigger, holds nothing of how the record ended. That trigger fires once, when the pull request merges or
   closes or its checks finish *after the watch is set*. An end the pull request already has
   when the watch is set (green checks at its head, say) is kept as the watch's `baseline` in
   its log, and the engine treats it as seen. Checks of `none` (no CI has reported yet) are no

@@ -9,6 +9,7 @@ import {wakeFacts} from './core/conversations/wakes.js';
 import {mergeTargetFor} from './apps/merge-target.js';
 import {canonicalWatch} from './core/tempo/triggers.js';
 import {handoffWatchId,setHandoffWatch} from './core/conversations/wakes.js';
+import {LOOM_WATCH_OWN_JOB_REFUSAL} from './shared-place-triggers.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
@@ -60,9 +61,13 @@ it('lets Art set a pull-request watch from a chain turn, named as owner/repo#n: 
  expect(first).toHaveLength(1);
  expect(first[0].words).toContain('the checks of the pull request fictional/pump#7 you watch finished');
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
- // That wake is a turn on the member's chain: it sets the next watch, and the merge wakes it again.
- f.db.update(s.inbox).set({job:'job'}).where(eq(s.inbox.id,first[0].id)).run();
- const again=await post(f,'/api/tempo/set','watch-7-again',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7));
+ // That wake is a turn on the member's chain: a fresh job whose only input is that wake (no message of the member's)
+ // sets the next watch, and the merge wakes it again.
+ f.db.update(s.jobs).set({state:'done',endedAt:at(f)}).where(eq(s.jobs.id,'job')).run();
+ const woken=bodyFor(f,'woken-job',f.thread.conversation,'w');
+ f.db.update(s.inbox).set({job:'woken-job'}).where(eq(s.inbox.id,first[0].id)).run();
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.job,'woken-job')).all().map(item=>item.id)).toEqual([first[0].id]);
+ const again=await post(f,'/api/tempo/set','watch-7-again',watch(f.thread.conversation,'pull-request','change-end:'+PUMP7),woken);
  expect(again.status,await again.clone().text()).toBe(200);
  const id2=(await again.json()).value.id as string;
  f.db.update(s.changes).set({state:'merged',closedAt:at(f)}).where(eq(s.changes.id,PUMP7)).run();
@@ -88,6 +93,37 @@ it('wakes nobody when the member can no longer read what the watch names by the 
  tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
  expect(wakes(f,f.thread.conversation)).toHaveLength(0);
  expect(markers(f,f.thread.id)).toEqual([]);
+ // Stopped before the end was logged: the trigger's log, which alice reads with it, holds nothing of how #7 ended.
+ const id=(await set.json()).value.id as string;
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'stopped',enabled:false});
+ const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all();
+ expect(log.map(row=>row.event).filter(event=>event!=='chain'&&event!=='baseline')).toEqual(['set','stopped']);
+ expect(log.find(row=>row.event==='stopped')?.note).toBe('its member no longer reads what it watches');
+ expect(JSON.stringify(log)).not.toContain('merged');
+ // alice is told it stopped, and why.
+ expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.to,'alice'),eq(s.inbox.source,'notice'))).all().map(item=>item.words).join('\n')).toContain('its member no longer reads what it watches');
+});
+
+it('logs no end of a watched job the member has lost by the time it ends',async()=>{
+ const f=await bodyFixture(clean);
+ const other=f.root.services.comms!.threads.open({member:'alice',agent:'art',project:'pond',title:'Other work'});
+ bodyFor(f,'other-job',other.conversation,'o');
+ await f.send('Tell me when the other job is done.','start');
+ const set=await post(f,'/api/tempo/set','watch-job',watch(f.thread.conversation,'job','job:other-job'));
+ expect(set.status,await set.clone().text()).toBe(200);
+ const id=(await set.json()).value.id as string;
+ // The job moves to bob's private conversation, which alice does not read, then ends.
+ const bobs=f.root.services.conversations.open({agent:'art',venue:'loom',place:'fictional-bob',label:'Bob',member:'bob'});
+ f.clock.advance(60_000);const endedAt=at(f);
+ f.db.update(s.jobs).set({conversation:bobs.id,member:'bob',project:null,state:'failed',endedAt}).where(eq(s.jobs.id,'other-job')).run();
+ const tempo=f.root.services.tempo;
+ tempo.sources.job('other-job');tempo.triggers.tick();
+ expect(wakes(f,f.thread.conversation)).toHaveLength(0);
+ const log=f.db.select().from(s.triggerLog).where(eq(s.triggerLog.trigger,id)).all();
+ expect(log.map(row=>row.event).filter(event=>event!=='chain')).toEqual(['set','stopped']);
+ const notes=JSON.stringify(log.map(row=>row.note));
+ expect(notes).not.toContain(endedAt);
+ expect(notes).not.toContain('failed');expect(log.some(row=>row.event==='observed')).toBe(false);
 });
 
 it('lets Art watch a job of another of the member\'s conversations, and wakes it once when that job ends',async()=>{
@@ -155,7 +191,8 @@ it('refuses a chain turn\'s watch on its own conversation\'s job, on another con
  expect(own.status).toBe(400);expect(await own.text()).toContain('ends into it already');
  // Another conversation's watch is judged by the body's own reach, not the member's: refused either way.
  const elsewhere=await post(f,'/api/tempo/set','elsewhere',watch(other.conversation,'job','job:other-job'));
- expect([400,403]).toContain(elsewhere.status);
+ // The door's own refusal, which tells nothing of the job named: not the body-of-this-conversation rule, which would.
+ expect(elsewhere.status).toBe(403);expect(await elsewhere.json()).toEqual({ok:false,code:'denied',message:'Permission denied'});
  expect((await post(f,'/api/tempo/set','bob',watch(f.thread.conversation,'job','job:bob-job'))).status).toBe(403);
  f.db.update(s.jobs).set({state:'done',endedAt:at(f)}).where(eq(s.jobs.id,'other-job')).run();
  const ended=await post(f,'/api/tempo/set','ended',watch(f.thread.conversation,'job','job:other-job'));
@@ -170,7 +207,7 @@ it('refuses a chain turn\'s watch on its own conversation\'s job, on another con
  f.db.insert(s.jobs).values({id:'loose-job',agent:'art',box:'box',member:'alice',project:'pond',conversation:null,title:'Loose',state:'running',brief:'',model:'fixture',startedByKind:'member',startedBy:'alice',
   houseRepository:'fixture',houseFile:'HOUSE.md',houseBranch:'next',queuedAt:at(f)}).run();
  const loose=await post(f,'/api/tempo/set','loose',watch(f.thread.conversation,'job','job:loose-job'));
- expect(loose.status,await loose.clone().text()).toBe(400);
+ expect(loose.status,await loose.clone().text()).toBe(400);expect(await loose.text()).toContain(JSON.stringify(LOOM_WATCH_OWN_JOB_REFUSAL).slice(1,-1));
  // Nothing was set but the handoff's own watch.
  expect(f.db.select().from(s.triggers).all().map(t=>t.id)).toEqual([handoffWatchId(handed.id)]);
 });
@@ -274,4 +311,30 @@ it('files no merge card from a project-less conversation for a project the membe
  expect(listed.status).toBe(200);expect((await listed.json()).value.cards).toEqual([]);
  expect((await post(f,'/api/approvals/withdraw','unchained-withdraw',{id:card.id},quietToken)).status).toBe(403);
  expect(f.db.select().from(s.approvals).where(eq(s.approvals.id,card.id)).get()?.state).toBe('pending');
+ // Nor a merge card with no project (an earlier chain turn's, filed before t-2466 held them to a project): off the
+ // chain this turn withdraws none of them either.
+ const loose=f.root.services.approvals.request({...request,agent:'art',askedFrom:quiet.conversation,actingFor:'art',member:'alice',project:null,conversation:quiet.conversation});
+ expect((await post(f,'/api/approvals/withdraw','unchained-withdraw-loose',{id:loose.id},quietToken)).status).toBe(403);
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.id,loose.id)).get()?.state).toBe('pending');
+});
+
+it('files no merge card on the chain from a project-less conversation for a change in no project, or a repository loom does not read',async()=>{
+ const f=await bodyFixture(clean);
+ f.db.update(s.members).set({role:'owner'}).where(eq(s.members.id,'bob')).run();
+ addPump7(f,{project:null});
+ const boards=f.root.services.comms!.threads.open({member:'alice',agent:'art',title:'Boards'});
+ const token=bodyFor(f,'boards-job',boards.conversation,'q',null);
+ expect((await sendIn(f,boards.id,'Ask me for the merge of #7.','boards-start')).status).toBe(200);
+ const request={kind:'merge',target:mergeTargetFor(PUMP7,HEAD),what:'Merge fictional/pump#7',why:'Fictional.',ask:'Merge #7?',ifYes:'It is merged.',ifNo:'It stays open.'};
+ // On alice's chain, but the change is in no project: nothing shows it is one she reaches.
+ const none=await post(f,'/api/approvals/request','no-project',request,token);
+ expect(none.status,await none.clone().text()).toBe(403);
+ // A repository loom does not read has no project to hold it to at all.
+ const untracked=await post(f,'/api/approvals/request','untracked',{...request,target:mergeTargetFor('github:fictional/elsewhere#3',HEAD)},token);
+ expect(untracked.status,await untracked.clone().text()).toBe(403);
+ expect((await post(f,'/api/approvals/rule','untracked-rule',{kind:'merge',target:mergeTargetFor('github:fictional/elsewhere#3',HEAD)},token)).status).toBe(409);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ // A chain turn's card with no project, from before, is not this conversation's to act on either.
+ const loose=f.root.services.approvals.request({...request,agent:'art',askedFrom:boards.conversation,actingFor:'art',member:'alice',project:null,conversation:boards.conversation});
+ expect((await post(f,'/api/approvals/withdraw','loose-withdraw',{id:loose.id},token)).status).toBe(403);
 });

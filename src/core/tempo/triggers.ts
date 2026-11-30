@@ -89,6 +89,10 @@ export interface TriggerEffects {
   knows?(name: string): boolean;
   /** Resolve relative household repository files; no runtime home is read here. */
   instructions?(file: string): string;
+  /** Asked of an event-watching trigger before a new event is logged `observed` for it, in the same transaction: why it
+   * may no longer see that event at all, or nothing. With a reason the trigger is stopped and the event id is never
+   * written to its log, which whoever reads the trigger reads too (t-2466: a member who has lost the record since). */
+  observes?(trigger: Trigger): string | undefined;
   changed?(): void;
 }
 
@@ -346,6 +350,12 @@ export class TriggerEngine {
           .where(and(eq(triggerLog.trigger, t.id), inArray(triggerLog.event, ['observed', 'baseline', 'baseline-spent']))).all();
         const spent = Math.max(0, ...rows.filter(row => row.event === 'baseline-spent').map(row => row.seq));
         if (rows.some(row => row.note === eventId && (row.event === 'observed' || (row.event === 'baseline' && row.seq > spent)))) continue;
+        const refused = this.effects.observes?.(t);
+        if (refused !== undefined) {
+          this.db.update(triggers).set({ enabled: false, state: 'stopped', nextDueAt: null, changedAt: this.now() }).where(eq(triggers.id, t.id)).run();
+          this.log(t.id, 'stopped', refused);
+          continue;
+        }
         this.log(t.id, 'observed', eventId);
       }
     }); this.tick();

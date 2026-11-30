@@ -64,8 +64,9 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  // target in such a project as a project's conversation holds one in its own, and the card carries the change's project,
  // as a terminal's does: never a project the member is not in, so the chain does no more than the member could (t-2466).
  // The cards such a conversation filed so are its own on the chain alone too (`isMine`): off it, it acts on none of them.
+ const memberRoams=(context:Source)=>!context.own&&context.project===null&&context.member!==null;
  const memberReaches=(context:Source,project:string|null):project is string=>{
-  if(context.own||context.project!==null||context.member===null||project===null)return false;
+  if(!memberRoams(context)||project===null||context.member===null)return false;
   const sharing=sharedSharing(db);
   return Object.hasOwn(sharing.projects,project)&&holds(policyRules.project,addressee(context.member),{id:project},sharing);
  };
@@ -78,21 +79,28 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
  // one exact commit. It has no project, so a project's rule never answers for it and its card carries none.
  const merge=(context:Source,kind:string,value:string,open=false):{change?:typeof changes.$inferSelect;project:string|null}=>{
   if(kind!=='merge')return {project:context.project};
-  // A member's project-less conversation holds a merge target on that member's chain alone, whatever the change's
-  // project and whether or not loom reads its repository: off the chain it files and acts on no merge card (t-2466).
-  if(!context.own&&context.project===null&&context.member!==null&&!context.chained)
-   throw new OperationError('conflict','Merge target is not the current conversation change');
+  // A member's project-less conversation holds a merge target on that member's chain alone, and there only for a change
+  // loom tracks in a project that member is in: off the chain it files and acts on no merge card, and on it, none for a
+  // repository loom does not read or a change in no project, which would show nothing the member reaches (t-2466).
+  const roaming=memberRoams(context);
+  if(roaming&&!context.chained)throw new OperationError('conflict','Merge target is not the current conversation change');
   const target=parseMergeTarget(value);
-  if(target&&!readsRepository(db,target.repository))return {project:null};
+  if(target&&!readsRepository(db,target.repository)){
+   if(roaming)throw new OperationError('conflict','Merge target is not the current conversation change');
+   return {project:null};
+  }
   const row=target&&db.select().from(changes).where(eq(changes.id,target.change)).get();
-  if(!row||row.headCommit!==target!.head||row.agent!==context.agent||!context.own&&row.project!==context.project&&!reaches(context,row.project)||open&&row.state!=='open')
+  if(!row||row.headCommit!==target!.head||row.agent!==context.agent||!context.own&&(roaming?!reaches(context,row.project):row.project!==context.project)||open&&row.state!=='open')
    throw new OperationError('conflict',context.own?'Merge target is not this agent\'s own open change at that commit':'Merge target is not the current conversation change');
   return {change:row,project:context.own?row.project:context.project??row.project};
  };
  // The cards a caller may act on: a body, its conversation's; a terminal credential, its own agent's merge
  // and command cards filed from no conversation. Never a household change, and never each other's.
  const isMine=(context:Source,row:typeof approvals.$inferSelect)=>row.agent===context.agent&&row.conversation===context.conversation&&row.member===context.member
-  &&(context.own?row.askedFrom===ASKED_FROM_TERMINAL&&row.operation===null&&(row.kind==='merge'||row.kind==='command'):row.project===context.project||row.project===null||reaches(context,row.project));
+  &&(context.own?row.askedFrom===ASKED_FROM_TERMINAL&&row.operation===null&&(row.kind==='merge'||row.kind==='command')
+   // A member's project-less conversation acts on a merge card on that member's chain alone, whatever project it carries.
+   :memberRoams(context)&&row.kind==='merge'?reaches(context,row.project)
+   :row.project===context.project||row.project===null||reaches(context,row.project));
  const card=(viewer:Viewer,id:string)=>{
   const context=source(viewer),row=db.select().from(approvals).where(eq(approvals.id,id)).get();
   if(!row||!isMine(context,row))throw new OperationError('denied',context.own?'Approval is not one this agent filed from a terminal':'Approval does not belong to this body conversation');

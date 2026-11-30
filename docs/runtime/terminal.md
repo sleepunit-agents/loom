@@ -137,7 +137,8 @@ notices, through `loom_command` or the command door (`POST /api/<piece>/<operati
   off), on that member's chain, holds a merge target to the agent's own open change at that commit in a
   project **the member is in**, as a terminal does. The card carries the change's project and the member.
   Off the chain it files and acts on no merge card at all, whatever the change's project and whether or not
-  loom reads its repository. A project the member is not in is refused on the chain too (t-2466).
+  loom reads its repository. On the chain it is refused for a project the member is not in, a change in no
+  project, and a repository loom does not read: none of these shows a project the member reaches (t-2466).
 - For shell text, file `approvals.request {kind: "command", commandText, why, minutes?}`. Loom builds the
   question from the complete text and keeps it under **Full command** in the card. Shortened previews are
   labelled. The full view uses JSON string quoting to make line breaks and invisible characters visible.
