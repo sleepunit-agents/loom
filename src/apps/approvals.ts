@@ -1,3 +1,4 @@
+import { approvalWatchId, stopApprovalWatch } from '../core/conversations/wakes.js';
 import {shellCommandRecord} from './shell-command-record.js';
 import {sameCommandForm,shellRequestRecord,automaticAllowance,lastApprovalAnswer,lastChangeAnswer,loopStopRecord} from './approval-answer.js';
 import { parseMergeTarget } from './merge-target.js';
@@ -5,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DataDatabase } from '../core/data/database.js';
-import { approvals, approvalRecord, approvalNotices } from '../core/data/schema.js';
+import { approvals, approvalRecord, approvalNotices, triggers } from '../core/data/schema.js';
 import { Conversations, lateMailWaits } from '../core/conversations/index.js';
 import { householdOwners } from '../shared-sharing.js';
 
@@ -39,10 +40,13 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     const questions = mail.resolve('approval', row.id, allowed ? 'Allowed' : 'Denied');
     // One answer returns to the asking agent, even if several owners saw it.
     // A later denial of an allowance is a new event, not a replay of its answer.
+    // For a watched card only the one-shot wake may admit a turn. Keep all receipts readable,
+    // including a revocation after the wake fired or an answer after its member stopped it.
+    const watched = db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, approvalWatchId(row.id))).get();
     mail.send({ toKind: 'agent', to: row.agent, conversation: row.conversation,
       source: questions.length ? 'answer' : 'approval', sourceId: questions[0]?.id ?? `${row.id}:denied`,
       fromKind: 'person', fromId: member, words: [allowed ? 'Allow' : 'Deny', row.ask, allowed ? row.ifYes : row.ifNo, ...(reason ? [reason] : [])].join('\n'),
-      ...scope, agent: row.agent, refs: [row.id, ...questions.map(q => q.id)] });
+      ...scope, agent: row.agent, ...(watched && reason ? { why: reason } : {}), refs: [row.id, ...questions.map(q => q.id)] }, watched ? 'done' : 'waiting');
   };
   const get = (id: string) => {
     const row = db.select().from(approvals).where(eq(approvals.id, id)).get();
@@ -138,13 +142,19 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     },
     /** Note on a card's record that a standing rule was granted from it. The record has one writer: this service. */
     recordGrant(id: string, note: string) { record(get(id), 'grant', note); },
-    withdraw(id: string, agent: string) {
+    withdraw(id: string, agent: string, reason = '') {
       return db.transaction(() => {
         const row = expire(get(id));
+        if (row.state === 'withdrawn' && row.agent === agent && reason) {
+          // The requester withdrew the question earlier. This source read now withdraws its loop stop.
+          record(row, 'withdraw', reason);
+          return row;
+        }
         if (row.agent !== agent || !['pending', 'allowed'].includes(row.state)) throw new Error('Approval cannot be withdrawn');
         db.update(approvals).set({ state: 'withdrawn', expiresAt: null }).where(eq(approvals.id, id)).run();
-        mail.resolve('approval', id, 'Withdrawn');
-        record(row, 'withdraw'); return get(id);
+        if (row.state === 'pending') stopApprovalWatch(db, now(), id);
+        mail.resolve('approval', id, reason || 'Withdrawn');
+        record(row, 'withdraw', reason); return get(id);
       });
     },
     /** Append-only hook for an outside refusal after its effect transaction rolls back. */

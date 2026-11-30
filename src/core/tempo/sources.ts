@@ -115,7 +115,7 @@ export class TempoSources {
   approval(id: string): void {
     if (this.closed) return;
     const row = this.db.select().from(approvals).where(eq(approvals.id, id)).get();
-    if (!row?.decidedAt || !['allowed', 'denied', 'used'].includes(row.state)) return;
+    if (!row?.decidedAt || !['allowed', 'denied', 'used', 'expired', 'withdrawn'].includes(row.state)) return;
     // Spending an allowed answer must not produce a second answer event.
     this.engine.event('answer', tempoWatch.approval(id), JSON.stringify(['approval', id, row.decidedAt, row.decidedBy]));
   }

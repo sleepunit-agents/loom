@@ -1,7 +1,7 @@
-import { and, desc, eq, getTableColumns, isNull, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, isNull, isNotNull, sql, type SQL } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
 import { changes, conversations, inbox, jobs, changeReviewRounds as rounds } from '../core/data/schema.js';
-import { familyOf } from '../core/conversations/review-loop.js';
+import { familyOf, RELEASED_REVIEW_STOP } from '../core/conversations/review-loop.js';
 import { frozenReview, type ReviewLoop, type ReviewTarget } from '../core/conversations/review-place.js';
 
 type Review = typeof rounds.$inferSelect;
@@ -106,6 +106,12 @@ export function changeReviewStore(db: DataDatabase, now = () => new Date().toISO
     loop: Partial<Pick<Review, 'family' | 'critical' | 'major' | 'minor' | 'nit' | 'ruling' | 'openFindings'>> = {}) {
     db.update(rounds).set({ verdict, findings, completedAt: now(), ...loop }).where(and(eq(rounds.job, job), isNull(rounds.completedAt))).run();
   }
+  /** Attach the stale decision to the step it concerns, once its frozen result is filed. */
+  function releaseFiledStop(job: string) {
+    const prefix = RELEASED_REVIEW_STOP + '\n';
+    db.update(rounds).set({findings: sql`${prefix} || ${rounds.findings}`})
+      .where(and(eq(rounds.job,job),isNotNull(rounds.completedAt),sql`instr(${rounds.findings}, ${prefix}) != 1`)).run();
+  }
   function history(change: string, visibility?: { change: SQL; job: SQL }) {
     return db.select({ ...getTableColumns(rounds), currentHead: changes.headCommit, conversation: jobs.conversation, placedHarness: jobs.harness }).from(rounds)
       .innerJoin(changes, eq(rounds.change, changes.id)).innerJoin(jobs, eq(rounds.job, jobs.id))
@@ -113,5 +119,5 @@ export function changeReviewStore(db: DataDatabase, now = () => new Date().toISO
       .orderBy(desc(rounds.requestedAt), desc(rounds.job)).all()
       .map(({ currentHead, placedHarness, ...row }) => ({ ...row, family: row.family ?? familyOf(placedHarness), current: row.headCommit === currentHead }));
   }
-  return { assign, finish, assignFrozen, fileFrozen, history };
+  return { assign, finish, assignFrozen, fileFrozen, releaseFiledStop, history };
 }

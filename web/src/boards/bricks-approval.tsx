@@ -108,7 +108,7 @@ function Card({ stored, record, form, act }: { stored: Row; record: ApprovalSnap
       )}
     </>
   );
-  const answer = <Answer key={answerKey(a)} approval={a} actions={actions} />;
+  const answer = <Answer key={JSON.stringify([answerKey(a), a.state])} approval={a} actions={actions} />;
   return (
     <>
       <Lead>{r.title}</Lead>
@@ -121,6 +121,7 @@ function Card({ stored, record, form, act }: { stored: Row; record: ApprovalSnap
         {r.showStored && whom && <span>{whom}</span>}
       </div>
       {/* Everything it is weighed by comes before the answer, in every form. */}
+      {r.withdrawal && <p role="status">{r.withdrawal}</p>}
       {facts}
       {answer}
       {r.showStored && (r.answered || a.expiresAt) && (

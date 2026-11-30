@@ -1,4 +1,4 @@
-import {chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {approvalWatchId,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {loopMergeAllowance} from './core/conversations/review-loop.js';
 import {roleRevision} from './runtime/work-roles.js';
 import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
@@ -18,7 +18,7 @@ import {changeReviewStore} from './apps/change-reviews.js';
 import {MIGRATION_ASKS} from './core/conversations/review-loop.js';
 import {reportReviewEnd} from './core/conversations/review-result.js';
 import {LOOP_SCOPE} from './shared-work-body.js';
-import {jobWord} from './shared-place-mail.js';
+import {jobMemberChain,jobWord} from './shared-place-mail.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
@@ -26,6 +26,7 @@ const base='b'.repeat(40),change='github:acme/app#3',ticket='t-1781';
 const heads=['a','c','d','e','f','9','8'].map(c=>c.repeat(40));
 const CONTRACT='CONTRACT: ticket t-1781 says the pump rate doubles and nothing else changes.';
 const role={agent:'art',id:'review',description:'Review the supplied change for correctness and repository standards.',models:['rev-claude','rev-codex','rev-gemini']};
+const buildRole={agent:'art',id:'build',description:'Build the requested change.',models:['author'],providers:[]};
 const buildToken='body_'+'b'.repeat(64);
 const files=[{path:'src/pump.ts',additions:2,deletions:1}];
 
@@ -34,7 +35,7 @@ const files=[{path:'src/pump.ts',additions:2,deletions:1}];
 async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy'], models = role.models, initialFiles=files){
  // What loom's poll of GitHub reads: the pull request as the test last set it, so a poll never moves it back.
  const pulls=new Map<string,ReturnType<typeof fixtureChange>>([[change,fixtureChange({files:initialFiles})]]);
- const f=await bodyFixture(clean,{workRoles:[{...role,models}],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
+ const f=await bodyFixture(clean,{workRoles:[{...role,models},buildRole],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
   {model:'rev-claude',provider:'openai',harness:'claude',series:'rev'},{model:'rev-codex',provider:'openai',harness:'codex',series:'rev'},{model:'rev-gemini',provider:'openai',harness:'agy',series:'rev'}],
   changes:{read:async()=>[...pulls.values()],reviewBindings:{acme:'github-acme'},reviewBase:async()=>base}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
@@ -67,7 +68,7 @@ async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','c
  // The owner's thread handed the work to a build session, which is running and opened the pull request.
  f.db.update(s.inbox).set({state:'done',job:'job'}).where(eq(s.inbox.conversation,f.thread.conversation)).run();
  const build=root.writes.run(()=>{
-  const cv=root.services.conversations.open({agent:'art',member:'alice',project:'pond',venue:'handoff',place:reviewPlace('job','build-t1781',{id:'build',revision:'r1'}),label:'Build t-1781',direct:false});
+  const cv=root.services.conversations.open({agent:'art',member:'alice',project:'pond',venue:'handoff',place:reviewPlace('job','build-t1781',{id:'build',revision:roleRevision(buildRole)}),label:'Build t-1781',direct:false});
   const parent=db.select().from(s.jobs).where(eq(s.jobs.id,'job')).get()!;
   db.insert(s.jobs).values({...parent,id:'build-job',conversation:cv.id,title:'Build',state:'running',harness:'claude',model:'author'}).run();
   db.insert(s.conversationTasks).values({conversation:cv.id,task:ticket}).run();
@@ -275,22 +276,98 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule-2')).body.value).toMatchObject({tier:'ask'});
 });
 
+it('authenticates a withdrawn pre-marker second FIX before admitting a review of the new head',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(1),'legacy-block-1');
+ await round(f,{},blocking(1),'legacy-block-2');
+ await round(f,{},'VERDICT: FIX','legacy-fix-1');
+ await round(f,{},blocking(1),'legacy-block-3');
+ // Reproduce the earlier writer at insert time, keeping the audit table's immutability intact.
+ f.db.$client.exec(`CREATE TRIGGER old_loop_request BEFORE INSERT ON approval_record
+  WHEN NEW.event='request' AND NEW.note LIKE 'Review loop evidence through step %'
+  BEGIN INSERT INTO approval_record(seq,at,event,approval,agent,note) VALUES(NEW.seq,NEW.at,NEW.event,NEW.approval,NEW.agent,''); SELECT RAISE(IGNORE); END`);
+ const second=await round(f,{},'VERDICT: FIX','legacy-fix-2');
+ const card=f.db.select().from(s.approvals).get()!;
+ const marker='Review loop evidence through step '+second.receipt.step;
+ f.db.$client.exec('DROP TRIGGER old_loop_request');
+ expect(f.root.services.approvals.record(card.id)).toMatchObject([{event:'request',note:''}]);
+ const prior=mailed(f,second.receipt.conversation)[0];
+ expect((await f.ask({},'legacy-before-move')).status).toBe(409);
+ const head=f.push();
+ expect(f.root.services.approvals.get(card.id).state).toBe('withdrawn');
+ f.db.update(s.inbox).set({words:await sealHandoff(f.key,'Review.\n\nReview loop: no approval filed.\n\nLoom filed the merge as an approval for an owner',f.now(),7)}).where(eq(s.inbox.id,prior.id)).run();
+ expect((await f.ask({},'copied-filing')).status).toBe(409);
+ expect(f.root.services.approvals.record(card.id).some(row=>row.note===marker)).toBe(false);
+ f.db.update(s.inbox).set({words:prior.words}).where(eq(s.inbox.id,prior.id)).run();
+ const resumed=await f.ask({},'verified-filing');
+ expect(resumed.status,await resumed.clone().text()).toBe(200);
+ expect((await resumed.json()).value).toMatchObject({kind:'review',commit:head,step:second.receipt.step+1});
+ expect(f.root.services.approvals.record(card.id).filter(row=>row.note===marker)).toHaveLength(1);
+});
+
+async function answerAndSpend(f:F,card:typeof s.approvals.$inferSelect,askingJob:string){
+ const conversation=card.conversation!;
+ // The asking turn has processed its earlier mail and is finished before the owner answers.
+ f.db.update(s.inbox).set({state:'done',job:askingJob}).where(and(eq(s.inbox.conversation,conversation),eq(s.inbox.toKind,'agent'),eq(s.inbox.state,'waiting'))).run();
+ expect((await f.runtime('finish',{job:askingJob,exitCode:0,exitBy:'body',logTail:''},'finish-asking-job')).status).toBe(200);
+ const answered=await f.op('approvals.answer',{id:card.id,answer:'allow'},'owner-allows',bodyCredentials.member);
+ expect(answered.status,JSON.stringify(answered.body)).toBe(200);
+ f.clock.advance(60_000);
+ const trigger=approvalWatchId(card.id);
+ const wake=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,conversation),eq(s.inbox.source,'trigger'))).get();
+ await vi.waitFor(()=>expect(wake()?.job).toEqual(expect.any(String)));
+ const job=f.db.select().from(s.jobs).where(eq(s.jobs.id,wake()!.job!)).get()!;
+ const cv=f.root.services.conversations.conversation(conversation);
+ expect(jobMemberChain(f.db,{cv,job})?.chain.at(-1)).toBe(conversation);
+ const marker=f.db.select().from(s.messages).where(and(eq(s.messages.thread,f.thread.id),eq(s.messages.clientId,'wake:'+trigger))).get();
+ expect(marker?.inboxItem).toBe(wake()!.id);
+ const assignment=await f.next('assign-answer');
+ expect(assignment).toMatchObject({id:job.id,conversation});
+ const token='body_'+'p'.repeat(64);
+ f.db.update(s.jobs).set({state:'running'}).where(eq(s.jobs.id,job.id)).run();
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Resumed body',kind:'agent',agent:'art',job:job.id,createdAt:f.now()}).run();
+ const spend=(target:string,id:string)=>f.op('approvals.use',{id:card.id,kind:'merge',target},id,token);
+ expect((await spend(change+'@'+'0'.repeat(40),'wrong-head')).body.value?.used).toBe(false);
+ expect((await spend(card.target,'exact-head')).body.value?.used).toBe(true);
+ expect((await spend(card.target,'spent-again')).body.value?.used).toBe(false);
+}
+
+it('admits a new turn in the asking thread and spends its exact-head decision once',async()=>{
+ const f=await fixture(),token=mergeCaller(f,'owner-thread');
+ const asked=await f.op('approvals.request',mergeRequest(change+'@'+f.head()),'direct-card',token);
+ expect(asked.status).toBe(200);
+ const card=f.root.services.approvals.get(String(asked.body.value?.id));
+ expect(card.state).toBe('pending');
+ await answerAndSpend(f,card,'job');
+});
+
 it('files a SHIP on a change with a schema migration as an approval for an owner instead of letting it merge',async()=>{
  const f=await fixture();
+ const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
+ const brief=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',fromKind:'agent',fromId:'art',
+  source:'handoff',sourceId:JSON.stringify(['job','build-t1781']),words:await sealHandoff(f.key,'Build the pump',f.now(),7),
+  ...chainColumns({chain:[f.thread.conversation],startedAt:original.at},'alice')});
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
  f.put(fixtureChange({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]}));
  await round(f,{},blocking(2),'r1');
  f.push({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]});
  await round(f,{},blocking(2),'r2');
+ const other=f.root.services.approvals.request({...mergeRequest(change+'@'+f.head()),kind:'merge',agent:'art',askedFrom:f.thread.conversation,
+  conversation:f.thread.conversation,project:'pond',member:'alice',actingFor:'alice'});
  const ref=await round(f,{},'VERDICT: SHIP','r3');
  expect(ref.words).toContain('SHIP on '+f.head().slice(0,12)+', but the change carries a schema migration');
- const cards=f.db.select().from(s.approvals).all();
+ const cards=f.db.select().from(s.approvals).where(eq(s.approvals.conversation,f.build)).all();
+ expect(f.root.services.approvals.get(other.id).state).toBe('pending');
  expect(cards).toHaveLength(1);
  expect(cards[0]).toMatchObject({kind:'merge',target:`${change}@${f.head()}`,why:MIGRATION_ASKS,state:'pending',conversation:f.build});
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,approvalWatchId(cards[0].id))).get())
+  .toMatchObject({conversation:f.build,askedBy:'alice',lifespan:'once',enabled:true});
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule')).body.value).toMatchObject({tier:'ask'});
  // A standing rule that would answer do for this merge does not override the approval the loop requires (B3).
  f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',tier:'do'},'alice'));
  expect(f.root.services.approvalRules.resolve({kind:'merge',target:`${change}@${f.head()}`,project:'pond',actingFor:'alice'})).toMatchObject({tier:'do'});
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule-standing')).body.value).toEqual({tier:'ask',scope:LOOP_SCOPE,person:null});
+ await answerAndSpend(f,cards[0],'build-job');
 });
 
 it('a CLEAR ends the loop: the session may merge at that head once CI is green',async()=>{
@@ -646,9 +723,10 @@ it('refuses new reviews after an owner denial across heads until a later owner a
 it('keeps an owner denial after the loop\'s own automatic allowance at a later head: only an owner\'s answer lifts it (t-2450 item 1)',async()=>{
  const f=await fixture();
  const request=()=>f.root.writes.run(()=>f.root.services.approvals.request({...mergeRequest(`${change}@${f.head()}`),kind:'merge',agent:'art',conversation:f.build,askedFrom:f.build,actingFor:'alice',member:'alice',project:'pond'})).value;
- // A round and a card at the first head, then a push and a CLEAR at the new head; the owner denies the first card after that.
+ // An owner can revoke an earlier allowance after a push. Only pending cards are withdrawn on the read.
  await round(f,{},blocking(1),'blocking-first');
  const denied=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(denied.id,'alice'));
  f.push();
  await round(f,{},'VERDICT: CLEAR','clear-after-push');
  const cached=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'before-denial')).body.value!;
@@ -827,7 +905,45 @@ async function finalReview(f:F,reply:string,id:string){
 }
 const reportAgain=(f:F,job:string)=>reportReviewEnd(f.root.services.comms!,job,()=>true,write=>{f.root.writes.run(write);});
 
-it.each(['migration','no-verdict','second-fix'] as const)('files a truthful reviewed-head approval when the head moves before the final %s result',async(kind)=>{
+it.each(['current','moved'] as const)('attributes out-of-order completion to the later review step when its head is %s',async state=>{
+ const f=await fixture(),older=f.head();
+ const firstRequest=await f.ask({},'older-step');
+ expect(firstRequest.status,await firstRequest.clone().text()).toBe(200);
+ const firstCv=(await firstRequest.json()).value.conversation;
+ const newer=f.push(),owner=mergeCaller(f,'owner-thread');
+ const asked=await f.ask({},'newer-step',owner);
+ expect(asked.status,await asked.clone().text()).toBe(200);
+ const {conversation}= (await asked.json()).value;
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'job')).run();
+ f.clock.advance(60_000);f.alive();
+ const assignments=[await f.next('poll-overlap-first'),await f.next('poll-overlap-second')];
+ const first=assignments.find(a=>a?.conversation===firstCv),second=assignments.find(a=>a?.conversation===conversation);
+ expect(first?.conversation).toBe(firstCv);
+ expect(second?.conversation).toBe(conversation);
+ await runBody(f,second,'No verdict.');
+ expect((await f.runtime('finish',{job:second.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:newer,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-newer')).status).toBe(200);
+ const row=(job:string)=>f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,job)).get();
+ await vi.waitFor(()=>expect(row(second.id)?.completedAt).toBeTruthy());
+ expect(row(first.id)?.completedAt).toBeNull();
+ if(state==='moved')f.push();
+ await runBody(f,first,'No verdict.');
+ expect((await f.runtime('finish',{job:first.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:older,before:'d'.repeat(64),after:'d'.repeat(64)}},'finish-older')).status).toBe(200);
+ await vi.waitFor(()=>expect(row(first.id)?.completedAt).toBeTruthy());
+ const cards=f.db.select().from(s.approvals).all();
+ if(state==='current'){
+  expect(cards).toMatchObject([{target:change+'@'+newer,conversation:f.thread.conversation,state:'pending'}]);
+  expect(f.root.services.approvals.record(cards[0].id)).toEqual(expect.arrayContaining([expect.objectContaining({note:'Review loop evidence through step 2'})]));
+ }else{
+  expect(cards).toHaveLength(0);
+  expect(row(second.id)?.findings).toContain('Loom released this review stop');
+  expect(row(first.id)?.findings).not.toContain('Loom released this review stop');
+  f.put(fixtureChange({head:{id:newer,ref:'art/t1781-fix'},files}));
+  const next=await f.ask({target:{change:'acme/app#3',head:newer}},'after-overlap');
+  expect(next.status,await next.clone().text()).toBe(200);
+ }
+});
+
+it.each(['migration','no-verdict','second-fix'] as const)('records the review without a stale approval when the head moves before the final %s result',async(kind)=>{
  const f=await fixture();
  const changedFiles=kind==='migration'?[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]:files;
  f.put(fixtureChange({files:changedFiles}));
@@ -837,20 +953,58 @@ it.each(['migration','no-verdict','second-fix'] as const)('files a truthful revi
   await round(f,{},'VERDICT: FIX','moved-fix-first');await round(f,{},blocking(1),'moved-block-third');
  }
  const final=await finalReview(f,kind==='migration'?'VERDICT: CLEAR':kind==='second-fix'?'VERDICT: FIX':'Still no verdict.','moved-final');
- const current=f.push({files:changedFiles,checks:{state:'running',failing:[],running:['new-head-ci'],total:1}});
+ f.push({files:changedFiles,checks:{state:'running',failing:[],running:['new-head-ci'],total:1}});
  expect((await final.finish()).status).toBe(200);
  await vi.waitFor(()=>expect(mailed(f,final.receipt.conversation)).toHaveLength(1));
- const cards=f.db.select().from(s.approvals).all();
- expect(cards).toHaveLength(1);
- expect(cards[0]).toMatchObject({state:'pending',kind:'merge',target:`${change}@${final.head}`,conversation:f.build});
- expect(cards[0].details).toContain(`The head has moved to ${current}`);
- expect(cards[0].details).toContain(`reviewed head ${final.head}`);
- expect(cards[0].details).toContain('current CI (running) belongs to the new head');
- expect(await opened(f,final.receipt.conversation)).toMatch(/Loom filed (it as one|the merge as an approval)/);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(await opened(f,final.receipt.conversation)).toContain(`The reviewed head ${final.head} is no longer the open pull request's head.`);
  expect(f.db.select().from(s.frozenReviewResults).where(eq(s.frozenReviewResults.job,final.assignment.id)).get()?.filedAt).not.toBeNull();
  await reportAgain(f,final.assignment.id);
- expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
  expect(mailed(f,final.receipt.conversation)).toHaveLength(1);
+ const next=await f.ask({},'new-head-review');
+ expect(next.status,await next.clone().text()).toBe(200);
+ expect((await next.json()).value).toMatchObject({conversation:expect.any(String),commit:f.head()});
+});
+
+it.each([
+ ['closed','no verdict'],['moved','no verdict'],['closed','migration CLEAR'],['moved','CLEAR'],
+] as const)('remembers a %s pull when its %s result is filed and the reviewed head returns',async(state,ending)=>{
+ const changedFiles=ending==='migration CLEAR'?[...files,{path:'migrations/002.sql',additions:5,deletions:0}]:files;
+ const f=await fixture(undefined,undefined,changedFiles);
+ if(ending==='no verdict')await round(f,{},'No verdict.','none-first');
+ const final=await finalReview(f,ending==='no verdict'?'Still no verdict.':'VERDICT: CLEAR','stale-final');
+ if(state==='closed')f.put(fixtureChange({state:'closed',closed:f.now(),files:changedFiles}));
+ else f.push();
+ expect((await final.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,final.receipt.conversation)).toHaveLength(1));
+ f.put(fixtureChange({head:{id:final.head,ref:'art/t1781-fix'},files:changedFiles}));
+ expect(loopMergeAllowance(f.db,change,final.head).may).toBe(false);
+ await reportAgain(f,final.assignment.id);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(mailed(f,final.receipt.conversation)).toHaveLength(1);
+ const next=await f.ask({target:{change:'acme/app#3',head:final.head}},'review-original-again');
+ expect(next.status,await next.clone().text()).toBe(200);
+ expect((await next.json()).value).toMatchObject({kind:'review',commit:final.head});
+});
+
+it('keeps review admission pending after a failed stopping-card write, even after a new head is read',async()=>{
+ const f=await fixture();
+ await round(f,{},'No verdict.','failed-none-first');
+ const final=await finalReview(f,'Still no verdict.','failed-none-final');
+ f.db.$client.exec("CREATE TEMP TRIGGER reject_stop BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT, 'fixture stop filing failed'); END");
+ expect((await final.finish()).status).toBe(200);
+ await vi.waitFor(()=>expect(f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,'review:'+final.receipt.conversation+':approval-failed')).get()).toBeDefined());
+ f.push();
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,final.assignment.id)).get()).toMatchObject({completedAt:null});
+ expect(f.db.select().from(s.frozenReviewResults).where(eq(s.frozenReviewResults.job,final.assignment.id)).get()).toMatchObject({filedAt:null});
+ const blocked=await f.ask({},'before-filing-retry');
+ expect(blocked.status).toBe(409);
+ expect(await blocked.text()).toContain('still running');
+ f.db.$client.exec('DROP TRIGGER reject_stop');
+ await reportAgain(f,final.assignment.id);
+ expect((await (await f.ask({},'after-filing-retry')).json()).value).toMatchObject({kind:'review',commit:f.head()});
 });
 
 it('reports approval filing failure truthfully and retries the still-pending result exactly once',async()=>{
@@ -1021,4 +1175,40 @@ it.each(['deliver','stopped','capped'] as const)('continues a later build-end wa
  expect(final).toMatchObject({onWord:'alice',onWordKind:'member'});
  f.db.update(s.inbox).set({state:'taken',job:'job'}).where(eq(s.inbox.id,final.id)).run();
  expect(await rule('final-wake')).toBe('do');
+});
+
+it('wakes a build on a later member message passed in a coordinator session note',async()=>{
+ const f=await fixture(), db=f.db;
+ const initial=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
+ const brief=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',fromKind:'agent',fromId:'art',source:'handoff',
+  sourceId:JSON.stringify(['job','build-t1781']),words:await sealHandoff(f.key,'Build the pump',f.now(),7),
+  ...chainColumns({chain:[f.thread.conversation],startedAt:initial.at},'alice')});
+ db.update(s.inbox).set({state:'done'}).where(eq(s.inbox.id,brief.id)).run();
+ await f.send('Ask me before inspecting the pump.','fresh-instruction');
+ const fresh=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.state,'waiting'),eq(s.inbox.source,'thread'))).get()!;
+ expect(fresh.at).not.toBe(initial.at);
+ f.clock.advance(60_000);
+ const coordinator=db.select().from(s.jobs).where(and(eq(s.jobs.conversation,f.thread.conversation),eq(s.jobs.state,'queued'))).get()!;
+ const token='body_'+'f'.repeat(64);
+ db.update(s.jobs).set({state:'running',box:'box',heardAt:f.now()}).where(eq(s.jobs.id,coordinator.id)).run();
+ db.insert(s.tokens).values({fingerprint:credentialHash(token),label:'Later coordinator',kind:'agent',agent:'art',job:coordinator.id,createdAt:f.now()}).run();
+ const sent=await f.op('conversation.sessionNote',{conversation:f.build,words:'Ask before inspecting the pump.'},'fresh-note',token);
+ expect(sent.status,JSON.stringify(sent.body)).toBe(200);
+ const item=db.select().from(s.inbox).where(eq(s.inbox.id,String(sent.body.value?.item))).get()!;
+ expect(item.chainStartedAt).toBe(fresh.at);
+ db.update(s.inbox).set({state:'taken',job:'build-job'}).where(eq(s.inbox.id,item.id)).run();
+ const request={kind:'command',target:'inspect-pump',what:'Inspect pump',why:'Before release',ask:'Inspect?',ifYes:'Inspect it',ifNo:'Wait'};
+ db.update(s.inbox).set({sourceId:'ordinary-note'}).where(eq(s.inbox.id,item.id)).run();
+ const ordinary=await f.op('approvals.request',request,'ordinary-mail');
+ expect(ordinary.status).toBe(200);
+ expect(db.select().from(s.triggers).where(eq(s.triggers.id,approvalWatchId(String(ordinary.body.value!.id)))).get()).toBeUndefined();
+ db.update(s.inbox).set({sourceId:item.sourceId}).where(eq(s.inbox.id,item.id)).run();
+ const asked=await f.op('approvals.request',request,'fresh-card');
+ expect(asked.status).toBe(200);
+ const id=String(asked.body.value!.id);
+ const answer=await f.op('approvals.answer',{id,answer:'allow'},'owner-allows-fresh',bodyCredentials.member);
+ expect(answer.status,JSON.stringify(answer.body)).toBe(200);
+ const wake=db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.build),eq(s.inbox.source,'trigger'))).get();
+ expect(wake).toMatchObject({chainStartedAt:fresh.at,onWord:'alice',chain:JSON.stringify([f.thread.conversation,f.build])});
+ expect(db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()).toMatchObject({thread:f.thread.id,inboxItem:wake!.id});
 });

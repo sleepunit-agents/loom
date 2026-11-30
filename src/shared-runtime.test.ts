@@ -494,7 +494,7 @@ it('enrolls and completes a handoff body without manufacturing a Comms reply sur
  const native=vi.fn(async()=>({text:'Handoff completed',model:'observed',actions:[]})),fetcher=vi.fn<typeof fetch>(async(url,init)=>f.root.http.fetch(new Request(url,init))),error=vi.fn();
  expect(await bodyProgram({args:['config'],read:async()=>JSON.stringify({command:'/fake/claude',cwd:'/house'}),
   stdin:async()=>Buffer.from(JSON.stringify(bodyInput(assigned,'image',bootstrap,true))),env:{},signal,fetch:fetcher,clock:f.clock,native,error})).toBe(0);
- expect(native).toHaveBeenCalledWith(assigned,'Private work instructions',expect.any(AbortSignal));
+ expect(native).toHaveBeenCalledWith(assigned,expect.stringMatching(/approvals\.request[\s\S]*\n\nPrivate work instructions$/),expect.any(AbortSignal));
  expect(error).not.toHaveBeenCalled();expect(f.db.select().from(inbox).get()?.state).toBe('done');
  expect(f.db.select().from(turns).where(eq(turns.run,queued.id)).get()).toMatchObject({kind:'reply',model:'observed'});
  expect(f.db.select().from(digests).get()).toMatchObject({conversation:queued.conversation,run:queued.id,summary:'Completed this stretch of work.'});

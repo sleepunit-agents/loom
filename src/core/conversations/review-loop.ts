@@ -1,5 +1,5 @@
-import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
-import {mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
+import {lastChangeAnswer,loopStopCard,loopStopRecord,movedLoopCard} from '../../apps/approval-answer.js';
+import {mergeTargetFor} from '../../apps/merge-target.js';
 /** Loom's own review loop for a pull request (docs/runtime/worker.md, "Frozen reviews", "The review loop"): the build
  * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge.
  * When they stop converging, or after the third round without CLEAR, loom calls a referee in a model family that has
@@ -10,7 +10,7 @@ import {mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
  * reviewer's words but the counts loom took from them when the round was filed and the verdict line. */
 import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { approvals, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, inbox, jobs, messages } from '../data/schema.js';
+import { approvals, approvalRecord, changeFiles, changeReviewRounds as rounds, changes, changeTasks, conversations, conversationTasks, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
 import { BUILD_ROLE, NO_SECOND_FAMILY, reviewThread, reviewRequest } from './review-place.js';
 import { sessionPulls, wakeFacts } from './wakes.js';
 import { handoffEnvelope } from './handoff-words.js';
@@ -85,7 +85,9 @@ export function replyRuling(reply: string): 'SHIP' | 'FIX' | undefined {
   return last === 'VERDICT: SHIP' ? 'SHIP' : last === 'VERDICT: FIX' ? 'FIX' : undefined;
 }
 
-type Round = { skipped: boolean } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
+// This first line belongs to the frozen-result writer. Read it only with that job's filed frozen receipt.
+export const RELEASED_REVIEW_STOP = 'Loom released this review stop because its commit was no longer the open pull request head.';
+type Round = { skipped: boolean; released: boolean } & Pick<typeof rounds.$inferSelect, 'job' | 'kind' | 'step' | 'seat' | 'verdict' | 'ruling' | 'critical' | 'major' | 'minor' | 'nit' | 'family' | 'headCommit' | 'requestedAt' | 'completedAt'>;
 /** One step of the loop: a request, with its one round (two for a high tier). */
 export interface Step {
   step: number; kind: 'review' | 'referee'; head: string; requestedAt: string; pending: boolean;
@@ -95,6 +97,8 @@ export interface Step {
   severity: Severity;
   /** The families of the seats that gave a verdict (a referee: a ruling). A seat that gave none did not review it. */
   families: string[];
+  /** A stop on this stretch was withdrawn when the pull moved on. */
+  released?: boolean;
 }
 /** The steps asked for whose job loom has not formed yet: a request is a step from the write that accepts it, so two
  * requests can never share one. Read from the request's own conversation (its place names the step: review-place.ts,
@@ -118,7 +122,10 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
   const read: Round[] = db.select({ job: rounds.job, kind: rounds.kind, step: rounds.step, seat: rounds.seat, verdict: rounds.verdict, ruling: rounds.ruling,
     critical: rounds.critical, major: rounds.major, minor: rounds.minor, nit: rounds.nit, family: rounds.family, headCommit: rounds.headCommit,
     requestedAt: rounds.requestedAt, completedAt: rounds.completedAt,
+    released: sql<boolean>`coalesce(${frozenReviewResults.filedAt} is not null and ${frozenReviewResults.verdict} = ${rounds.verdict}
+      and instr(${rounds.findings}, ${RELEASED_REVIEW_STOP + '\n'}) = 1, 0)`.mapWith(Boolean),
     skipped: sql<boolean>`coalesce(${rounds.seat}=2 and ${jobs.exitBy}='loom' and instr(${jobs.endedNote}, ${NO_SECOND_FAMILY})=1, 0)`.mapWith(Boolean) }).from(rounds).leftJoin(jobs, eq(jobs.id, rounds.job))
+    .leftJoin(frozenReviewResults, eq(frozenReviewResults.job, rounds.job))
     .where(eq(rounds.change, change)).orderBy(asc(rounds.step), asc(rounds.seat), asc(rounds.requestedAt)).all();
   const rows = filing ? read.map(row => row.job === filing.job && row.completedAt === null ? { ...row, ...filing, completedAt: row.requestedAt } : row) : read;
   const steps = new Map<number, Round[]>();
@@ -132,7 +139,7 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
       ? (gave(seats[0]) ? seats[0].ruling : 'NONE')
       : !counted.length || counted.some(seat => seat.verdict === 'NONE') ? 'NONE' : counted.every(seat => seat.verdict === 'CLEAR') ? 'CLEAR' : 'BLOCKING';
     const most = (key: keyof Severity) => Math.max(0, ...seats.map(seat => seat[key] ?? 0));
-    return { step, kind, head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
+    return { step, kind, ...(seats.some(seat => seat.released) ? {released: true} : {}), head: seats[0].headCommit, requestedAt: seats[0].requestedAt, pending, outcome,
       severity: { critical: most('critical'), major: most('major'), minor: most('minor'), nit: most('nit') },
       families: seats.flatMap(seat => seat.family && gave(seat) ? [seat.family] : []) };
   });
@@ -142,8 +149,28 @@ export function loopSteps(db: DataDatabase, change: string, filing?: Filing): St
     if (known) { known.pending = true; known.outcome = null; continue; }
     byStep.set(reserved.step, { ...reserved, pending: true, outcome: null, severity: { critical: 0, major: 0, minor: 0, nit: 0 }, families: [] });
   }
-  return [...byStep.values()].sort((a, b) => a.step - b.step);
+  const ordered = [...byStep.values()].sort((a, b) => a.step - b.step);
+  // Only the service can attach evidence to a request. A body copying its words cannot reset the budget.
+  const cards = db.select({note: approvalRecord.note, details: approvals.details, moved: movedLoopCard(db).mapWith(Boolean)}).from(approvals)
+    .innerJoin(approvalRecord, and(eq(approvalRecord.approval, approvals.id), eq(approvalRecord.event, 'request')))
+    .where(and(eq(approvals.kind, 'merge'), cardsForChange(change))).all();
+  const oversized = new Set<number>();
+  const evidence = new Map<number, boolean>();
+  for (const card of cards) {
+    if (card.note === loopStopRecord && card.moved)
+      oversized.add(Number(/Review loop step (\d+);/.exec(card.details)?.[1]) - 1);
+    const step = /^Review loop evidence through step (\d+)$/.exec(card.note)?.[1];
+    if (step) evidence.set(Number(step), card.moved || evidence.get(Number(step)) === true);
+  }
+  for (const [i, step] of ordered.entries()) {
+    if (step.released || oversized.has(step.step) || evidence.get(step.step) && nextStep(ordered.slice(0, i + 1)).kind === 'approval') {
+      step.released = true;
+    }
+  }
+  return ordered;
 }
+
+const cardsForChange = (change: string) => sql`substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1) = ${change}`;
 
 /** What the loop asks for next, decided from its steps alone:
  * - `pending`: a step has not ended yet; nothing more is asked until it has.
@@ -164,15 +191,22 @@ export const NONE_IN_ALL = 3;
 export const ORDINARY_ROUNDS_MAX = 5;
 export function nextStep(steps: readonly Step[]): Next {
   if (steps.some(step => step.pending)) return { kind: 'pending' };
+  const last = steps.at(-1);
+  // A moved stop authorizes one ordinary review of the replacement head. It spends no new referee or retry budget.
+  if (last?.released) return { kind: 'review', mustFix: false, retry: false };
+  if (steps.at(-2)?.released && (last?.outcome === 'CLEAR' || last?.outcome === 'SHIP'))
+    return { kind: 'done', outcome: last.outcome, head: last.head };
+  const current = stretch(steps);
+  const stop = current.find(step => step.released);
+  if (stop) return { kind: 'approval', why: `Step ${stop.step} required an owner decision. The review of the replacement head ${last?.outcome === 'NONE' ? 'gave no verdict' : 'did not clear it'}.` };
   const none = steps.filter(step => step.outcome === 'NONE').length;
   let row = 0;
   for (let i = steps.length - 1; i >= 0 && steps[i].outcome === 'NONE'; i--) row++;
   if (row >= NONE_IN_A_ROW) return { kind: 'approval', why: `${row} rounds in a row gave no verdict.` };
   if (none >= NONE_IN_ALL) return { kind: 'approval', why: `${none} rounds of this change gave no verdict.` };
-  const last = steps.at(-1);
-  const reviews = stretch(steps).filter(step => step.kind === 'review').length;
+  const reviews = current.filter(step => step.kind === 'review').length;
   // A push does not reset the budget: only a CLEAR or a referee's SHIP starts a new run of ordinary rounds.
-  if (reviews >= ORDINARY_ROUNDS_MAX && last?.outcome !== 'CLEAR' && last?.outcome !== 'SHIP')
+  if (reviews >= ORDINARY_ROUNDS_MAX)
     return { kind: 'approval', why: `${reviews} review rounds since the last CLEAR or SHIP ended without completing the review.` };
   const base = counted(steps.filter(step => step.outcome !== 'NONE'));
   if (!row) return base;
@@ -272,10 +306,10 @@ export const LOOP_STOPPED = 'Review loop stopped: ';
  * never by a card whose `why` merely starts with LOOP_STOPPED, which any request may write. The earliest such card for
  * the change decides, so the reason is the same on every read. */
 export function stoppedLoop(db: DataDatabase, change: string): string | undefined {
-  // The LIKE narrows the scan; `_` and `%` in a change id are wildcards there, so the exact test is parseMergeTarget's.
-  return db.select({why:approvals.why,target:approvals.target}).from(approvals)
-    .where(and(eq(approvals.kind,'merge'),like(approvals.target,change+'@%'),like(approvals.why,LOOP_STOPPED+'%'),loopStopCard(db,approvals.id)))
-    .orderBy(asc(approvals.askedAt),asc(approvals.id)).all().find(row=>parseMergeTarget(row.target)?.change===change)?.why;
+  return db.select({why: approvals.why}).from(approvals)
+    .where(and(eq(approvals.kind, 'merge'), cardsForChange(change), sql`not ${movedLoopCard(db)}`,
+      loopStopCard(db, approvals.id)))
+    .orderBy(asc(approvals.askedAt), asc(approvals.id)).get()?.why;
 }
 export function loopMergeAllowance(db: DataDatabase, change: string, head: string, steps: readonly Step[] = loopSteps(db, change), mergedEvidence = false): MergeAllowance {
   const row = db.select().from(changes).where(eq(changes.id, change)).get();

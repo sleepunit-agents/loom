@@ -302,6 +302,10 @@ export async function bodyProgram(input: {
     // this job need not be the asker of the last (harness-traits.ts, workingFor).
     if(bridge || policy?.word === 'others' || (job.thread && policy?.word === 'owners')){const asked=workingFor(policy);context.unshift(asked);continued.unshift(asked);}
     const coordinating = job.venue === 'loom' && policy?.word === 'owners';
+    if (policy?.word === 'owners' && (job.thread && !bridge || job.venue === 'handoff') && !frozen) {
+      const decisions = 'Use approvals.request for a decision the owner must make. Explain the card in chat if helpful. A chat question alone leaves no decision to act on. On a wake, continue within the recorded decision and its exact target. A wake cannot answer an owner card.';
+      context.unshift(decisions); continued.unshift(decisions);
+    }
     if (coordinating || job.review) {
       const nativeBudget = 'Native subagents work within this job and share its account quota. Provider readings can lag while children are running. Start only as many children as the brief needs, and account for outstanding children before starting more.';
       context.unshift(nativeBudget);continued.unshift(nativeBudget);

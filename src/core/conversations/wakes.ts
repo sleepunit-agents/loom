@@ -14,11 +14,11 @@
  * works on that member's word, as if they had just spoken; mail on no chain (a schedule nobody in a chain asked for,
  * a guest, a bridge message) never does. */
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNotNull, like } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, or } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changeChecks, changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
-import { frozenReview, reviewRequest } from './review-place.js';
-import { COMMIT } from '../../apps/merge-target.js';
+import { approvals, changeChecks, changes, conversations, inbox, inboxRefs, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
+import { frozenReview, jobMatchesConversation, reviewRequest, reviewThread } from './review-place.js';
+import { COMMIT, parseMergeTarget } from '../../apps/merge-target.js';
 import { appendThreadMessage } from './message-store.js';
 import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/triggers.js';
 
@@ -80,7 +80,10 @@ export function memberChain(db: DataDatabase, cv: Pick<typeof conversations.$inf
   for (const row of rows) {
     const chain = parse(row);
     if (!chain || row.onWordKind !== 'member' || row.onWord !== member || !anchored(db, chain, member)) return undefined;
-    if (cv.venue === 'handoff' && (row.source !== 'handoff' || !(row.fromKind === 'agent' || row.fromKind === 'person' && row.fromId === member))) return undefined;
+    if (cv.venue === 'handoff') {
+      const brief = row.source === 'handoff' && (row.fromKind === 'agent' || row.fromKind === 'person' && row.fromId === member);
+      if (!brief && !(row.source === 'trigger' && row.conversation === cv.id && approvalWakeItem(db, cv.id, row.id))) return undefined;
+    }
     if (!found || chain.chain.length > found.chain.length) found = chain;
   }
   return found;
@@ -130,7 +133,8 @@ export const cappedWords = (conversation: string, what: string): string =>
  * whose word the chain runs. */
 export type WakeFacts = {
   /** What happened. */
-  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install';
+  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install' | 'approval';
+  approval?: string; approvalKind?: string; answeredBy?: string;
   /** The outcome loom read: for a pull request its checks (passing, failing, none); for a session its job's state
    * (done, failed, lost, stopped); for a review its verdict (CLEAR, BLOCKING, SHIP, FIX, NONE). */
   outcome?: string;
@@ -159,7 +163,7 @@ export function drawWake(db: DataDatabase, at: string, conversation: string, fac
   const clientId = markerClient(facts.trigger);
   if (db.select({ seq: messages.seq }).from(messages).where(and(eq(messages.thread, thread.id), eq(messages.sender, 'loom'), eq(messages.clientId, clientId))).get()) return;
   appendThreadMessage(db, at, {thread: thread.id, kind: 'notice', sender: 'loom', clientId,
-    tool: JSON.stringify(facts), inboxItem: item}, [facts.trigger, facts.change, facts.session].filter((id): id is string => !!id));
+    tool: JSON.stringify(facts), inboxItem: item}, [facts.trigger, facts.change, facts.session, facts.approval].filter((id): id is string => !!id));
   // A schedule's firing records its own wake turn (Conversations.send, `turn` false); a session's end is recorded here.
   const cv = db.select({ turnCount: conversations.turnCount }).from(conversations).where(eq(conversations.id, conversation)).get();
   if (!cv || !turn || !item) return;
@@ -296,4 +300,107 @@ export function setHandoffWatch(db: DataDatabase, at: string, parent: Pick<typeo
   recordWatch(db, at, { id, ownerKind: 'agent', owner: parent.agent, sourceKind: 'job', watches: wakeWatch.handoff(child.id), lifespan: 'once', targetKind: 'inbox',
     toKind: 'agent', to: parent.agent, project: parent.project, note: `Wake when “${child.label}” ends`, conversation: parent.id, askedByKind: 'member', askedBy: parent.member });
   if (chain) recordTriggerChain(db, at, id, chain);
+}
+
+export const approvalWatchId = (approval: string): string =>
+  'wake-' + createHash('sha256').update('approval\0' + approval).digest('hex').slice(0, 32);
+
+/** Role handoffs name their parent in a review place. A peer-agent handoff names the sending job
+ * directly. Only a private Loom thread can send a peer brief on a member's chain (handoff.ts). */
+export function approvalHandoffThread(db: DataDatabase, cv: typeof conversations.$inferSelect, chain?: Chain) {
+  if (cv.venue !== 'handoff' || !cv.member || !chain || chain.chain.at(-1) !== cv.id || !anchored(db, chain, cv.member)) return;
+  const role = reviewRequest(cv);
+  if (role) {
+    const thread = reviewThread(db, cv);
+    if (!thread || role.target) return;
+    // The initial brief is keyed by the immutable role request. A later coordinator turn can instead offer
+    // a sessionNote on a new member message. Only that door writes session-note ids and it verifies the
+    // coordinator is working in this session's originating thread.
+    const notes = db.select({ chain: inbox.chain, chainStartedAt: inbox.chainStartedAt }).from(inbox)
+      .where(and(eq(inbox.conversation, cv.id), eq(inbox.toKind, 'agent'), eq(inbox.to, cv.agent),
+        eq(inbox.source, 'handoff'), or(eq(inbox.sourceId, JSON.stringify([role.parent, role.clientId])), like(inbox.sourceId, 'session-note:%')),
+        eq(inbox.fromKind, 'agent'), eq(inbox.fromId, cv.agent), eq(inbox.onWordKind, 'member'), eq(inbox.onWord, cv.member),
+        eq(inbox.chainStartedAt, chain.startedAt))).all();
+    if (notes.some(row => {
+      const note = parse(row);
+      return note?.chain.at(-1) === thread.conversation && note.chain.every((id, i) => id === chain.chain[i]);
+    })) return thread;
+    return;
+  }
+  const origin = db.select({ job: { id: jobs.id, agent: jobs.agent, member: jobs.member, project: jobs.project },
+    cv: conversations, thread: threads }).from(jobs)
+    .innerJoin(conversations, eq(conversations.id, jobs.conversation)).innerJoin(threads, eq(threads.conversation, conversations.id))
+    .where(eq(jobs.id, cv.place)).get();
+  if (!origin || origin.cv.venue !== 'loom' || origin.thread.archivedAt || !jobMatchesConversation(origin.job, origin.cv) ||
+      origin.cv.member !== cv.member || origin.cv.project !== cv.project || origin.cv.direct !== cv.direct || origin.cv.agent === cv.agent) return;
+  // One sending job may leave several briefs in the same peer conversation. Match the actual member chain and receipt.
+  const briefs = db.select({ sourceId: inbox.sourceId, chain: inbox.chain, chainStartedAt: inbox.chainStartedAt }).from(inbox)
+    .where(and(eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), eq(inbox.toKind, 'agent'), eq(inbox.to, cv.agent),
+      eq(inbox.fromKind, 'agent'), eq(inbox.fromId, origin.cv.agent), eq(inbox.onWordKind, 'member'), eq(inbox.onWord, cv.member),
+      eq(inbox.chainStartedAt, chain.startedAt))).all();
+  for (const row of briefs) {
+    const brief = parse(row);
+    if (!brief || brief.chain.at(-1) !== origin.cv.id || !brief.chain.every((id, i) => id === chain.chain[i])) continue;
+    try {
+      const receipt: unknown = JSON.parse(row.sourceId ?? 'null');
+      if (Array.isArray(receipt) && receipt.length === 2 && receipt[0] === origin.job.id && typeof receipt[1] === 'string') return origin.thread;
+    } catch { /* A handoff note with a different source is not this job's brief. */ }
+  }
+}
+
+/** Called in the transaction that records an ask. The chain already includes the asking conversation. */
+export function setApprovalWatch(db: DataDatabase, at: string, cv: typeof conversations.$inferSelect, approval: string, chain?: Chain): void {
+  if (!cv.member || !chain || chain.chain.at(-1) !== cv.id || !anchored(db, chain, cv.member)) return;
+  if (cv.venue === 'handoff') {
+    if (!approvalHandoffThread(db, cv, chain)) return;
+  } else if (cv.venue !== 'loom') return;
+  const id = approvalWatchId(approval);
+  if (db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, id)).get()) return;
+  recordWatch(db, at, { id, ownerKind: 'agent', owner: cv.agent, sourceKind: 'answer', watches: 'approval:' + approval,
+    lifespan: 'once', targetKind: 'inbox', toKind: 'agent', to: cv.agent, project: cv.project, note: 'Wake when the approval is answered',
+    conversation: cv.id, askedByKind: 'member', askedBy: cv.member });
+  recordTriggerChain(db, at, id, chain);
+}
+
+/** Only the mail the automatic watch delivered may continue a handoff on the member's word. */
+function approvalWakeItem(db: DataDatabase, conversation: string, item: string): boolean {
+  const watch = db.select({ id: triggers.id, watches: triggers.watches }).from(triggers)
+    .innerJoin(triggerLog, eq(triggerLog.trigger, triggers.id)).where(and(eq(triggers.conversation, conversation),
+      eq(triggers.sourceKind, 'answer'), eq(triggerLog.event, WOKE_LOG), eq(triggerLog.note, item))).get();
+  return !!watch?.watches?.startsWith('approval:') && watch.id === approvalWatchId(watch.watches.slice('approval:'.length));
+}
+
+export function stopApprovalWatch(db: DataDatabase, at: string, approval: string): void {
+  const id = approvalWatchId(approval);
+  if (db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.id, id), eq(triggers.enabled, true))).get())
+    stoppedOutside(db, at, id, 'The approval was withdrawn.');
+}
+
+export function approvalWake(db: DataDatabase, trigger: typeof triggers.$inferSelect, occurrence: string) {
+  if (trigger.sourceKind !== 'answer' || !trigger.watches?.startsWith('approval:')) return;
+  const id = trigger.watches.slice('approval:'.length);
+  if (trigger.id !== approvalWatchId(id) || trigger.lifespan !== 'once') return;
+  const card = db.select().from(approvals).where(eq(approvals.id, id)).get();
+  if (!card || card.agent !== trigger.to || card.conversation !== trigger.conversation || !card.decidedAt) return;
+  if (!occurrence.startsWith(trigger.id + ':')) return;
+  const event = occurrence.slice(trigger.id.length + 1);
+  // A held watch can observe an allow followed by a denial before it runs. Deliver the current durable decision.
+  if (!db.select({ seq: triggerLog.seq }).from(triggerLog).where(and(eq(triggerLog.trigger, trigger.id),
+    eq(triggerLog.event, 'observed'), eq(triggerLog.note, event))).get()) return;
+  const decision = card.overriddenBy ? db.select().from(approvals).where(eq(approvals.id, card.overriddenBy)).get() : card;
+  if (!decision?.decidedBy || !decision.decidedAt) return;
+  const outcome = card.overriddenBy ? 'overridden' : card.state === 'denied' ? 'deny' : ['allowed', 'used', 'expired', 'withdrawn'].includes(card.state) ? 'allow' : undefined;
+  if (!outcome) return;
+  const reason = outcome === 'deny' ? db.select({ why: inbox.why }).from(inbox)
+    .innerJoin(inboxRefs, eq(inboxRefs.item, inbox.id)).where(and(eq(inboxRefs.ref, id), eq(inbox.toKind, 'agent'),
+      eq(inbox.to, card.agent), eq(inbox.conversation, trigger.conversation!), inArray(inbox.source, ['answer', 'approval']),
+      eq(inbox.fromKind, 'person'), eq(inbox.fromId, decision.decidedBy), isNotNull(inbox.why))).orderBy(desc(inbox.seq)).get()?.why : undefined;
+  const change = card.kind === 'merge' ? parseMergeTarget(card.target)?.change : undefined;
+  const facts: WakeFacts = { event: 'approval', outcome, approval: id, approvalKind: card.kind, answeredBy: decision.decidedBy, trigger: trigger.id,
+    ...(change ? { change, number: Number(change.split('#').at(-1)) } : {}) };
+  const answer = card.overriddenBy
+    ? { answer: outcome, decision: { id: decision.id, target: decision.target, answer: 'deny', answeredBy: decision.decidedBy, answeredAt: decision.decidedAt } }
+    : { answer: outcome, answeredBy: decision.decidedBy, answeredAt: decision.decidedAt, ...(reason ? { reason } : {}) };
+  return { facts, what: 'the answer to approval ' + id,
+    told: '[From loom, not a person speaking: ' + JSON.stringify({ approval: id, kind: card.kind, target: card.target, state: card.state, ...answer }) + ']' };
 }

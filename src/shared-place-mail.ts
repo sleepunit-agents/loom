@@ -1,4 +1,4 @@
-import { memberChain, type Chain } from './core/conversations/wakes.js';
+import { memberChain, onward, setApprovalWatch, type Chain } from './core/conversations/wakes.js';
 import {parseOutsidePersonKey} from './pieces/bridges/keys.js';
 /** Mail that starts work in a named bridge conversation without a message from the bridge: a trigger's
  * firing there (core/tempo) and a note one body of an agent hands to its body in another conversation
@@ -132,8 +132,20 @@ export function jobWord(db: DataDatabase, job: { id: string; agent: string; conv
 /** The member's chain a job is on (core/conversations/wakes.ts, memberChain), read from the very mail its word is
  * read from. Nothing for a job on no chain: one a schedule nobody in a chain asked for woke, a guest's, a bridge's. */
 export function jobMemberChain(db: DataDatabase, work: { job: { id: string; agent: string; conversation: string | null }; cv: Pick<typeof conversations.$inferSelect, 'id' | 'venue' | 'member'> }): Chain | undefined {
-  return memberChain(db, work.cv, offered(db, work.job).room().mail ?? []);
+  const offer = offered(db, work.job);
+  const room = offer.room();
+  if (offer.word(room).woke === 'others') return undefined;
+  return memberChain(db, work.cv, room.mail ?? []);
 }
+
+/** Register only a pending card owned by the job's authenticated conversation. */
+export function watchBodyApproval(db: DataDatabase, at: string, work: { job: { id: string; agent: string; conversation: string | null }; cv: typeof conversations.$inferSelect } | undefined,
+  card: { id: string; state: string; conversation: string | null; agent: string }) {
+  if (!work || card.state !== 'pending' || card.conversation !== work.cv.id || card.agent !== work.cv.agent) return;
+  const chain = jobMemberChain(db, work);
+  if (chain) setApprovalWatch(db, at, work.cv, card.id, onward(chain, work.cv.id));
+}
+
 /** Whether a job was woken on an owner's word: the one test an owner's private thread is held to before it hands work or
  * asks a frozen review (shared-root.ts, ownerWork), a build session before it asks a review of its own pull request,
  * and a build session's merge before the review loop lets it go ahead (shared-work-body.ts, approvals.rule). */

@@ -2454,8 +2454,9 @@ session may merge. Each rule, and why it is so:
   The complete quoted findings section is limited to 16,000 characters, including
   numbering, family and step labels, notes, expiry notices, separators and quote
   markers. An oversized request files an owner approval with the reason and returns
-  its card id instead of starting a referee. That stops further review requests,
-  including after a push; no finding is silently dropped. An exact retry of that
+  its card id instead of starting a referee. While that head is current, the card
+  stops further review requests. If the head moves, the replacement head gets one
+  ordinary review before an owner decision is needed again. An exact retry of that
   request (the same `clientId` and inputs, from the same conversation) returns its
   original receipt, card id, commit and reason, whatever the card's state; the card's
   details carry a key-independent digest of the request (`escalationKey`), never
@@ -2492,10 +2493,15 @@ session may merge. Each rule, and why it is so:
   more round, not an owner's approval. *Why:* t-2450, round-4 referee of #2398: a
   whole-history count made the first referee after a SHIP the "second FIX".
   Ordinary review rounds since the last CLEAR or SHIP are also bounded to
-  five, even if the session pushes before every request; the fifth non-CLEAR
-  completion files an owner approval instead of allowing a sixth ordinary round.
-  Approval cards name the reviewed head even when the branch has moved; they say
-  that current-head CI does not describe the reviewed commit. If filing fails, the
+  five, even if the session pushes before every request. The fifth non-CLEAR
+  completion requires an owner decision. If the stopped head becomes obsolete,
+  Loom permits one ordinary review of the replacement head. CLEAR settles that
+  review. BLOCKING or no verdict requires a new exact-head owner decision.
+  Moving the head preserves the rounds, retries and referees already spent.
+  Loom files a merge card only while the reviewed commit is the open pull request’s head.
+  If the pull moved or closed before a stopping verdict, CLEAR, or SHIP was filed, Loom
+  records the result on its round and requires a fresh review. A new review can start even if the pull later reopens
+  or returns to the same commit. If filing fails, the
   session receives a truthful failure notice, the result stays pending, and the
   existing 30-second delivery retry runs without losing the answer or duplicating
   success mail.
@@ -2561,7 +2567,12 @@ session may merge. Each rule, and why it is so:
   enforce here.
 - When a build turn ends after receiving a BLOCKING round without asking for its
   successor, Loom flags the member. The notice identifies the change and the missing
-  review or referee. When a change closes or merges, its pending merge cards are withdrawn.
+  review or referee. Reading a new head withdraws pending merge cards for earlier
+  heads in the same write. Reading a close or merge withdraws all pending merge
+  cards for that pull. The card and its resolved inbox question say why. If a
+  withdrawn card stopped the review loop, the build session can request one ordinary
+  review at the replacement head. If that review gives no verdict or finds a blocker,
+  Loom asks the owner about the reviewed head. An owner’s denial still stands across heads.
 - **Shown on the pull brick.** Every round, the referee's included, is a row of
   "Loom's reviews" with its session chip, the reviewer's family and loom's count;
   a referee's row is titled "Referee" and ends with its ruling (Ship, Fix, or No
@@ -2641,6 +2652,18 @@ start a turn passes the same three tests, so a wake past the cap, a wake on no c
 result with no watch behind it cannot start one.
 
 **What a conversation watches.**
+
+- *An approval it asked the owner to decide.* File the card with
+  `approvals.request`. Chat can explain the decision and its consequences.
+  For a household change, use its existing proposal operation to file the card.
+  The owner answers on the card. For a pending request on a member’s chain,
+  loom watches `approval:<id>` once. A review-loop request for that chain
+  takes the same path. On an answer, the conversation receives the decision,
+  who answered, when, and the exact target. A denial ends the proposed
+  action. An allowance can be spent only under the card’s usual checks.
+  The wake itself supplies no owner message that could answer another card.
+  Reading a newer head or a closed or merged pull request withdraws pending
+  cards whose target can no longer be merged.
 
 - *A session it handed off, or a review it asked for.* When `conversation.handoff` with a
   work `role` or `harness: "codex"`, or `conversation.review`, is called from a member's

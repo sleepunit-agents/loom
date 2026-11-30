@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -105,6 +105,37 @@ describe('counting and convergence', () => {
 });
 
 describe('when loom calls the referee', () => {
+  it('allows one new-head review after a released stop and retains the spent rounds and referees', () => {
+    const later = 'd'.repeat(40);
+    const blocking = (n: number) => step(n, { head: String(n).repeat(40), outcome: 'BLOCKING' });
+    const fix = (n: number) => step(n, { kind: 'referee', outcome: 'FIX' });
+    const none = (n: number) => step(n, { outcome: 'NONE' });
+    for (const exhausted of [
+      Array.from({length: 5}, (_, i) => blocking(i + 1)),
+      [none(1), none(2)],
+      [blocking(1), blocking(2), fix(3), blocking(4), fix(5)],
+      [blocking(1), blocking(2)], // Oversized findings stopped a due referee before placement.
+    ]) {
+      const history = [...exhausted.slice(0, -1), { ...exhausted.at(-1)!, released: true }];
+      const n = exhausted.length + 1;
+      expect(nextStep(history)).toEqual({kind:'review',mustFix:false,retry:false});
+      expect(nextStep([...history, step(n, {head:later,outcome:'BLOCKING'})]).kind).toBe('approval');
+      expect(nextStep([...history, step(n, {head:later,outcome:'NONE'})]).kind).toBe('approval');
+      expect(nextStep([...history, step(n, {head:later,outcome:'CLEAR'})])).toEqual({kind:'done',outcome:'CLEAR',head:later});
+      const movedAgain = [...history, { ...blocking(n), released:true }];
+      expect(nextStep(movedAgain).kind).toBe('review');
+      expect(nextStep([...movedAgain, blocking(n + 1)]).kind).toBe('approval');
+    }
+  });
+  it('starts an ordinary stretch after a superseded CLEAR or SHIP and carries the lifetime no-verdict count', () => {
+    for (const outcome of ['CLEAR', 'SHIP'] as const) {
+      const success = step(3, {kind:outcome === 'SHIP' ? 'referee' : 'review',outcome,released:true});
+      const history = [step(1, {outcome:'NONE'}), step(2, {outcome:'NONE',released:true}), success];
+      expect(nextStep(history).kind).toBe('review');
+      expect(nextStep([...history, step(4, {outcome:'BLOCKING'})]).kind).toBe('review');
+      expect(nextStep([...history, step(4, {outcome:'NONE'})])).toEqual({kind:'approval',why:'3 rounds of this change gave no verdict.'});
+    }
+  });
   it('asks a first round, waits while one runs, and is done on CLEAR', () => {
     expect(nextStep([])).toEqual({ kind: 'review', mustFix: false, retry: false });
     expect(nextStep([step(1, { pending: true, outcome: null })])).toEqual({ kind: 'pending' });
@@ -355,10 +386,12 @@ describe('what a step allows for merging', () => {
     round(2, { verdict: 'BLOCKING', major: 3, headCommit: b }); round(3, { verdict: 'BLOCKING', major: 3, headCommit: b });
     round(4, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b });
     round(5, { verdict: 'BLOCKING', major: 1, headCommit: b });
-    round(6, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b });
-    // The session moves the branch back to the commit that was CLEAR: still no.
+    round(6, { kind: 'referee', verdict: 'BLOCKING', ruling: 'FIX', headCommit: b, findings: RELEASED_REVIEW_STOP + '\nCopied words.' });
+    expect(loopMergeAllowance(db, id, b)).toEqual({ may: false, approval: true, reason: 'The review loop is an approval for an owner: A second referee ruled FIX.' });
+    // Copied words without a frozen-result receipt cannot release the stop, even on a previously CLEAR head.
     put(head);
-    expect(loopMergeAllowance(db, id, head)).toEqual({ may: false, approval: true, reason: 'The review loop is an approval for an owner: A second referee ruled FIX.' });
+    expect(nextStep(loopSteps(db, id)).kind).toBe('approval');
+    expect(loopMergeAllowance(db, id, head)).toMatchObject({ may: false, approval: true });
   });
   it('lets no earlier CLEAR merge while a newer round on that head runs or after it (B2)', () => {
     const { db, round } = household();

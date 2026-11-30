@@ -2,6 +2,7 @@
  * (workAnswersAllowed); there is no narrower rule per card or per change, because an
  * owner already sees every change. What is checked beyond that is that the card and
  * the change it names still exist; the exact head is checked when the answer runs. */
+import { movedPull } from './apps/stale-merge-cards.js';
 import { SHA256_HEX } from './core/sha256-hex.js';
 import { evidenceCandidates, ownerWord, type EvidenceSources } from './approval-owner-word.js';
 import { alwaysAsks } from './shared-household-proposals.js';
@@ -25,20 +26,26 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
   const mergeTarget = (row: Approval) => {
     if (row.kind !== 'merge') return;
     const target = parseMergeTarget(row.target);
-    if (!target) throw new OperationError('conflict', 'The merge request changed. Open it again.');
+    if (!target) throw new OperationError('conflict', 'This merge request can no longer be answered.');
     // For a repository loom does not read there is no change to hold the card to: it is answered on its words.
     return readsRepository(db, target.repository) ? { id: target.change, head: target.head } : undefined;
   };
   const currentHead = (input: { id: string; head: string }) => {
-    if (change(input.id)?.headCommit !== input.head) throw new OperationError('conflict', 'The change head moved. Open it again.');
+    const row = change(input.id);
+    if (!row) throw new OperationError('conflict', 'This change is no longer available.');
+    if (row.headCommit !== input.head || row.state !== 'open') throw new OperationError('conflict', movedPull(row.number, row.state));
   };
   const answerMerge = (ctx: Context, member: string, input: { id: string; head: string; approval: string; allow: boolean; basis?: string; reason?: string }) => {
     // A no is always possible. When the pull request has moved on, closed or gone,
     // there is nothing left to compare the card with: deny the card itself.
     const row = change(input.id);
+    if (approval(input.approval)?.state === 'withdrawn') {
+      const reason = service.record(input.approval).filter(event => event.event === 'withdraw').at(-1)?.note;
+      throw new OperationError('conflict', reason || 'This approval was withdrawn.');
+    }
     if (!input.allow && (!row || row.state !== 'open' || row.headCommit !== input.head)) {
       try { service.deny(input.approval, member, input.basis, input.reason); }
-      catch (error) { if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message)) throw new OperationError('conflict', 'This approval cannot be answered now. Open it again.'); throw error; }
+      catch (error) { if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message)) throw new OperationError('conflict', 'This approval can no longer be answered.'); throw error; }
       ctx.changed('approvals', input.approval); if (row) ctx.changed('changes', input.id);
       return;
     }
@@ -46,7 +53,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
     try { answers.answer({ change: input.id, head: input.head, approval: input.approval, member, allow: input.allow, basis: input.basis, reason: input.reason }); }
     catch (error) {
       if (error instanceof Error && ['Change is no longer open', 'Change head has changed', 'Approval does not match this change', 'Approval is already answered', 'Approval cannot be denied now'].includes(error.message))
-        throw new OperationError('conflict', 'The merge request changed. Open it again.');
+        throw new OperationError('conflict', 'This merge request can no longer be answered.');
       throw error;
     }
     // DataWrites publishes all audit/Inbox effects in this same transaction.
@@ -142,14 +149,14 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
           throw new OperationError('conflict','The message changed. Read it again.');
       }
       const row = approval(input.id);
-      if (!row) throw new OperationError('conflict', 'The approval changed. Open it again.');
+      if (!row) throw new OperationError('conflict', 'This approval is no longer available.');
       const merge = mergeTarget(row); if (merge && input.answer !== 'deny') currentHead(merge);
     },
     run(ctx, input, prepared) {
       const proof = resolveEvidence(ctx.viewer, input.onWord, prepared);
       const basis = decisionBasis(input.answer, proof.basis);
       const row = approval(input.id);
-      if (!row) throw new OperationError('conflict', 'The approval changed. Open it again.');
+      if (!row) throw new OperationError('conflict', 'This approval is no longer available.');
       // A dangerous action cannot be put back, so allowing one takes a second, explicit yes.
       // The agent at the owner's terminal does not allow what cannot be put back: that yes is the owner's own hand.
       if (row.kind === 'dangerous' && input.answer === 'allow' && proof.verifiedOnly)
@@ -166,7 +173,7 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
         try { input.answer === 'allow' ? service.allow(input.id, proof.member, basis, input.review) : service.deny(input.id, proof.member, basis, input.reason); }
         catch (error) {
           if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message))
-            throw new OperationError('conflict', 'This approval cannot be answered now. Open it again.');
+            throw new OperationError('conflict', 'This approval can no longer be answered.');
           throw error;
         }
         ctx.changed('approvals', input.id);

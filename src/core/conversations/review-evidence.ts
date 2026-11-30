@@ -1,9 +1,12 @@
-import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, lte, or, ne } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changeReviewRounds as rounds, conversations, inbox, jobs, messages, threads } from '../data/schema.js';
+import { approvals, approvalRecord, changes, changeReviewRounds as rounds, conversations, inbox, jobs, messages, threads } from '../data/schema.js';
 import { reviewRequest, reviewThread } from './review-place.js';
 import { wordsDeadline } from './retention.js';
-import { parseMergeTarget } from '../../apps/merge-target.js';
+import { approvalService } from '../../apps/approvals.js';
+import { movedLoopCard } from '../../apps/approval-answer.js';
+import { movedPull } from '../../apps/stale-merge-cards.js';
+import { mergeTargetFor, parseMergeTarget } from '../../apps/merge-target.js';
 import { commsKeepDays } from '../data/comms-days.js';
 import { handoffDeadline, handoffEnvelope } from './handoff-words.js';
 import { contractDeadline, openReviewContract } from './review-contract.js';
@@ -96,4 +99,26 @@ export async function legacyLoopCard(db:DataDatabase,key:WordsKey,now:()=>string
     }catch{ /* A result no longer held cannot establish a legacy card. */ }
   }
   return false;
+}
+
+/** An older installation kept the loop's filing in sealed mail. Verify that filing before upgrading
+ * a withdrawn card's audit trail in the write that admits a new review. */
+export async function prepareLegacyReviewRelease(db:DataDatabase,key:WordsKey,now:()=>string,change:string,head:string,step:number){
+  const candidates=()=>db.select({card:approvals,moved:movedLoopCard(db).mapWith(Boolean),state:changes.state,number:changes.number}).from(approvals)
+    .innerJoin(approvalRecord,and(eq(approvalRecord.approval,approvals.id),eq(approvalRecord.event,'request'),eq(approvalRecord.note,'')))
+    .innerJoin(changes,eq(changes.id,change))
+    .where(and(eq(approvals.kind,'merge'),eq(approvals.target,mergeTargetFor(change,head)),eq(approvals.state,'withdrawn'),
+      or(movedLoopCard(db),ne(changes.headCommit,head),ne(changes.state,'open')))).all();
+  for(const {card} of candidates()){
+    if(Number(/Review loop step (\d+);/.exec(card.details)?.[1])!==step)continue;
+    let expires=Infinity;
+    if(!await legacyLoopCard(db,key,now,card,step,at=>{expires=at;}))continue;
+    return ()=>{
+      const current=candidates().find(row=>row.card.id===card.id);
+      if(!current||expires<=Date.parse(now()))return;
+      const service=approvalService(db,undefined,now);
+      service.retainLoopEvidence(card.id,step);
+      if(!current.moved)service.withdraw(card.id,card.agent,movedPull(current.number,current.state));
+    };
+  }
 }

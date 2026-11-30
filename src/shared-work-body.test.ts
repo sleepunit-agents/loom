@@ -2,6 +2,8 @@ import {afterEach,expect,it} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials as raw,credentialHash as hash} from '../test/fixtures/conversation-body.js';
+import {approvalWatchId, logWoke, WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {jobMemberChain} from './shared-place-mail.js';
 import * as s from './core/data/schema.js';
 const clean:(()=>void|Promise<void>)[]=[];afterEach(async()=>{for(const stop of clean.splice(0).reverse())await stop();});
 const change='github:acme/app#1',head='a'.repeat(40),target={kind:'merge' as const,target:change+'@'+head};
@@ -24,6 +26,20 @@ it('requests through the actual mounted HTTP body proof with server-derived prov
  expect(f.db.select().from(s.inbox).all().filter(row=>row.source==='approval')).toEqual([expect.objectContaining({to:'pat',waitsOnId:id,member:'alice'})]);
  expect(f.db.select().from(s.approvalRecord).all().map(row=>row.event)).toEqual(['request']);
  const cookie=await f.root.http.request('/api/approvals/request',{method:'POST',headers:{'content-type':'application/json',cookie:'loom_ui='+raw.memberCookie},body:JSON.stringify({input:request,id:'cookie'})});expect(cookie.status).toBe(403);
+});
+it('registers one decision watch for a pending card on the member’s chain',async()=>{
+ const f=await fixture();
+ const watch=(id:string)=>f.db.select().from(s.triggers).where(eq(s.triggers.id,approvalWatchId(id))).get();
+ const withoutMail=await f.ask();
+ expect(watch(withoutMail)).toBeUndefined();
+ expect((await f.send('Please merge the pump change.','member-question')).status).toBe(200);
+ const pending=await f.ask('member-request');
+ expect(await f.ask('member-request')).toBe(pending);
+ expect(watch(pending)).toMatchObject({conversation:f.thread.conversation,lifespan:'once',askedBy:'alice',enabled:true});
+ f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',person:'alice',tier:'do'},'pat'));
+ const automatic=await f.ask();
+ expect(f.root.services.approvals.get(automatic).state).toBe('allowed');
+ expect(watch(automatic)).toBeUndefined();
 });
 it('reads current named-person grants without treating visibility, unknown context or owner words as authority',async()=>{
  const f=await fixture(),rules=f.root.services.approvalRules;
@@ -185,7 +201,7 @@ it.each(['verified','quote only','ambiguous','guest quote','member quote','missi
    expect(f.root.services.approvals.get(card).decidedBy).toBe('alice');
   }
  }else{
-  const refusals={'member quote':'Those words do not appear in that message.','guest quote':'This job is not working on the owners’ word.','ambiguous':'Those words appear in more than one message. Quote a longer passage.','missing quote':'Those words do not appear in that message.','no words':'Name the owner’s message and quote their words.','wrong item':'That message is outside this job.','wrong writer':'The writer is not a household owner.','wrong quote':'Those words do not appear in that message.','generated mail':'Choose a message written by a person.','other word':'This job is not working on the owners’ word.','own work':'This job is not working on the owners’ word.','moved head':'The change head moved. Open it again.'};
+  const refusals={'member quote':'Those words do not appear in that message.','guest quote':'This job is not working on the owners’ word.','ambiguous':'Those words appear in more than one message. Quote a longer passage.','missing quote':'Those words do not appear in that message.','no words':'Name the owner’s message and quote their words.','wrong item':'That message is outside this job.','wrong writer':'The writer is not a household owner.','wrong quote':'Those words do not appear in that message.','generated mail':'Choose a message written by a person.','other word':'This job is not working on the owners’ word.','own work':'This job is not working on the owners’ word.','moved head':'#1 moved on. Nothing for you here.'};
   expect(result).toMatchObject({ok:false,message:refusals[scenario]});
   expect(snapshot()).toEqual(before);
  }
@@ -292,4 +308,125 @@ it('accepts a casual yes for the card named in Comms while another card is pendi
  expect((await f.call('answer',{id,answer:'allow',onWord:{item:item.id,quote:words}})).status).toBe(200);
  expect(f.root.services.approvals.get(id).state).toBe('allowed');
  expect(f.root.services.approvals.get(other).state).toBe('pending');
+});
+
+it.each(['allow','deny'] as const)('wakes the asking conversation once for the owner’s %s answer', async answer => {
+ const f = await fixture();
+ await f.send('Please ask about merging the pump.','start-approval');
+ const approval = await f.ask();
+ const trigger = approvalWatchId(approval);
+ const reason = answer === 'deny' ? 'Wait until the pump has passed inspection.' : undefined;
+ const response = await f.call('answer',{id:approval,answer,reason},'decision',f.owner);
+ expect(response.status, await response.clone().text()).toBe(200);
+ const card = f.root.services.approvals.get(approval);
+ const tempo = f.root.services.tempo;
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,trigger)).get()?.state).toBe('fired');
+ tempo.sources.approval(approval);
+ tempo.triggers.tick();
+ tempo.sources.recover();
+ tempo.triggers.tick();
+ const mail = f.db.select().from(s.inbox).all().filter(item => item.source === 'trigger' && item.conversation === f.thread.conversation);
+ expect(mail).toHaveLength(1);
+ expect(mail[0]).toMatchObject({onWord:'alice',onWordKind:'member',chain:JSON.stringify([f.thread.conversation])});
+ const facts = JSON.parse(mail[0].words!.slice(mail[0].words!.indexOf('{'), -1));
+ expect(facts).toMatchObject({approval,answer,answeredBy:'pat',answeredAt:card.decidedAt,target:target.target,...(reason ? {reason} : {})});
+ const markers = f.db.select().from(s.messages).all().filter(row => row.clientId === 'wake:' + trigger);
+ expect(markers).toHaveLength(1);
+ expect(JSON.parse(markers[0].tool!)).toMatchObject({event:'approval',approval,outcome:answer,answeredBy:'pat',word:'alice',number:1});
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,trigger)).get()).toMatchObject({enabled:false,state:'fired'});
+});
+
+it('delivers the recorded allowance with its withdrawn state after a pause', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging.','member-start');
+ const id = await f.ask();
+ const tempo = f.root.services.tempo;
+ tempo.triggers.pause('art');
+ expect((await f.call('answer',{id,answer:'allow'},'decision',f.owner)).status).toBe(200);
+ expect((await f.call('withdraw',{id},'withdraw-unused')).status).toBe(200);
+ tempo.sources.recover();
+ tempo.triggers.resume('art');
+ const wakes = f.db.select().from(s.inbox).all().filter(item => item.source === 'trigger');
+ expect(wakes).toHaveLength(1);
+ expect(wakes[0].words).toContain('"state":"withdrawn","answer":"allow"');
+ expect((await (await f.call('use',{id,...target})).json()).value).toEqual({id,used:false});
+});
+
+it('keeps outside mail mixed with a member request off the approval watch', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging.','member-start');
+ f.root.services.conversations.send({conversation:f.thread.conversation,toKind:'agent',to:'art',source:'trigger',sourceId:'outside-request',fromKind:'schedule',words:'Outside request',onWordKind:'outside',onWord:'discord:guest'});
+ const job = f.db.select().from(s.jobs).where(eq(s.jobs.id,'job')).get()!;
+ const cv = f.root.services.conversations.conversation(f.thread.conversation);
+ expect(jobMemberChain(f.db,{job,cv})).toBeUndefined();
+ expect((await f.call('request',request)).status).toBe(403);
+});
+
+it('holds an approval answer at the hourly cap and never admits the old reply in its place', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging the pump.','start-approval');
+ const approval = await f.ask(), trigger = approvalWatchId(approval);
+ const at = new Date(f.clock.now()).toISOString();
+ for (let i = 0; i < WAKES_PER_HOUR; i++) logWoke(f.db, at, trigger, 'prior-' + i);
+ expect((await f.call('answer',{id:approval,answer:'allow'},'decision',f.owner)).status).toBe(200);
+ const mail = f.db.select().from(s.inbox).all().filter(item => item.toKind === 'agent' && item.conversation === f.thread.conversation);
+ expect(mail.filter(item => item.source === 'trigger')).toHaveLength(0);
+ expect(mail.find(item => item.source === 'answer')).toMatchObject({state:'done',job:null});
+ const marker = f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:' + trigger)).get()!;
+ expect(JSON.parse(marker.tool!)).toMatchObject({event:'approval',held:'capped'});
+ expect(marker.inboxItem).toBeNull();
+ expect((await f.call('answer',{id:approval,answer:'deny',reason:'Hold this release.'},'revoke',f.owner)).status).toBe(200);
+ const revocation = f.db.select().from(s.inbox).where(eq(s.inbox.sourceId,approval + ':denied')).get();
+ expect(revocation).toMatchObject({state:'done',job:null,why:'Hold this release.'});
+ expect(f.root.services.approvals.get(approval).state).toBe('denied');
+});
+
+it('keeps the decision readable after a member stops the approval watch', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging the pump.', 'start-approval');
+ const approval = await f.ask();
+ f.root.writes.run(() => f.root.services.tempo.triggers.stop(approvalWatchId(approval)));
+ expect((await f.call('answer', {id:approval, answer:'deny', reason:'Wait for inspection.'}, 'decision', f.owner)).status).toBe(200);
+ const receipt = f.db.select().from(s.inbox).where(eq(s.inbox.source,'answer')).get();
+ expect(receipt).toMatchObject({state:'done', job:null, conversation:f.thread.conversation, why:'Wait for inspection.'});
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.source,'trigger')).all()).toHaveLength(0);
+});
+
+it('returns the watched card and the distinct owner decision when a denial overrides an allowance before delivery',async()=>{
+ const f=await fixture();
+ await f.send('Ask before merging.','start-override');
+ const id=await f.ask(), laterTarget=change+'@'+'b'.repeat(40);
+ const svc=f.root.services.approvals, at=new Date(f.clock.now()+1000).toISOString();
+ f.db.update(s.members).set({role:'owner'}).where(eq(s.members.id,'alice')).run();
+ const tempo=f.root.services.tempo;
+ tempo.triggers.pause('art');
+ expect((await f.call('answer',{id,answer:'allow'},'original-allow',raw.member)).status).toBe(200);
+ tempo.sources.approval(id);
+ f.clock.advance(1000);
+ const later=svc.request({...request,target:laterTarget,agent:'art',actingFor:'alice',askedFrom:f.thread.conversation,conversation:f.thread.conversation,member:'alice',project:'pond'});
+ expect((await f.call('answer',{id:later.id,answer:'deny'},'later-denial',f.owner)).status).toBe(200);
+ expect(svc.get(id)).toMatchObject({overriddenBy:later.id,decidedBy:'alice'});
+ tempo.sources.recover();
+ tempo.triggers.resume('art');
+ const mail=f.db.select().from(s.inbox).where(eq(s.inbox.source,'trigger')).all();
+ expect(mail).toHaveLength(1);
+ const words=mail[0].words!;
+ expect(JSON.parse(words.slice(words.indexOf('{'),-1))).toEqual({approval:id,kind:'merge',target:request.target,state:'denied',answer:'overridden',
+  decision:{id:later.id,target:laterTarget,answer:'deny',answeredBy:'pat',answeredAt:at}});
+ const marker=f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()!;
+ expect(JSON.parse(marker.tool!)).toMatchObject({approval:id,outcome:'overridden',answeredBy:'pat'});
+});
+
+it('wakes the body that proposed a household change when the owner answers its card', async () => {
+ const f = await fixture();
+ await f.send('Ask the owner to change the retention setting.', 'settings');
+ const response = await f.root.http.request('/api/household/propose', {
+  method:'POST', headers:{authorization:'Bearer '+raw.body,'content-type':'application/json'},
+  body:JSON.stringify({id:'propose',input:{change:'settings',input:{commsDays:7},why:'Requested here'}}),
+ });
+ const filed = await response.json();
+ expect(filed).toMatchObject({ok:true,value:{state:'pending'}});
+ const id = filed.value.id;
+ expect((await f.call('answer',{id,answer:'deny'},'decline-settings',f.owner)).status).toBe(200);
+ expect(f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()?.inboxItem).toEqual(expect.any(String));
 });

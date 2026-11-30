@@ -1,5 +1,6 @@
 /** One owner intent grants a standing project rule and answers this exact head.
  * The agent still performs any forge action through its own current checks. */
+import {movedPull} from './apps/stale-merge-cards.js';
 import {isNobody} from './policy.js';
 import {COMMIT,mergeTargetFor} from './apps/merge-target.js';
 import {eq} from 'drizzle-orm';
@@ -20,9 +21,12 @@ export function registerSharedWorkAlways(operations:Operations,db:DataDatabase,s
  const answers=changeAnswers(db,service);
  const binding=(input:Input)=>{
   const card=request(input.approval),row=change(input.change);
+  if(row && card?.target===mergeTargetFor(row.id,input.head) && (row.headCommit!==input.head || row.state!=='open'))
+   throw new OperationError('conflict',movedPull(row.number,row.state));
+  if(card?.state==='withdrawn')throw new OperationError('conflict','This approval was withdrawn.');
   if(!card||!row||card.kind!=='merge'||card.operation!==null||!row.agent||card.agent!==row.agent
    ||card.target!==mergeTargetFor(row.id,input.head)||row.headCommit!==input.head||card.project!==input.project||row.project!==input.project
-   ||isNobody(card.actingFor))throw new OperationError('conflict','The merge request changed. Open it again.');
+   ||isNobody(card.actingFor))throw new OperationError('conflict','This merge request can no longer be answered.');
   if(rules.personFor(card.actingFor)!==input.person)throw new OperationError('conflict','The person for this request changed. Open it again.');
   return {card,row};
  };
@@ -38,7 +42,7 @@ export function registerSharedWorkAlways(operations:Operations,db:DataDatabase,s
    const key=rules.set({kind:'merge',scope:`project:${input.project}`,person:input.person,tier:'do'},ctx.viewer.id);
    try{answers.answer({change:input.change,head:input.head,approval:input.approval,member:ctx.viewer.id,allow:true});}
    catch(error){
-    if(error instanceof Error&&['Change is no longer open','Change head has changed','Approval does not match this change','Approval is already answered','Approval cannot be denied now'].includes(error.message))throw new OperationError('conflict','The merge request changed. Open it again.');
+    if(error instanceof Error&&['Change is no longer open','Change head has changed','Approval does not match this change','Approval is already answered','Approval cannot be denied now'].includes(error.message))throw new OperationError('conflict','This merge request can no longer be answered.');
     throw error;
    }
    service.recordGrant(card.id,`Standing merge rule for ${input.project}${input.person?` for ${input.person}`:''}`);

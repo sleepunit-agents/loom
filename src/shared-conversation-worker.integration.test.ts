@@ -16,6 +16,7 @@ import {bodyFixture,bodyCredentials as raw,credentialHash as hash} from '../test
 import {httpWorkerControl} from './runtime/worker-http.js';
 import {commandWorkerExecutor,type ProcessRuntime} from './runtime/worker-process.js';
 import {workOnce} from './runtime/worker.js';
+import {approvalWatchId,wakeFacts} from './core/conversations/wakes.js';
 import * as s from './core/data/schema.js';
 vi.mock('node:child_process',()=>({spawn:vi.fn()}));
 const clean:(()=>void|Promise<void>)[]=[];afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();vi.mocked(spawn).mockReset();vi.restoreAllMocks();});
@@ -155,15 +156,41 @@ it.each(['fixture','claude','tempo'] as const)('builds and runs an in-process %s
  }
  const job=f.db.select().from(s.jobs).get()!;
  expect(job).toMatchObject({state:'done',brief:'',logTail:null,exitCode:0,build:'fixture-image'});expect(finish).toHaveBeenCalledExactlyOnceWith(job.id,0,'','body');expect(owned?.every(byte=>byte===0)).toBe(true);
- // The callback pause before confirmation is independently asserted by the receiving-program proof.
- expect(f.db.select().from(s.inbox).get()).toMatchObject({state:'done',toKind:'agent',to:'art',job:job.id});expect(f.db.select().from(s.messages).all().map(row=>row.delivery)).toEqual(['delivered',null]);
-expect(f.db.select().from(s.turns).all()).toMatchObject([{kind:'message',fromKind:'person'},...Array.from({length:nativeActions},()=>({kind:'action',run:job.id,model:'fixture-actual-model',outcome:'progressed'})),{kind:'reply',run:job.id,model:'fixture-actual-model',outcome:harness==='fixture'?'answered':'progressed',...(harness==='fixture'?{latencyMs:23}:{})}]);expect(f.db.select().from(s.conversations).get()).toMatchObject({turnCount:2+nativeActions});expect(f.db.select({id:s.jobs.id}).from(s.jobs).where(and(eq(s.jobs.conversation,f.thread.conversation),inArray(s.jobs.state,['queued','starting','running']))).all()).toEqual([]);
+ const messages=f.db.select().from(s.messages).all(), cards=f.db.select().from(s.approvals).all();
+ const markers=messages.filter(row=>row.kind==='notice');
+ expect(markers).toHaveLength(variant==='tempo'?2:0);
+ const wakeMail=f.db.select().from(s.inbox).where(eq(s.inbox.source,'trigger')).all();
+ expect(wakeMail).toHaveLength(markers.length);
+ for(const [index,marker] of markers.entries()){
+  const card=cards[index],trigger=approvalWatchId(card.id),answer=index===0?'allow':'deny';
+  expect(marker).toMatchObject({thread:f.thread.id,sender:'loom',words:null,delivery:null,clientId:'wake:'+trigger,inboxItem:wakeMail[index].id});
+  expect(wakeFacts(marker)).toMatchObject({event:'approval',approval:card.id,approvalKind:'setting',outcome:answer,answeredBy:'alice',word:'alice',trigger});
+  expect(wakeMail[index]).toMatchObject({conversation:f.thread.conversation,to:'art',onWord:'alice',state:'waiting',job:null});
+  const words=wakeMail[index].words!;
+  expect(JSON.parse(words.slice(words.indexOf('{'),-1))).toMatchObject({approval:card.id,kind:'setting',target:card.target,answer,answeredBy:'alice'});
+ }
+ const spoken=messages.filter(row=>row.kind!=='notice');
+ expect(spoken.map(row=>[row.kind,row.delivery])).toEqual([['message','delivered'],['reply',null]]);
+ expect(f.db.select().from(s.inbox).get()).toMatchObject({state:'done',toKind:'agent',to:'art',job:job.id});
+ expect(f.db.select().from(s.turns).all()).toMatchObject([{kind:'message',fromKind:'person'},
+  ...markers.map(()=>({kind:'wake',fromKind:'schedule'})),
+  ...Array.from({length:nativeActions},()=>({kind:'action',run:job.id,model:'fixture-actual-model',outcome:'progressed'})),
+  {kind:'reply',run:job.id,model:'fixture-actual-model',outcome:harness==='fixture'?'answered':'progressed',...(harness==='fixture'?{latencyMs:23}:{})}]);
+ expect(f.db.select().from(s.conversations).get()).toMatchObject({turnCount:2+nativeActions+markers.length});
+ const activeJobs=()=>f.db.select().from(s.jobs).where(and(eq(s.jobs.conversation,f.thread.conversation),inArray(s.jobs.state,['queued','starting','running']))).all();
+ expect(activeJobs()).toEqual([]);
  if(harness==='fixture')expect(f.db.select().from(s.digests).get()).toMatchObject({run:job.id,revision:1,summary:'Completed fictitious worker input'});
  else expect(f.db.select().from(s.digests).all()).toMatchObject([{conversation:f.thread.conversation,run:job.id,revision:1,summary:'Completed this stretch of work.',inboxItem:null}]);
  expect(f.db.select().from(s.agentStatus).get()).toMatchObject({state:'idle',work:''});
  if(harness==='fixture')expect(f.db.select().from(s.findings).get()).toMatchObject({conversation:f.thread.conversation,turnSeq:2,day:new Date(f.clock.now()).toISOString().slice(0,10),measure:'useful',score:4,text:'Fictitious comparison was useful'});else expect(f.db.select().from(s.findings).all()).toEqual([]);
- const messages=f.db.select().from(s.messages).all();expect(await Promise.all(messages.map(row=>f.key.open(row.words!)))).toEqual(['PRIVATE WORKER INPUT','PRIVATE WORKER REPLY']);
+ expect(await Promise.all(spoken.map(row=>f.key.open(row.words!)))).toEqual(['PRIVATE WORKER INPUT','PRIVATE WORKER REPLY']);
  expect(tokenCopy).toBeDefined();const token=tokenCopy!.toString();expect(f.db.select().from(s.tokens).where(eq(s.tokens.fingerprint,hash(token))).get()).toMatchObject({job:job.id,madeFrom:hash(raw.runner)});
  const denied=await fetch(url+'/api/conversation/status',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({input:{state:'working',work:''},id:'ended'})});expect(denied.status).toBe(401);
  const durable=f.db.$client.serialize();for(const value of [token,'PRIVATE WORKER INPUT','PRIVATE WORKER REPLY','PRIVATE NATIVE DIAGNOSTIC'])expect(durable.includes(Buffer.from(value))).toBe(false);
+ if(variant==='tempo'){
+  f.clock.advance(60_000);
+  await vi.waitFor(()=>expect(activeJobs()).toMatchObject([{state:'queued',agent:'art'}]));
+  const followup=activeJobs()[0];
+  expect(f.db.select().from(s.inbox).where(eq(s.inbox.job,followup.id)).all().map(item=>item.id)).toEqual(wakeMail.map(item=>item.id));
+ }
 });

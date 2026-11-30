@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import {heldFindings} from './core/conversations/review-loop.js';
 import {fileLoopApproval} from './core/conversations/review-result.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
@@ -200,8 +201,33 @@ it('files an owner approval for an oversized real referee payload and keeps both
  expect(f.db.select().from(s.jobs).all()).toEqual(before.jobs);
  expect((await f.ask(input,'oversized-again')).status).toBe(409);
  await mergeStillAsks(f,'oversized');
- f.push();expect((await f.ask({},'oversized-after-push')).status).toBe(409);
+ f.push();
+ expect(f.root.services.approvals.get(answer.approval).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(answer.approval).at(-1)?.note).toBe('#3 moved on. Nothing for you here.');
+ const checked=await round(f,{},'- MAJOR pump output is still wrong.\nVERDICT: BLOCKING','oversized-after-push');
+ expect(checked.receipt).toMatchObject({kind:'review',commit:f.head()});
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([
+  expect.objectContaining({target:`${change}@${f.head()}`,why:expect.stringContaining('replacement head')})]);
+ expect((await f.ask({},'another-cycle')).status).toBe(409);
  await mergeStillAsks(f,'oversized-new-head');
+});
+it('releases a manually withdrawn referee stop on the first new head read, even if the original head returns',async()=>{
+ const f=await fixture(),input=await oversizedReferee(f);
+ const {approval}=(await (await f.ask(input,'oversized-stop')).json()).value;
+ f.root.writes.run(()=>f.root.services.approvals.withdraw(approval,'art'));
+ expect((await f.ask({},'after-manual-withdrawal')).status).toBe(409);
+ const original=f.head();
+ const beforePush=await heldFindings(f.db,f.key,change,f.now());
+ expect(beforePush.findings.map(row=>row.step)).toEqual([...Array(12).fill(1),...Array(12).fill(2)]);
+ f.push();
+ expect(await heldFindings(f.db,f.key,change,f.now())).toEqual(beforePush);
+ const moved=f.root.services.approvals.record(approval);
+ expect(moved.filter(row=>row.event==='withdraw').map(row=>row.note)).toEqual(['','#3 moved on. Nothing for you here.']);
+ f.put(fixtureChange({head:{id:f.head(),ref:'art/t1781-fix'},files}));
+ f.put(fixtureChange({head:{id:original,ref:'art/t1781-fix'},files}));
+ expect((await (await f.ask({target:{change:'acme/app#3',head:original}},'review-after-rollback')).json()).value)
+  .toMatchObject({kind:'review',commit:original});
+ expect(f.root.services.approvals.record(approval)).toEqual(moved);
 });
 it('answers an exact retry of an oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
@@ -347,10 +373,8 @@ it('ends five ordinary reviews across five heads with an owner card and refuses 
  expect(last.words).toContain('5 review rounds since the last CLEAR or SHIP');
  expect(last.words).toContain('Loom filed the merge as an approval for an owner and runs no further round');
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`,conversation:f.build}]);
- const before=f.db.select().from(s.conversations).all();
  expect((await f.ask({},'sixth-same-head')).status).toBe(409);
- f.push();expect((await f.ask({},'sixth-new-head')).status).toBe(409);
- expect(f.db.select().from(s.conversations).all()).toEqual(before);
+ f.push();expect((await (await f.ask({},'sixth-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'bounded-new-head');
 });
 it('does not claim an oversized-payload approval was filed when storage fails, and can retry after repair',async()=>{

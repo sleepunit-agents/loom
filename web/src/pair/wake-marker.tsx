@@ -9,6 +9,11 @@ const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numer
 export function wakeWhat(w: CommsWake): string {
   const pull = w.number ? '#' + w.number : w.change ? '#' + (w.change.split('#').at(-1) ?? '') : 'pull request';
   switch (w.event) {
+    case 'approval': {
+      const action = w.approvalKind === 'merge' && w.change ? 'merging ' + pull : 'the request' + (w.change ? ' for ' + pull : '');
+      if (w.outcome === 'overridden') return (w.answeredBy ?? 'The owner') + '’s denial overrode the earlier allowance for ' + action;
+      return (w.answeredBy ?? 'The owner') + (w.outcome === 'allow' ? ' allowed ' : ' denied ') + action;
+    }
     case 'merged': case 'closed': return pull + ' ' + w.event;
     case 'checks': return pull + ' checks ' + (w.outcome ?? 'finished');
     case 'install': return pull + ' install ' + (w.outcome ?? 'finished');
