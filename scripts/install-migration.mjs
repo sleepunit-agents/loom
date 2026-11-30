@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {createHash, randomUUID} from 'node:crypto';
+import {readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {promisify} from 'node:util';
+import Database from 'better-sqlite3';
+import {checksum} from './household-migration-rehearsal.mjs';
+import {approvalService} from '../dist/apps/approvals.js';
+import {dataDatabase} from '../dist/core/data/database.js';
+import {householdOwners} from '../dist/shared-sharing.js';
+
+const run = promisify(execFile);
+function read(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+function save(path, value) {
+  const tmp = path + '.' + randomUUID();
+  writeFileSync(tmp, JSON.stringify(value), {flag: 'wx', mode: 0o600});
+  renameSync(tmp, path);
+}
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// The installer supplies a private, single-writer directory unique to this request.
+// Cache the successful rehearsal across the owner's answer. Never accept evidence
+// or an approval id from the requesting conversation.
+export function createMigrationPorts({databasePath, evidenceDirectory, conversation, agent, member, project}) {
+  const resultFile = join(evidenceDirectory, 'migration-evidence.json');
+  function receipt({target, before}) {
+    const saved = read(resultFile);
+    if (saved) {
+      assert.equal(saved.target, target, 'Rehearsal belongs to another target');
+      assert.deepEqual(saved.before, before, 'Installed build or schema changed since rehearsal');
+    }
+    return saved;
+  }
+  function card(input, recovery) {
+    const {target, before, evidence} = input;
+    const saved = receipt(input);
+    assert.ok(saved, 'Missing rehearsal');
+    assert.deepEqual(saved.evidence, evidence);
+    const file = join(evidenceDirectory, recovery ? 'migration-recovery-card.json' : 'migration-install-card.json');
+    const exact = 'household:' + (recovery ? 'migration-recovery:' : 'migration-install:') + target + ':' + digest(saved);
+    const client = new Database(databasePath, {fileMustExist: true});
+    try {
+      client.pragma('foreign_keys = ON');
+      const db = dataDatabase(client);
+      const approvals = approvalService(db);
+      return client.transaction(() => {
+        const stored = read(file);
+        if (!stored) {
+          const wording = recovery ? 'Review recovery for the failed migration install' : 'Install the rehearsed database migration';
+          const request = approvals.request({
+            agent, member, actingFor: member, project, conversation, askedFrom: conversation,
+            kind: 'command', target: exact, what: wording,
+            why: recovery ? 'Post-install verification failed.' : 'The merged build changes the household database.',
+            ask: wording + ' for build ' + target + '?',
+            ifYes: recovery ? 'Start a recovery review. Restoring live data requires a separate owner decision.' : 'Install this build on the household and one.',
+            ifNo: recovery ? 'Leave the failed install for the owner to inspect.' : 'Keep the installed build.',
+            details: JSON.stringify({target, installed: before, rehearsal: evidence}, null, 2),
+          });
+          save(file, {id: request.id, exact});
+          return 'pending';
+        }
+        assert.equal(stored.exact, exact);
+        const existing = approvals.get(stored.id);
+        assert.equal(existing.target, exact);
+        assert.equal(existing.conversation, conversation);
+        if (existing.state === 'pending') return 'pending';
+        if (recovery || existing.state !== 'allowed' || !householdOwners(db).includes(existing.decidedBy)) return 'denied';
+        return approvals.use(existing.id, agent, 'command', exact).ok ? 'allowed' : 'denied';
+      }).immediate();
+    } finally { client.close(); }
+  }
+  return {
+    async rehearse({target, checkout, before}) {
+      const saved = receipt({target, before});
+      if (saved) return saved.evidence;
+      const script = join(checkout, 'scripts/household-migration-rehearsal.mjs');
+      const {stdout} = await run(process.execPath, [script, databasePath, evidenceDirectory], {cwd: checkout});
+      const evidence = JSON.parse(stdout);
+      assert.equal(evidence.from, before.schema);
+      assert.ok(evidence.to > evidence.from && evidence.rollback.tested);
+      save(resultFile, {target, before, evidence});
+      return evidence;
+    },
+    async authorize(input) {
+      const saved = receipt(input);
+      assert.ok(saved, 'Missing rehearsal');
+      const rollback = saved.evidence.rollback;
+      assert.equal(await checksum(rollback.snapshot), rollback.sha256, 'Rollback snapshot changed');
+      return card(input, false);
+    },
+    failed: input => card(input, true),
+  };
+}
