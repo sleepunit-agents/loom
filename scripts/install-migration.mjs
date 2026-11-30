@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
+import {installCommand} from './install-command.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {promisify} from 'node:util';
-import Database from 'better-sqlite3';
-import {checksum} from './household-migration-rehearsal.mjs';
+import {checksum, openMigrationSource} from './household-migration-rehearsal.mjs';
 import {approvalService} from '../dist/apps/approvals.js';
 import {dataDatabase} from '../dist/core/data/database.js';
 import {householdOwners} from '../dist/shared-sharing.js';
 
-const run = promisify(execFile);
+const migrationTimeoutMs = 15 * 60_000;
 function read(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
@@ -25,7 +23,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 // The installer supplies a private, single-writer directory unique to this request.
 // Cache the successful rehearsal across the owner's answer. Never accept evidence
 // or an approval id from the requesting conversation.
-export function createMigrationPorts({databasePath, evidenceDirectory, conversation, agent, member, project}) {
+export function createMigrationPorts({databasePath, databaseId, evidenceDirectory, conversation, agent, member, project}) {
   const resultFile = join(evidenceDirectory, 'migration-evidence.json');
   function receipt({target, before}) {
     const saved = read(resultFile);
@@ -43,7 +41,7 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
     const finalRecovery = recovery ? read(join(evidenceDirectory,'migration-final-recovery.json')) : null;
     const details = {target, installed:before, rehearsal:evidence, ...(recovery ? {finalRecovery} : {})};
     const exact = 'household:' + (recovery ? 'migration-recovery:' : 'migration-install:') + target + ':' + digest(saved);
-    const client = new Database(databasePath, {fileMustExist: true});
+    const client = openMigrationSource(databasePath, {}, databaseId);
     try {
       client.pragma('foreign_keys = ON');
       const db = dataDatabase(client);
@@ -77,6 +75,8 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
         if (existing.state === 'pending') return 'pending';
         if (existing.state !== 'allowed' || !householdOwners(db).includes(existing.decidedBy)) return 'denied';
         if (recovery || input.spend === false) return 'allowed';
+        if (typeof input.reserve !== 'function') throw Error('Missing live install reservation');
+        input.reserve();
         return approvals.use(existing.id, agent, 'command', exact).ok ? 'allowed' : 'denied';
       }).immediate();
     } finally { client.close(); }
@@ -87,7 +87,7 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
       const saved = receipt({target, before});
       if (saved) return saved.evidence;
       const script = join(checkout, 'scripts/household-migration-rehearsal.mjs');
-      const {stdout} = await run(process.execPath, [script, databasePath, evidenceDirectory], {cwd: checkout});
+      const stdout = await installCommand(process.execPath, [script, databasePath, evidenceDirectory, databaseId], {cwd: checkout, timeoutMs:migrationTimeoutMs});
       const evidence = JSON.parse(stdout);
       assert.equal(evidence.from, before.schema);
       assert.ok(evidence.to > evidence.from && evidence.rollback.tested);
@@ -105,7 +105,7 @@ export function createMigrationPorts({databasePath, evidenceDirectory, conversat
       const saved = receipt(input);
       assert.deepEqual(saved?.evidence, input.evidence);
       const script = join(input.checkout, 'scripts/household-migration-rehearsal.mjs');
-      await run(process.execPath, [script, databasePath, evidenceDirectory, 'apply', String(saved.evidence.from), String(saved.evidence.to)], {cwd:input.checkout});
+      await installCommand(process.execPath, [script, databasePath, evidenceDirectory, databaseId, 'apply', String(saved.evidence.from), String(saved.evidence.to)], {cwd:input.checkout, timeoutMs:migrationTimeoutMs});
       const final = read(join(evidenceDirectory,'migration-final-recovery.json'));
       assert.ok(final?.rollback.tested, 'Missing final rollback proof');
     },

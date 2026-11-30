@@ -1,4 +1,4 @@
-import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readdirSync, statSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {setTimeout as pause} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -13,6 +13,8 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
   const databasePath = join(dir, 'source.db');
   const from = dataSchemaNumber - 1;
   const client = new Database(databasePath);
+  const {dev,ino}=statSync(databasePath,{bigint:true});
+  const databaseId=dev+':'+ino;
   try {
     client.exec(readFileSync(resolve('src/core/data/shipped-shapes/'+from+'.sql'), 'utf8'));
     const now = new Date().toISOString();
@@ -20,7 +22,7 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     client.prepare("INSERT INTO members(id,role,joined_at) VALUES ('alex','owner',?)").run(now);
     client.exec("INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('fern','test','green','white','drop','dot')");
     client.prepare("INSERT INTO conversations(id,agent,member,venue,place,label,started_at,last_at,turn_count) VALUES ('cv-test','fern','alex','loom','test','Test',?,?,0)").run(now, now);
-    const gate = createMigrationPorts({databasePath, evidenceDirectory: dir, conversation:'cv-test', member:'alex', agent:'fern'});
+    const gate = createMigrationPorts({databasePath,databaseId, evidenceDirectory: dir, conversation:'cv-test', member:'alex', agent:'fern'});
     const target = 'b'.repeat(40);
     const before = {household:'a'.repeat(40), one:'a'.repeat(40), schema:from};
     const evidence = await gate.rehearse({target, before, checkout:resolve('.')});
@@ -44,7 +46,9 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     expect(JSON.parse(card.details).rehearsal).toEqual(evidence);
     cards.allow(card.id, 'alex');
     await expect(gate.authorize({...input,target:'c'.repeat(40)})).rejects.toThrow();
-    expect(await gate.authorize(input)).toBe('allowed');
+    await expect(gate.authorize({...input,reserve(){throw Error('deadline')}})).rejects.toThrow('deadline');
+    expect(cards.get(card.id).state).toBe('allowed');
+    expect(await gate.authorize({...input,reserve(){}})).toBe('allowed');
     expect(await gate.authorize(input)).toBe('denied');
     expect(cards.list()).toHaveLength(1);
 
@@ -59,7 +63,7 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     // Exercise a real owner Allow on a separate exact recovery rehearsal.
     const secondDir=join(dir,'second');
     mkdirSync(secondDir);
-    const second=createMigrationPorts({databasePath,evidenceDirectory:secondDir,conversation:'cv-test',member:'alex',agent:'fern'});
+    const second=createMigrationPorts({databasePath,databaseId,evidenceDirectory:secondDir,conversation:'cv-test',member:'alex',agent:'fern'});
     const next='c'.repeat(40);
     const secondEvidence=await second.rehearse({target:next,before,checkout:resolve('.')});
     const secondInput={target:next,before,evidence:secondEvidence};
@@ -76,7 +80,7 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
 
     const finalDir=join(dir,'final');
     mkdirSync(finalDir);
-    const finalGate=createMigrationPorts({databasePath,evidenceDirectory:finalDir,conversation:'cv-test',member:'alex',agent:'fern'});
+    const finalGate=createMigrationPorts({databasePath,databaseId,evidenceDirectory:finalDir,conversation:'cv-test',member:'alex',agent:'fern'});
     const nextTarget='d'.repeat(40);
     const original=await finalGate.rehearse({target:nextTarget,before,checkout:resolve('.')});
     const approved={target:nextTarget,before,evidence:original};
@@ -86,7 +90,7 @@ it('rehearses and restores the populated copy, then spends the exact owner answe
     addMember.run('during-wait',now);
     const finalCard=cards.list().find(row=>row.target.includes('migration-install:'+nextTarget));
     cards.allow(finalCard.id,'alex');
-    expect(await finalGate.authorize(approved)).toBe('allowed');
+    expect(await finalGate.authorize({...approved,reserve(){}})).toBe('allowed');
     addMember.run('before-drain',now);
     client.pragma('busy_timeout = 0');
     const folders=()=>readdirSync(finalDir).filter(name=>name.startsWith('migration-')&&!name.endsWith('.json'));

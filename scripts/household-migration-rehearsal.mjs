@@ -2,7 +2,7 @@ import {installEntry} from './install-entry.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, createReadStream, mkdtempSync, rmSync, openSync, closeSync, fsyncSync, renameSync, writeFileSync} from 'node:fs';
+import {copyFileSync, createReadStream, mkdtempSync, rmSync, statSync, readdirSync, openSync, closeSync, fsyncSync, renameSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
@@ -12,6 +12,26 @@ export async function checksum(file) {
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(file)) hash.update(bytes);
   return hash.digest('hex');
+}
+
+function physicalId(path) {
+  const {dev,ino} = statSync(path,{bigint:true});
+  return dev+':'+ino;
+}
+
+// Each child opens its own connection. Verify the descriptor SQLite actually
+// acquired as well as the pathname, including after a symlink replacement.
+export function openMigrationSource(path, options, expected) {
+  assert.equal(physicalId(path), expected, 'Household database file changed');
+  const owned = () => readdirSync('/proc/self/fd').filter(fd => {
+    try { return physicalId('/proc/self/fd/'+fd) === expected; } catch { return false; }
+  });
+  const previous = new Set(owned());
+  const client = new Database(path,{fileMustExist:true,...options});
+  try {
+    assert.ok(owned().some(fd=>!previous.has(fd)), 'SQLite opened another household file');
+    return client;
+  } catch (error) { client.close(); throw error; }
 }
 
 function inspect(file) {
@@ -30,12 +50,12 @@ function inspect(file) {
 
 // Keep the private, consistent pre-upgrade image for the owner's rollback decision.
 // Only the disposable trial file is replaced; live restoration is a separate owner action.
-export async function rehearseMigration(databasePath, evidenceDirectory) {
+export async function rehearseMigration(databasePath, evidenceDirectory, databaseId) {
   const dir = mkdtempSync(join(evidenceDirectory, 'migration-'));
   const snapshot = join(dir, 'rollback.sqlite');
   const trial = join(dir, 'trial.sqlite');
   try {
-    const source = new Database(databasePath, {readonly: true, fileMustExist: true});
+    const source = openMigrationSource(databasePath, {readonly:true}, databaseId);
     try { source.prepare('VACUUM INTO ?').run(snapshot); } finally { source.close(); }
     const before = inspect(snapshot);
     const sha256 = await checksum(snapshot);
@@ -68,14 +88,15 @@ function syncPath(path) {
   const fd = openSync(path,'r');
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
-export function applyRehearsedMigration(source, directory, from, to) {
+export function applyRehearsedMigration(source, directory, from, to, databaseId) {
   assert.equal(to, dataSchemaNumber);
-  const client = new Database(source, {fileMustExist: true});
+  const client = openMigrationSource(source, {}, databaseId);
   try {
     upgradeDataSchema(client, undefined, current => {
+      assert.equal(physicalId(source), databaseId, 'Household database changed before migration');
       assert.equal(current, from);
       assert.ok(current < to);
-      const result = execFileSync(process.execPath, [fileURLToPath(import.meta.url), source, directory], {encoding:'utf8'});
+      const result = execFileSync(process.execPath, [fileURLToPath(import.meta.url), source, directory, databaseId], {encoding:'utf8'});
       const evidence = JSON.parse(result);
       assert.equal(evidence.from, current);
       assert.equal(evidence.to, to);
@@ -88,12 +109,13 @@ export function applyRehearsedMigration(source, directory, from, to) {
       writeFileSync(path+'.tmp', result, {mode:0o600, flag:'wx', flush:true});
       renameSync(path+'.tmp',path);
       syncPath(directory);
+      assert.equal(physicalId(source), databaseId, 'Household database changed during rehearsal');
     });
   } finally { client.close(); }
 }
 
 if (installEntry(import.meta.filename)) {
-  const [source, directory, action, from, to] = process.argv.slice(2);
-  if (action === 'apply') applyRehearsedMigration(source, directory, Number(from), Number(to));
-  else console.log(JSON.stringify(await rehearseMigration(source, directory)));
+  const [source, directory, databaseId, action, from, to] = process.argv.slice(2);
+  if (action === 'apply') applyRehearsedMigration(source, directory, Number(from), Number(to), databaseId);
+  else console.log(JSON.stringify(await rehearseMigration(source, directory, databaseId)));
 }
