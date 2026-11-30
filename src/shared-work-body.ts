@@ -42,7 +42,7 @@ export function registerSharedWorkBody(operations:Operations,db:DataDatabase,ser
   run(ctx,input){
    const work=current(ctx.viewer),chain=work&&jobMemberChain(db,work);
    if(!work||!chain||!ownerWoken(db,work.job))throw new OperationError('denied','An owner-started conversation chain is required');
-   return requestInstall(db,new Date().toISOString(),work.cv,chain,input.number,input.head);
+   return requestInstall(db,new Date(ctx.now).toISOString(),work.cv,work.job.id,chain,input.number,input.head);
   },
  }));
  const boundedText=z.string().trim().min(1).max(2000),target=z.object({kind:approvalRuleKind,target:boundedText}).strict();

@@ -1,3 +1,4 @@
+import {installReview} from '../test/fixtures/install-review.js';
 import {eq} from 'drizzle-orm';
 import {expect,it,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -24,6 +25,7 @@ it('installs the reviewed pull’s squash commit once and wakes the asking conve
         url:'https://example.invalid/'+number,state:'open',draft:false,authorLogin:'art',project:'pond',agent:'art',
         branch:'build-'+number,headCommit:reviewed,baseBranch:'next',checks:'passing',review:'not_required',mergeable:'yes',
         waitingOn:'agent',openedAt:at,updatedAt:at}).run();
+      await installReview(f,number,reviewed);
       const response=await f.call('installAfterMerge',{number,head:reviewed},'request-'+number);
       expect(response.status,await response.clone().text()).toBe(200);
     }
@@ -37,11 +39,11 @@ it('installs the reviewed pull’s squash commit once and wakes the asking conve
     };
     const install=vi.fn(({target,stillAuthorized}:{target:string;stillAuthorized:()=>boolean})=>performInstall({
       target,stillAuthorized,host,checkout:'/fixture',prepare:()=>1,validate:vi.fn(),mark:vi.fn(),
-      drain:async(run:()=>Promise<unknown>)=>run(),migration:{cached:()=>null},
+      drain:async(run:(lease:Record<string,()=>void>)=>Promise<unknown>)=>run({checkDeadline:vi.fn(),beginMutation:vi.fn(),verified:vi.fn()}),migration:{cached:()=>null},
     }));
     let merged=false;
     const pull=async(number:number)=>({
-      state:merged?'MERGED':'OPEN',headRefOid:merged && number===8?changedHead:reviewed,baseRefName:'next',mergeCommit:merged?{oid:squash}:null,
+      state:merged?'MERGED':'OPEN',mergedAt:new Date(f.clock.now()+1000).toISOString(),headRefOid:merged && number===8?changedHead:reviewed,baseRefName:'next',mergeCommit:merged?{oid:squash}:null,
     });
     const poll=async()=>{for(const r of waitingInstalls(f.db))await processInstall(f.db,r,{state},pull,install);};
     await poll();await poll();

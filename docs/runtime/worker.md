@@ -2693,7 +2693,13 @@ result with no watch behind it cannot start one.
   `conversation.installAfterMerge` through `loom_command`. Supply `number` and the
   full 40-character `head` of the agent's pull request into `sleepunit-agents/loom`
   on `next` in the conversation's project. The receipt gives the once-only watch ID.
-  The install service checks the reviewed head at merge and reports the outcome
+  The reviewing build or the parent turn holding its end wake must have a current
+  exact-head loop allowance or an explicit owner's merge Allow for that reviewed
+  head. The install service checks again before activation. A request first made
+  after merge needs a recorded exact-head merge allowance from before the forge's
+  merge time. GitHub reports that time to the second. If the evidence and merge
+  fall in the same second and their order cannot be proved, the install stops.
+  The install service reports the outcome
   in the conversation where the owner started the chain. See [host install](host-install.md).
 
 **The words come from the durable record.** A wake's words are loom's, read from the

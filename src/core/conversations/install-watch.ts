@@ -1,20 +1,62 @@
 import { createHash } from 'node:crypto';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, inArray } from 'drizzle-orm';
 import { type DataDatabase } from '../data/database.js';
-import { changes, conversations, threads, triggerLog, triggers } from '../data/schema.js';
+import { approvals, approvalRecord, changeReviewRounds, changes, conversations, threads, triggerLog, triggers } from '../data/schema.js';
 import { firedOutside, logTrigger, recordWatch } from '../tempo/triggers.js';
 import { OperationError } from '../operations/index.js';
 import { Conversations } from './index.js';
 import { cappedWords, chainColumns, drawWake, logWoke, onward, recordTriggerChain, triggerChain, wakeHeld, type Chain } from './wakes.js';
+import { askedFrom, heldBuild, loopSteps, loopMergeAllowance, ownChange } from './review-loop.js';
+import { sessionPulls } from './wakes.js';
+import { lastChangeAnswer, LOOP_ALLOWANCE } from '../../apps/approval-answer.js';
+import { mergeTargetFor } from '../../apps/merge-target.js';
 import { householdOwner } from '../../shared-sharing.js';
 
 const repository = 'sleepunit-agents/loom';
 const requested = 'install-requested';
-export type InstallRequest = { id: string; number: number; head: string; conversation: string; agent: string; member: string; project: string | null };
+export type InstallRequest = { id: string; number: number; head: string; conversation: string; agent: string; member: string; project: string | null; build: string; enrolledOpenAt: string | null };
+
+/** Enrollment on an open PR records its live allowance. After merge, require that enrollment
+ * or an exact merge card decided before the forge's merge timestamp. Re-read the latest round,
+ * owner answer and head on every consumption, including immediately before host activation. */
+export function installReviewPresent(db: DataDatabase, r: InstallRequest, now: string, forgeMergedAt?: string) {
+  if (!r.build) return false;
+  const id = `github:${repository}#${r.number}`;
+  const change = db.select().from(changes).where(eq(changes.id,id)).get();
+  const build = db.select().from(conversations).where(eq(conversations.id,r.build)).get();
+  if (!change || !build || build.member !== r.member || build.agent !== r.agent || build.project !== r.project ||
+      change.agent !== r.agent || change.project !== r.project || change.baseBranch !== 'next' ||
+      change.headCommit !== r.head || change.draft || change.checks !== 'passing' ||
+      !ownChange(db,build,id,true) || !sessionPulls(db,build,r.head).some(pull=>pull.id===id)) return false;
+  const answer = lastChangeAnswer(db,id);
+  const steps = loopSteps(db,id), last = steps.at(-1);
+  if (!last || last.pending || last.head !== r.head || !last.outcome || last.outcome==='NONE' || answer?.event === 'deny') return false;
+  const seats = db.select({at:changeReviewRounds.completedAt,job:changeReviewRounds.job}).from(changeReviewRounds)
+    .where(and(eq(changeReviewRounds.change,id),eq(changeReviewRounds.step,last.step))).all();
+  if (!seats.length || seats.some(seat=>!seat.at || askedFrom(db,seat.job)!==build.id)) return false;
+  const reviewed = Math.max(...seats.map(seat=>Date.parse(seat.at!)));
+  const merged = forgeMergedAt !== undefined || change.state === 'merged';
+  const cutoff = merged ? Math.min(...[forgeMergedAt,change.state==='merged'?change.closedAt:undefined]
+    .filter((at):at is string=>at!=null).map(Date.parse)) : Date.parse(now);
+  if (!Number.isFinite(cutoff) || reviewed > cutoff) return false;
+  const normal = loopMergeAllowance(db,id,r.head,steps,true).may;
+  if (normal && (!merged || r.enrolledOpenAt && reviewed <= Date.parse(r.enrolledOpenAt) && Date.parse(r.enrolledOpenAt) < cutoff)) return true;
+  const cards = db.select({card:approvals,at:approvalRecord.at,note:approvalRecord.note}).from(approvals)
+    .innerJoin(approvalRecord,eq(approvalRecord.approval,approvals.id))
+    .where(and(eq(approvals.kind,'merge'),eq(approvals.agent,r.agent),eq(approvals.target,mergeTargetFor(id,r.head)),
+      inArray(approvals.state,['allowed','used']),eq(approvalRecord.event,'allow'))).all();
+  return cards.some(({card,at,note})=>{
+    const when=Date.parse(at);
+    if (when < reviewed || (merged ? when >= cutoff : when > cutoff) || card.project !== r.project || card.operation || card.overriddenBy ||
+        (card.state !== 'used' && (!card.expiresAt || Date.parse(card.expiresAt) <= cutoff))) return false;
+    if (card.decidedBy) return answer?.approval === card.id && answer.event === 'allow' && householdOwner(db,{kind:'member',id:card.decidedBy});
+    return normal && note === LOOP_ALLOWANCE && (card.conversation === r.build || card.conversation === r.conversation);
+  });
+}
 
 /** The request and its one-shot wake commit with the operation receipt. Only this
  * operation records install-requested. An ordinary user-editable watch never runs code. */
-export function requestInstall(db: DataDatabase, at: string, cv: typeof conversations.$inferSelect, chain: Chain, number: number, head: string) {
+export function requestInstall(db: DataDatabase, at: string, cv: typeof conversations.$inferSelect, job: string, chain: Chain, number: number, head: string) {
   const change = db.select().from(changes).where(eq(changes.id, `github:${repository}#${number}`)).get();
   if (!change || change.baseBranch !== 'next' || change.headCommit !== head || change.state === 'closed' ||
       change.agent !== cv.agent || change.project !== cv.project || !cv.member || !householdOwner(db, {kind:'member',id:cv.member}))
@@ -25,8 +67,14 @@ export function requestInstall(db: DataDatabase, at: string, cv: typeof conversa
   const origin = db.select().from(conversations).where(eq(conversations.id, conversation)).get();
   if (!thread || origin?.venue !== 'loom' || origin.member !== cv.member || origin.agent !== cv.agent) throw new OperationError('denied','An active asking conversation is required');
   const id = 'install-' + createHash('sha256').update(JSON.stringify([number,head,conversation])).digest('hex');
-  const request: InstallRequest = {id, number, head, conversation, agent:cv.agent, member:cv.member, project:cv.project};
-  if (!db.select().from(triggerLog).where(and(eq(triggerLog.trigger,id),eq(triggerLog.event,requested))).get()) {
+  const build = cv.venue==='loom' ? heldBuild(db,cv.id,job,change.id,head,true) : cv;
+  if (!build) throw new OperationError('denied','The install must come from the reviewing build or the parent holding its end wake');
+  const previous = db.select({note:triggerLog.note}).from(triggerLog).where(and(eq(triggerLog.trigger,id),eq(triggerLog.event,requested))).get();
+  const request: InstallRequest = {id, number, head, conversation, agent:cv.agent, member:cv.member, project:cv.project, build:build.id,
+    enrolledOpenAt:previous ? JSON.parse(previous.note).enrolledOpenAt : change.state==='open' ? at : null};
+  if (!installReviewPresent(db,request,at)) throw new OperationError('denied','No current, exact-head review and merge allowance for this build');
+
+  if (!previous) {
     recordWatch(db,at,{id,ownerKind:'agent',owner:cv.agent,sourceKind:'job',watches:id,lifespan:'once',targetKind:'inbox',toKind:'agent',to:cv.agent,
       project:cv.project,note:`Install Loom after #${number} merges into next`,conversation,askedByKind:'member',askedBy:cv.member});
     recordTriggerChain(db,at,id,path);

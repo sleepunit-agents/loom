@@ -277,9 +277,9 @@ export function stoppedLoop(db: DataDatabase, change: string): string | undefine
     .where(and(eq(approvals.kind,'merge'),like(approvals.target,change+'@%'),like(approvals.why,LOOP_STOPPED+'%'),loopStopCard(db,approvals.id)))
     .orderBy(asc(approvals.askedAt),asc(approvals.id)).all().find(row=>parseMergeTarget(row.target)?.change===change)?.why;
 }
-export function loopMergeAllowance(db: DataDatabase, change: string, head: string, steps: readonly Step[] = loopSteps(db, change)): MergeAllowance {
+export function loopMergeAllowance(db: DataDatabase, change: string, head: string, steps: readonly Step[] = loopSteps(db, change), mergedEvidence = false): MergeAllowance {
   const row = db.select().from(changes).where(eq(changes.id, change)).get();
-  if (!row || row.state !== 'open') return { may: false, reason: 'The pull request is not open.' };
+  if (!row || !(row.state === 'open' || mergedEvidence && row.state === 'merged')) return { may: false, reason: 'The pull request is not open.' };
   if (row.headCommit !== head) return { may: false, reason: 'That commit is not the pull request\'s head.' };
   // A draft is its author's word that it is not ready, whatever its head and CI say: a CLEAR before it went back to draft
   // does not merge it. Marking it ready moves no head, so the loop's answer for the head stands once it is.
@@ -297,16 +297,16 @@ export function loopMergeAllowance(db: DataDatabase, change: string, head: strin
 }
 /** Only the parent's turn holding the actual end-of-build wake can continue the build's merge.
  * An unrelated turn in the same owner's thread gets no allowance. */
-function holdsBuildWake(db: DataDatabase, parent: string, job: string, change: string, head: string) {
+export function heldBuild(db: DataDatabase, parent: string, job: string, change: string, head: string, mergedEvidence = false) {
   const rows = db.select({marker:messages}).from(inbox).innerJoin(messages,eq(messages.inboxItem,inbox.id))
     .where(and(eq(inbox.job,job),eq(inbox.conversation,parent),eq(inbox.source,'handoff'),eq(messages.kind,'notice'))).all();
-  return rows.some(({marker})=>{
+  for (const {marker} of rows) {
     const facts=wakeFacts(marker);
-    if (facts?.event!=='ended'||!facts.session||!facts.word) return false;
+    if (facts?.event!=='ended'||!facts.session||!facts.word) continue;
     const child=db.select().from(conversations).where(eq(conversations.id,facts.session)).get();
-    return !!child && ownChange(db,child,change) && reviewThread(db,child)?.conversation===parent &&
-      sessionPulls(db,child,head).some(pull=>pull.id===change);
-  });
+    if (child && ownChange(db,child,change,mergedEvidence) && reviewThread(db,child)?.conversation===parent &&
+      sessionPulls(db,child,head).some(pull=>pull.id===change)) return child;
+  }
 }
 /** What approvals.rule answers every agent caller for merging a pull request (shared-work-body.ts). The loop has no
  * say on a change with no step: the household's standing rules answer as before. Once it has one, the loop's answer is
@@ -317,7 +317,7 @@ export function loopMergeRule(db: DataDatabase, cv: Pick<typeof conversations.$i
   { tier: 'do' | 'ask'; reason?: string } | undefined {
   const steps = loopSteps(db, change);
   if (!steps.length) return;
-  if (!cv || !(ownChange(db, cv, change) || cv.venue==='loom' && job && holdsBuildWake(db,cv.id,job,change,head)))
+  if (!cv || !(ownChange(db, cv, change) || cv.venue==='loom' && job && heldBuild(db,cv.id,job,change,head)))
     return { tier: 'ask', reason: "A loop merge requires the pull request’s build session or the parent turn holding its end wake for this head." };
   const allowed = loopMergeAllowance(db, change, head, steps);
   if (!allowed.may) return { tier: 'ask', reason: allowed.reason };
@@ -341,10 +341,10 @@ export function askedFrom(db: DataDatabase, reviewJob: string): string | undefin
  * hold: another agent's change, or one for other tickets, is never a session's own. Two build sessions of one agent on
  * one ticket may both drive its loop (a session that died is continued by another); its steps are the change's, so a
  * new session does not start the count again, and no two rounds run at once (`pending`). */
-export function ownChange(db: DataDatabase, cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'>, change: string): boolean {
+export function ownChange(db: DataDatabase, cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'>, change: string, mergedEvidence = false): boolean {
   if (!buildSession(cv)) return false;
   const row = db.select({ agent: changes.agent, state: changes.state }).from(changes).where(eq(changes.id, change)).get();
-  if (!row || row.agent !== cv.agent || row.state !== 'open') return false;
+  if (!row || row.agent !== cv.agent || !(row.state === 'open' || mergedEvidence && row.state === 'merged')) return false;
   const tickets = db.select({ task: conversationTasks.task }).from(conversationTasks).where(eq(conversationTasks.conversation, cv.id)).all().map(row => row.task);
   return !!tickets.length && !!db.select({ task: changeTasks.task }).from(changeTasks).where(and(eq(changeTasks.change, change), inArray(changeTasks.task, tickets))).limit(1).get();
 }

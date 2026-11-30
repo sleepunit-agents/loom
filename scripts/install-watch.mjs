@@ -1,19 +1,19 @@
 // A user timer runs this process outside the two services that an install restarts.
 import Database from 'better-sqlite3';
 import {execFile} from 'node:child_process';
-import {mkdir,readFile,writeFile,rename} from 'node:fs/promises';
+import {access,mkdir,readFile,writeFile,rename} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {COMMIT} from '../dist/apps/merge-target.js';
 import {dataDatabase} from '../dist/core/data/database.js';
-import {installOwnerPresent,reportInstall,waitingInstalls} from '../dist/core/conversations/install-watch.js';
+import {installOwnerPresent,installReviewPresent,reportInstall,waitingInstalls} from '../dist/core/conversations/install-watch.js';
 import {readSharedProgram} from '../dist/shared-startup.js';
 import {installMergedBuild} from './install-merged-build.mjs';
 
 const execute=promisify(execFile);
 async function readPull(number) {
-  const {stdout}=await execute('gh',['pr','view',String(number),'--repo','sleepunit-agents/loom','--json','state,headRefOid,baseRefName,mergeCommit'],{timeout:30000});
+  const {stdout}=await execute('gh',['pr','view',String(number),'--repo','sleepunit-agents/loom','--json','state,headRefOid,baseRefName,mergeCommit,mergedAt'],{timeout:30000});
   return JSON.parse(stdout);
 }
 /** Probe each host even when its peer or the household database is unavailable. */
@@ -42,6 +42,17 @@ async function save(file,value){
   await writeFile(file+'.tmp',JSON.stringify(value),{mode:0o600});
   await rename(file+'.tmp',file);
 }
+// Only a failure before the first live switch may retry. Repeated failures eventually
+// produce a result wake instead of silently backing up and rebuilding forever.
+export async function deferPreparation(directory,now=Date.now()) {
+  try {await access(join(directory,'install-started'));return false;}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  const file=join(directory,'retry.json'), previous=await saved(file);
+  const attempts=(previous?.attempts??0)+1;
+  if(attempts>=5)return false;
+  await save(file,{attempts,notBefore:now+60_000*2**(attempts-1)});
+  return true;
+}
 export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild) {
   if (!installOwnerPresent(db,r)) {
     reportInstall(db,r,'stopped','The asking owner or conversation is unavailable.');
@@ -55,12 +66,18 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   if (pr.state!=='MERGED') return;
   const target=pr.mergeCommit?.oid;
   if (typeof target!=='string'||!COMMIT.test(target)) throw Error('GitHub did not return the merge commit');
+  const authorizedReview=()=>typeof pr.mergedAt==='string' && installReviewPresent(db,r,new Date().toISOString(),pr.mergedAt);
+  if (!authorizedReview()) {
+    reportInstall(db,r,'stopped','The reviewed head no longer has its pre-merge allowance.');
+    return;
+  }
   const evidenceDirectory=join(settings.state,r.id);
   await mkdir(evidenceDirectory,{recursive:true,mode:0o700});
   const receipt=join(evidenceDirectory,'result.json');
   let result=await saved(receipt);
-  const stillAuthorized=()=>installOwnerPresent(db,r)&&waitingInstalls(db).some(request=>request.id===r.id);
+  const stillAuthorized=()=>installOwnerPresent(db,r)&&authorizedReview()&&waitingInstalls(db).some(request=>request.id===r.id);
   if(!result){
+    if((await saved(join(evidenceDirectory,'retry.json')))?.notBefore>Date.now())return;
     const beforeFile=join(evidenceDirectory,'observed-before.json');
     let before=await saved(beforeFile);
     if(!before){
@@ -74,6 +91,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
     } catch(error) {
       // The host journal keeps the failure. The wake carries only host observations.
       console.error('Install failed for',r.id,error.name);
+      if(await deferPreparation(evidenceDirectory))return;
       result={status:'failed',before,after:await observeInstallHosts(settings.adapter)};
     }
     // A journal write failure leaves the watch open; activation has its own crash marker.

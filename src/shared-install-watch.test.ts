@@ -1,7 +1,8 @@
+import {installReview} from '../test/fixtures/install-review.js';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 import { bodyCredentials, bodyFixture } from '../test/fixtures/conversation-body.js';
-import { installOwnerPresent, reportInstall, waitingInstalls } from './core/conversations/install-watch.js';
+import { installReviewPresent, installOwnerPresent, reportInstall, waitingInstalls } from './core/conversations/install-watch.js';
 import { wakeFacts } from './core/conversations/wakes.js';
 import * as s from './core/data/schema.js';
 import { bodyProgramTools } from './runtime/body-program-tools.js';
@@ -53,6 +54,8 @@ it('only the install command enrolls work, and repeated requests and result deli
       instructions:'install-requested',conversation:f.thread.conversation}})});
   expect(ordinary.status, await ordinary.clone().text()).toBe(200);
   expect(waitingInstalls(f.db)).toEqual([]);
+  expect((await f.call('installAfterMerge',input,'no-review')).status).toBe(403);
+  await installReview(f,7,head);
   const native = bodyProgramTools({url:'https://loom.invalid',token:bodyCredentials.body,clock:f.clock,
     signal:new AbortController().signal, fetch:async(url,init)=>f.root.http.request(new Request(String(url),init)),onStop:()=>{},onStatus:()=>{}});
   clean.push(()=>native.close());
@@ -67,7 +70,7 @@ it('only the install command enrolls work, and repeated requests and result deli
   expect(await request('install')).toBe(watch);
   expect(await request('install-again')).toBe(watch);
   const pending = waitingInstalls(f.db);
-  expect(pending).toEqual([{id:watch,number:7,head,conversation:f.thread.conversation,agent:'art',member:'alice',project:'pond'}]);
+  expect(pending).toMatchObject([{id:watch,number:7,head,conversation:f.thread.conversation,agent:'art',member:'alice',project:'pond'}]);
   const words = 'Installed both hosts from build 123 to build 456.';
   reportInstall(f.db,pending[0],'installed',words);
   reportInstall(f.db,pending[0],'installed',words);
@@ -82,4 +85,43 @@ it('only the install command enrolls work, and repeated requests and result deli
   expect(waitingInstalls(f.db)).toEqual([]);
   f.db.update(s.members).set({role:'member'}).where(eq(s.members.id,'alice')).run();
   expect(installOwnerPresent(f.db,pending[0])).toBe(false);
+});
+
+it('requires recorded pre-merge authority for an already merged head, even within the same second',async()=>{
+  const f=await fixture();f.owner();await f.send('Install after review.','ask');
+  await installReview(f,7,head);
+  const at=new Date(f.clock.now()).toISOString();
+  f.db.update(s.changes).set({state:'merged',closedAt:at}).run();
+  expect((await f.call('installAfterMerge',input,'merged-no-proof')).status).toBe(403);
+  f.db.update(s.changes).set({state:'open',closedAt:null}).run();
+  expect((await f.call('installAfterMerge',input,'enroll')).status).toBe(200);
+  const [r]=waitingInstalls(f.db);
+  expect(installReviewPresent(f.db,r,at,at)).toBe(false);
+  expect(installReviewPresent(f.db,r,at,new Date(f.clock.now()+1000).toISOString())).toBe(true);
+  f.db.update(s.changeReviewRounds).set({verdict:'BLOCKING'}).run();
+  expect(installReviewPresent(f.db,r,at,new Date(f.clock.now()+1000).toISOString())).toBe(false);
+});
+
+it('permits an exact pre-merge human Allow for a reviewed migration and stops on a later No',async()=>{
+  const f=await fixture();f.owner();await f.send('Install the reviewed migration.','ask');
+  await installReview(f,7,head);
+  f.db.update(s.changeFiles).set({path:'assets/data/schema.sql'}).run();
+  const now=()=>new Date(f.clock.now()).toISOString();
+  const card=(target:string)=>f.root.services.approvals.request({kind:'merge',target,agent:'art',project:'pond',member:'alice',
+    conversation:f.thread.conversation,askedFrom:f.thread.conversation,actingFor:'alice',what:'Merge the reviewed fixture',why:'Reviewed',
+    ask:'Merge?',ifYes:'Merge',ifNo:'Leave open'}).id;
+  expect((await f.call('installAfterMerge',input,'migration-no-allow')).status).toBe(403);
+  const target=change+'@'+head,wrong=card(change+'@'+'c'.repeat(40));
+  f.root.services.approvals.allow(wrong,'alice');
+  expect((await f.call('installAfterMerge',input,'migration-wrong-head')).status).toBe(403);
+  const grant=card(target);
+  f.root.services.approvals.allow(grant,'alice');
+  f.clock.advance(2000);
+  f.db.update(s.changes).set({state:'merged',closedAt:now()}).run();
+  expect((await f.call('installAfterMerge',input,'migration-reviewed')).status).toBe(200);
+  const [r]=waitingInstalls(f.db);
+  expect(installReviewPresent(f.db,r,now(),now())).toBe(true);
+  f.root.services.approvals.deny(card(target),'alice');
+  expect(installReviewPresent(f.db,r,now(),now())).toBe(false);
+  expect((await f.call('installAfterMerge',input,'after-deny')).status).toBe(403);
 });
