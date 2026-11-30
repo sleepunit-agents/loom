@@ -116,6 +116,37 @@ it('reads historical usage and counts only visible jobs over a half-open queue-t
     retry:{observations:['This job was a retry.']},jobUsageRollup:[{key:'2026-11-14',jobCount:2,retryCount:1,totalTokens:null,largestContext:null,jobsWithLargestContext:0}]}});
 });
 
+it('reads a usage period through the queue-time index with exactly the jobs and order julianday gave (t-2474)', async () => {
+  const f = fixture();
+  f.db.insert(conversations).values({id:'cv',agent:'art',venue:'loom',place:'p',label:'L',startedAt:f.at,lastAt:f.at,turnCount:0}).run();
+  // Times to the second and to the millisecond around both ends, inside one second, and equal times (newest id first).
+  const times = ['2026-11-14T07:59:59.999Z','2026-11-14T08:00:00Z','2026-11-14T08:00:00.249Z','2026-11-14T08:00:00.250Z','2026-11-14T08:00:00.251Z',
+    '2026-11-14T09:00:00Z','2026-11-14T09:00:00.000Z','2026-11-14T09:00:00Z','2026-11-14T10:30:00.500Z','2026-11-14T10:30:00Z',
+    '2026-11-14T12:00:00Z','2026-11-14T12:00:00.499Z','2026-11-14T12:00:00.500Z','2026-11-14T12:00:00.999Z','2026-11-14T12:00:01Z'];
+  times.forEach((queuedAt, n) => f.add(`j${String(n).padStart(2,'0')}`, 'done', { conversation: 'cv', queuedAt }));
+  const schema = new GraphQLSchema({ query: new GraphQLObjectType({ name: 'Query', fields: jobSummaryFields(f.summaries) }) });
+  const ranges = [['2026-11-14T08:00:00.250Z','2026-11-14T12:00:00.500Z'],['2026-11-14T08:00:00Z','2026-11-14T12:00:01Z'],
+    ['2026-11-14T09:00:00Z','2026-11-14T09:00:00.001Z'],['2026-11-14T10:30:00.250+00:00','2026-11-14T10:30:00.750Z'],['2026-11-13T00:00:00Z','2026-11-15T00:00:00Z']];
+  for (const [from, to] of ranges) {
+    // What the period read before it had an index: julianday alone, newest first, ties by id.
+    const before = (f.client.prepare(`SELECT id FROM jobs WHERE conversation = 'cv' AND julianday(queued_at) >= julianday(?) AND julianday(queued_at) < julianday(?)
+      ORDER BY julianday(queued_at) DESC, id DESC`).all(new Date(from).toISOString(), new Date(to).toISOString()) as { id: string }[]).map(row => row.id);
+    expect(before.length, from).toBeGreaterThan(0);
+    const read = await graphql({ schema, source: `{conversationJobUsage(conversation:"cv",from:"${from}",to:"${to}"){id}}` });
+    expect((read.data?.conversationJobUsage as { id: string }[]).map(row => row.id), `${from} .. ${to}`).toEqual(before);
+  }
+  // And the period is a range of jobs_queued_at_idx, not a read of every job.
+  const seen: string[] = [], prepare = f.client.prepare.bind(f.client);
+  f.client.prepare = ((source: string) => { seen.push(source); return prepare(source); }) as typeof f.client.prepare;
+  await graphql({ schema, source: '{jobUsageRollup(from:"2026-11-14T08:00:00Z",to:"2026-11-14T09:00:00Z",groupBy:"day"){key}}' });
+  f.client.prepare = prepare;
+  const period = seen.filter(source => /julianday\("jobs"\."queued_at"\) >= julianday/.test(source));
+  expect(period).toHaveLength(1);
+  const plan = (prepare('EXPLAIN QUERY PLAN ' + period[0]).all(...Array((period[0].match(/\?/g) ?? []).length).fill(f.at)) as { detail: string }[]).map(row => row.detail);
+  expect(plan.join('\n')).toMatch(/SEARCH jobs USING INDEX jobs_queued_at_idx \(queued_at>\? AND queued_at<\?\)/);
+  expect(plan.filter(detail => /^SCAN jobs\b/.test(detail))).toEqual([]);
+});
+
 it('counts complete firings in a reused wake conversation, with all retries and earlier history outside the window',async()=>{
   const f = fixture();
   f.db.insert(conversations).values({id:'cv',agent:'art',venue:'wake',place:'lane',label:'Night shift',startedAt:f.at,lastAt:f.at,turnCount:0}).run();

@@ -6,6 +6,7 @@ import {privateInboxExpiries} from './private-inbox-words.js';
 import {oldestPrivateBridgeWords} from './private-bridge-words.js';
 import {oldestConversationSession} from './sessions.js';
 import {nextJobTraceExpiry} from './job-trace.js';
+import { earliest } from '../data/earliest.js';
 /** One owned timer for ciphertext retention and daily wordless-history rollup. */
 import { isNotNull, min } from 'drizzle-orm';
 import type { Clock } from '../clock.js';
@@ -28,11 +29,12 @@ export function conversationLifetime(db: DataDatabase, clock: Clock, service: Co
     if (closed) return;
     const now = clock.now(), days = commsKeepDays(db);
     let next = Date.parse(new Date(now + DAY_MS).toISOString().slice(0,10) + 'T00:00:00.000Z');
-    for (const row of db.select({ at: messages.at, until: messages.keepUntil }).from(messages).where(isNotNull(messages.words)).all()) {
-      const householdEnd = ageLimit(Date.parse(row.at), days), storedEnd = Date.parse(row.until ?? '');
-      if (Number.isFinite(householdEnd)) next = Math.min(next, householdEnd);
-      if (Number.isFinite(storedEnd)) next = Math.min(next, storedEnd);
-    }
+    // The earliest written and the earliest stamped limit of the messages still holding words, each through its own
+    // index of just those rows: this runs after every write, so it never reads the table (t-2474).
+    const held = isNotNull(messages.words);
+    const written = earliest(db, messages, messages.at, held), stamped = earliest(db, messages, messages.keepUntil, held);
+    if (written !== undefined && Number.isFinite(ageLimit(written, days))) next = Math.min(next, ageLimit(written, days));
+    if (stamped !== undefined) next = Math.min(next, stamped);
     const archived = db.select({seen:min(archivedQuestions.seenAt),until:min(archivedQuestions.keepUntil)})
       .from(archivedQuestions).where(isNotNull(archivedQuestions.words)).get();
     if (archived?.seen && archived.until) next = Math.min(next, ageLimit(Date.parse(archived.seen),days), Date.parse(archived.until));
