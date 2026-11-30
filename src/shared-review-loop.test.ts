@@ -1313,10 +1313,6 @@ it('delivers a member and coordinator note as quoted mail and sealed trace entri
   expect(await f.key.open(Buffer.from(handoffEnvelope(item.words)!.cipher,'base64'))).toContain(JSON.stringify(words));
  }
  expect(f.db.select().from(s.jobTrace).where(eq(s.jobTrace.job,'build-job')).all()).toHaveLength(2);
- // The member reads each back as a note, and who sent it is the server's word from the note's inbox item (t-2468).
- const read=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.member},
-  body:JSON.stringify({query:`{sessionTrace(conversation:${JSON.stringify(f.build)},job:"build-job"){tool noteFrom noteFromKind}}`})});
- expect((await read.json()).data.sessionTrace).toEqual([{tool:'Session note',noteFrom:'alice',noteFromKind:'person'},{tool:'Session note',noteFrom:'art',noteFromKind:'agent'}]);
  f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'build-job')).run();
  expect((await f.op('conversation.sessionNote',{conversation:f.build,words:'Late'},'late',bodyCredentials.member)).status).toBe(409);
 });

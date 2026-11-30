@@ -17,8 +17,7 @@ import { Action, Actions, count, Loading, Note } from './brick-kit';
 /** What a step is (src/core/conversations/job-trace.ts): a tool call or result, the agent's own words, or its readable
  * reasoning. A step read without it, as from a fixture written before schema 55, is a tool step. */
 export type TraceKind = 'tool' | 'words' | 'reasoning';
-export type TraceStep = { seq: number; job: string; at: string; tool: string; cardState: 'running' | 'done' | 'failed'; clientId: string; words: string | null; kind?: TraceKind;
-  /** Who sent the note to the session this step is, where the server proves it is one; else null or absent. */ noteFrom?: string | null };
+export type TraceStep = { seq: number; job: string; at: string; tool: string; cardState: 'running' | 'done' | 'failed'; clientId: string; words: string | null; kind?: TraceKind };
 const kindOf = (s: Pick<TraceStep, 'kind'>): TraceKind => s.kind ?? 'tool';
 /** The most steps one read carries; the server allows no more than 200. */
 export const TRACE_STEPS = 100;
@@ -48,13 +47,14 @@ export function linked(output: string): ReactNode[] {
 
 /** A command or a step's output, in the chat's own code block (pair/ui/code-block.tsx, as pair/highlight.tsx's
  * SourceBlock draws one) with its copy button, wrapped and scrolled on its own. Its words are plain, each https address
- * a link (`linked`); nothing is highlighted, since a highlighter's markup would hide the links. */
+ * a link (`linked`); nothing is highlighted, since a highlighter's markup would hide the links. The pieces sit in one
+ * element: the block's code is a grid, and each child of it would be a row of its own. */
 function Code({ slot, source, failed }: { slot: 'trace-command' | 'trace-output'; source: string; failed?: boolean }) {
   return (
     <div className="board-step-code" data-slot={slot} data-failed={failed || undefined}>
       <CodeBlock size="sm" variant={failed ? 'destructive' : 'default'}>
         <CodeBlockActions><CodeBlockCopyButton value={source} /></CodeBlockActions>
-        <CodeBlockContent wrap className="max-h-64">{linked(source)}</CodeBlockContent>
+        <CodeBlockContent wrap className="max-h-64"><span>{linked(source)}</span></CodeBlockContent>
       </CodeBlock>
     </div>
   );
@@ -160,33 +160,18 @@ function Reasoning({ words }: { words: string | null }) {
   );
 }
 
-/** A note sent to the session while it worked (`conversation.sessionNote`, src/core/conversations/handoff.ts): loom
- * keeps it as a step with the tool "Session note" and the words "Quoted note from member <id>:" (or "coordinator")
- * and the note quoted as JSON. It is read back here as who sent it and what they wrote. */
-export function noteOf(words: string | null): { from: string | null; words: string | null } {
-  const found = words?.match(/^Quoted note from (?:member|coordinator) ([^\n]+?):\n([\s\S]*)$/);
-  if (!found) return { from: null, words };
-  try { const quoted: unknown = JSON.parse(found[2]); return { from: found[1], words: typeof quoted === 'string' ? quoted : found[2] }; }
-  catch { return { from: found[1], words: found[2] }; }
-}
-
-/** A note sent to the session as it worked is a piece of its own, the asker's; nothing else a step holds makes it one.
- * Only the server says a step is a note (`noteFrom`, src/core/conversations/job-trace.ts), from the note's own inbox
- * item, which no body can write: a step's tool, words and receipt prove nothing, since a body may name a step
- * anything. Loom's own lines a body program sends (that the job started fresh) come through the body's door like any
- * step and are drawn as tool steps: nothing proves they are loom's. */
-export const isNote = (s: TraceStep) => kindOf(s) === 'tool' && !!s.noteFrom;
-type Piece = { kind: 'tools'; nodes: WorkNode[] } | { kind: 'words' | 'reasoning' | 'note'; step: TraceStep };
+/** A note sent to the session (`conversation.sessionNote`) and loom's own lines from the body program are drawn as the
+ * tool steps they are stored as, under no sender's name: nothing a page reads yet proves who wrote a step (a body may
+ * name one anything), so none is attributed to a member or to loom. Attribution waits for server-bound provenance. */
+type Piece = { kind: 'tools'; nodes: WorkNode[] } | { kind: 'words' | 'reasoning'; step: TraceStep };
 /** The steps in the order they were reported, a run of tool calls between two of the agent's own steps made one piece.
- * A call and its result are one step wherever they fall (pair/work-tree.ts), placed where the call was. A note sent to
- * the session is a piece of its own, and ends a run. */
+ * A call and its result are one step wherever they fall (pair/work-tree.ts), placed where the call was. */
 export function sessionPieces(steps: TraceStep[]): Piece[] {
-  const nodes = workTree(traceEvents(steps.filter((s) => !isNote(s)))), at = new Map(nodes.map((n) => [n.events[0].seq, n]));
+  const nodes = workTree(traceEvents(steps)), at = new Map(nodes.map((n) => [n.events[0].seq, n]));
   const pieces: Piece[] = [];
   for (const s of steps) {
     const kind = kindOf(s);
     if (kind !== 'tool') { pieces.push({ kind, step: s }); continue; }
-    if (isNote(s)) { pieces.push({ kind: 'note', step: s }); continue; }
     const node = at.get(s.seq);
     if (!node) continue;
     const last = pieces.at(-1);
@@ -195,12 +180,12 @@ export function sessionPieces(steps: TraceStep[]): Piece[] {
   return pieces;
 }
 
-/** Who a piece of the conversation is from: the asker's side (the brief, and a note sent while it worked), the agent
+/** Who a piece of the conversation is from: the asker's side (the brief the job was given), the agent
  * (its words, reasoning, tool steps and report), or loom (why the session failed, in loom's words from the job record). */
 export type Speaker = 'asker' | 'agent' | 'loom';
 type Spoken = Piece | { kind: 'brief' | 'report' | 'failure' };
 export const speakerOf = (piece: Pick<Spoken, 'kind'>): Speaker =>
-  piece.kind === 'brief' || piece.kind === 'note' ? 'asker' : piece.kind === 'failure' ? 'loom' : 'agent';
+  piece.kind === 'brief' ? 'asker' : piece.kind === 'failure' ? 'loom' : 'agent';
 /** The conversation's turns: each run of pieces from one speaker, in order, so a turn is drawn apart from the next as
  * the chat draws one sender's messages apart from another's. */
 export function sessionTurns<P extends Pick<Spoken, 'kind'>>(pieces: P[]): { speaker: Speaker; pieces: P[] }[] {
@@ -212,7 +197,7 @@ export function sessionTurns<P extends Pick<Spoken, 'kind'>>(pieces: P[]): { spe
   return turns;
 }
 
-const traceFields = '{seq job at tool cardState clientId words kind noteFrom}';
+const traceFields = '{seq job at tool cardState clientId words kind}';
 /** The big form: the session as a conversation, newest at the bottom, kept in view while the member has not scrolled
  * away from it. It says how many steps there are in all, and where the page holds fewer than that, a control loads the
  * ones before. With `trace` false (a session that keeps none) it reads no steps and is the brief and how it ended. */
@@ -276,9 +261,6 @@ export function SessionTrace({ conversation, job, running, failed = false, trace
                 case 'failure': return <Said key="failure" head="Why it failed" words={talk.failure!} tone="destructive" at={talk.endedAt} data-session-failure="" />;
                 case 'tools': return <ToolRun key={piece.nodes[0].events[0].seq} nodes={piece.nodes} live={running && piece === lastPiece} open={(running || failed) && piece === lastPiece} latestTerminal={latestTerminal} />;
                 case 'reasoning': return <Reasoning key={piece.step.seq} words={piece.step.words} />;
-                case 'note': { const note = noteOf(piece.step.words);
-                  // Who sent it is the server's word (noteFrom), never what the step's words say.
-                  return <Said key={piece.step.seq} mine head={`Note from ${sender(piece.step.noteFrom ?? '')}`} words={note.words ?? 'Its words are no longer kept.'} at={piece.step.at} data-session-note="" />; }
                 default: return <Said key={piece.step.seq} head={who} words={piece.step.words ?? 'Its words are no longer kept.'} at={piece.step.at} data-session-words="" />;
               }
             })}

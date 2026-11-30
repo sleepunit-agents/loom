@@ -16,7 +16,7 @@ import type { DataDatabase } from '../data/database.js';
 import { selectedQueryFields } from '../data/queries.js';
 import { keepReadUntil } from '../data/read-lease.js';
 import { markUnscoped, readsOnlyTables } from '../data/table-tracker.js';
-import { conversations, inbox, jobs, jobTrace } from '../data/schema.js';
+import { conversations, jobs, jobTrace } from '../data/schema.js';
 import { unlinkHandoffTickets } from './handoff-tickets.js';
 import { isCleanLine } from '../line-name.js';
 import { OperationError } from '../operations/index.js';
@@ -26,11 +26,9 @@ import { traceCutoff, traceDeadline, traceKeepUntil, traceKept } from './retenti
 import { frozenReview, reviewParent, reviewSession, reviewThread } from './review-place.js';
 import type { WordsKey } from './words.js';
 
-type Step = typeof jobTrace.$inferSelect & {
-  /** Who sent the note to the session this step is, where it is one (`noteOf`): set by the server only, never read from the row. */
-  noteFrom?: string | null; noteFromKind?: 'person' | 'agent' | null;
-};
-/** The receipt `conversation.sessionNote` (handoff.ts) writes a note's step and its inbox item under. */
+type Step = typeof jobTrace.$inferSelect;
+/** The receipt `conversation.sessionNote` (handoff.ts) writes a note's step and its inbox item under; a body may not
+ * use it (body-output.ts). */
 export const SESSION_NOTE_RECEIPT = 'session-note:';
 /** What a step is (schema 55). `tool`: a tool call or its result, as every step was before. `words`: what the agent
  * said between its tool calls, its own message text. `reasoning`: its reasoning, where the harness gives it readably.
@@ -142,37 +140,7 @@ export class JobTraceQueries {
     const found = this.db.select(getTableColumns(jobTrace)).from(jobTrace).innerJoin(conversations, eq(conversations.id, jobTrace.conversation))
       .where(and(eq(jobTrace.conversation, input.conversation), input.job ? eq(jobTrace.job, input.job) : undefined,
         kind === null ? undefined : eq(jobTrace.kind, kind as TraceKind), after === null ? undefined : gt(jobTrace.seq, after), before === null ? undefined : lt(jobTrace.seq, before), this.mine(viewer, input.conversation)));
-    return this.noteOf(input.conversation, after === null ? found.orderBy(desc(jobTrace.seq)).limit(page).all().reverse() : found.orderBy(asc(jobTrace.seq)).limit(page).all());
-  }
-
-  /** Which steps are notes sent to the session, and by whom, proven from what no body can write (t-2468). A note is
-   * a step and an inbox item `conversation.sessionNote` makes together, in one operation, under one fresh random
-   * receipt: a step is one only when an item of this conversation from a person or an agent, sent by that operation
-   * (source `handoff`, a `session-note:` receipt), has its receipt, and it is the first step of the conversation
-   * kept under that receipt, which is the server's own (it was written before anybody could know the receipt). Who
-   * sent it is the item's sender. A step's tool, words and receipt alone prove nothing: a body may name a step
-   * anything, and before t-2468 the body's door took a `session-note:` receipt. Any other step is no note. */
-  private noteOf(conversation: string, rows: Step[]): Step[] {
-    const receipt = (row: Step) => (row.clientId.startsWith(row.job + ':') ? row.clientId.slice(row.job.length + 1) : '');
-    const wanted = [...new Set(rows.map(receipt).filter((r) => r.startsWith(SESSION_NOTE_RECEIPT)))];
-    if (!wanted.length) return rows;
-    const items = this.db.select({ sourceId: inbox.sourceId, fromId: inbox.fromId, fromKind: inbox.fromKind }).from(inbox)
-      .where(and(eq(inbox.conversation, conversation), eq(inbox.source, 'handoff'), inArray(inbox.sourceId, wanted), inArray(inbox.fromKind, ['person', 'agent']))).all();
-    const from = new Map<string, { seq: number; fromId: string; fromKind: 'person' | 'agent' }>();
-    for (const item of items) {
-      if (!item.sourceId || !item.fromId || (item.fromKind !== 'person' && item.fromKind !== 'agent')) continue;
-      // Every step of this conversation kept under the receipt, whichever job's: the earliest is the server's.
-      const first = this.db.select({ seq: min(jobTrace.seq) }).from(jobTrace)
-        .where(and(eq(jobTrace.conversation, conversation), or(...this.jobsOf(conversation).map((job) => eq(jobTrace.clientId, job + ':' + item.sourceId))))).get()?.seq;
-      if (first != null) from.set(item.sourceId, { seq: first, fromId: item.fromId, fromKind: item.fromKind });
-    }
-    return rows.map((row) => {
-      const note = from.get(receipt(row));
-      return note && note.seq === row.seq && row.kind === 'tool' ? { ...row, noteFrom: note.fromId, noteFromKind: note.fromKind } : row;
-    });
-  }
-  private jobsOf(conversation: string): string[] {
-    return this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.conversation, conversation)).all().map((j) => j.id);
+    return after === null ? found.orderBy(desc(jobTrace.seq)).limit(page).all().reverse() : found.orderBy(asc(jobTrace.seq)).limit(page).all();
   }
 
   /** How many steps the trace holds in all, under the same rule as `steps`: nought for anybody who may not read it. */
@@ -221,8 +189,6 @@ export function jobTraceFields(service: JobTraceQueries): GraphQLFieldConfigMap<
     seq: { type: new GraphQLNonNull(GraphQLInt) },
     words: { type: GraphQLString, resolve: row => row.text ?? null },
     wordsKeepUntil: { type: GraphQLString, resolve: row => service.keepUntil(row) },
-    noteFrom: { type: GraphQLString, description: 'Who sent the note to the session this step is: a member or an agent id, proven by the server from the note\'s own inbox item. Null for every other step, whatever it is called.', resolve: row => row.noteFrom ?? null },
-    noteFromKind: { type: GraphQLString, description: 'person or agent, beside noteFrom; null where noteFrom is.', resolve: row => row.noteFromKind ?? null },
   } });
   // Inspected for live scoping (t-2431): the trace and its count read only the shared connection, and the steps'
   // keeping time is when the conversation lifetime sweep writes them (lifetime.ts). Whether a job's steps have
