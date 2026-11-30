@@ -28,6 +28,6 @@ export async function installReview(f:Awaited<ReturnType<typeof bodyFixture>>,nu
     source:'handoff',sourceId:'review:'+build.id,fromKind:'agent',fromId:'art',words:await sealHandoff(f.key,'Build ended',at,7),onWordKind:'member',onWord:'alice',
     chain:JSON.stringify([f.thread.conversation,build.id]),chainStartedAt:at});
   f.db.update(s.inbox).set({job:'job',state:'taken'}).where(eq(s.inbox.id,item.id)).run();
-  drawWake(f.db,at,f.thread.conversation,{event:'ended',session:build.id,word:'alice',trigger:'watched-'+number},item.id);
+  drawWake(f.db,at,f.thread.conversation,{event:'ended',mergeTargets:[change+'@'+head],session:build.id,word:'alice',trigger:'watched-'+number},item.id);
   return build.id;
 }

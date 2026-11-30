@@ -135,6 +135,8 @@ export type WakeFacts = {
    * (done, failed, lost, stopped); for a review its verdict (CLEAR, BLOCKING, SHIP, FIX, NONE). */
   outcome?: string;
   change?: string; number?: number; session?: string; trigger: string;
+  /** Exact merge targets actionable when this particular build end was delivered. */
+  mergeTargets?: string[];
   /** The member on whose word the woken turn works, and when their chain started: present exactly when loom sent the
    * wake's mail. */
   word?: string; chainAt?: string; links?: number;
@@ -191,9 +193,9 @@ export function stopHandoffWatch(db: DataDatabase, at: string, child: string, wh
  * `woke` and draws the marker on it. A held wake sends no mail, draws its marker as held, and past the cap tells the
  * member. Answers the mail, or nothing: no watch standing (stopped, fired already, never set) is no wake and no mail. */
 export function deliverWake(db: DataDatabase, at: string, input: { parent: string; child: Pick<typeof conversations.$inferSelect, 'id' | 'label' | 'member'>;
-  event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string): void;
+  watchId?: string; event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string): void;
   send(columns: ReturnType<typeof chainColumns>): typeof inbox.$inferSelect }): typeof inbox.$inferSelect | undefined {
-  const watch = handoffWatch(db, input.child.id);
+  const watch = input.watchId ? db.select().from(triggers).where(and(eq(triggers.id,input.watchId),eq(triggers.enabled,true))).get() : handoffWatch(db, input.child.id);
   if (!watch || !input.child.member) return undefined;
   firedOutside(db, at, watch.id, input.event);
   const brief = briefChain(db, input.child.id), chain = brief && onward(brief, input.child.id);

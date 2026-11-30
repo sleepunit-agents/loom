@@ -1,5 +1,5 @@
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
-import {parseMergeTarget} from '../../apps/merge-target.js';
+import {mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 /** Loom's own review loop for a pull request (docs/runtime/worker.md, "Frozen reviews", "The review loop"): the build
  * session asks frozen reviews of its own change, fixes and asks again, and loom measures whether the rounds converge.
  * When they stop converging, or after the third round without CLEAR, loom calls a referee in a model family that has
@@ -302,7 +302,7 @@ export function heldBuild(db: DataDatabase, parent: string, job: string, change:
     .where(and(eq(inbox.job,job),eq(inbox.conversation,parent),eq(inbox.source,'handoff'),eq(messages.kind,'notice'))).all();
   for (const {marker} of rows) {
     const facts=wakeFacts(marker);
-    if (facts?.event!=='ended'||!facts.session||!facts.word) continue;
+    if (facts?.event!=='ended'||!facts.session||!facts.word||!facts.mergeTargets?.includes(mergeTargetFor(change,head))) continue;
     const child=db.select().from(conversations).where(eq(conversations.id,facts.session)).get();
     if (child && ownChange(db,child,change,mergedEvidence) && reviewThread(db,child)?.conversation===parent &&
       sessionPulls(db,child,head).some(pull=>pull.id===change)) return child;

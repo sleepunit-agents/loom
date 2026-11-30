@@ -2670,7 +2670,12 @@ result with no watch behind it cannot start one.
     to the session. Loom does not see who pushed a branch, and a ticket or an agent is
     shared with other sessions.
   A retried job wakes nobody until its last attempt has ended. Withdrawing a scheduled
-  brief with `conversation.handoffCancel` stops its watch.
+  brief with `conversation.handoffCancel` stops its watch. A build can end its
+  first turn while its review is running. If the parent already received that
+  end, the later build turn that receives the final verdict can wake the parent
+  once for the reviewed pull request and head. The original wake confers no
+  merge authority for a review completed later. The continuation carries the
+  owner's chain and counts toward the same hourly wake limit.
 - *A pull request.* A body in a member's private loom conversation can set a trigger with
   `sourceKind: "pull-request"`, `watches: "change-end:<change id>"`, `lifespan: "once"` and
   `conversation` set to its own conversation. The body must be on the member's chain, as

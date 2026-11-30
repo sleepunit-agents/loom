@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
+import { recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
 import { DAY_MS } from '../day.js';
 import { and, eq, gte, inArray, isNull, like } from 'drizzle-orm';
 import { commsKeepDays } from '../data/comms-days.js';
-import { approvals, changes, changeReviewRounds, conversations, frozenReviewResults, inbox, jobs, messages } from '../data/schema.js';
+import { approvals, changes, changeReviewRounds, conversations, frozenReviewResults, inbox, jobs, messages, triggers, triggerLog } from '../data/schema.js';
 import type { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
 import { jobMatchesConversation,reviewRequest,reviewThread,reviewBriefExpired,REVIEW_ROLE_CHANGED } from './review-place.js';
@@ -21,7 +23,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, briefWord, chainColumns, deliverWake, onward, sessionPulls, sessionEndWords, stopHandoffWatch, type WakeFacts } from './wakes.js';
+import { briefChain, briefWord, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -132,7 +134,7 @@ export async function prepareFrozenAnswer(service: CommsMessages, job: string, c
  * reply as it gives it, a frozen review's verdict, loom's line about a failed approval. Only `wake` makes it mail: the
  * verdict a watch waits for, delivered by the one rule (wakes.ts, deliverWake) with its marker. Without it the row is in
  * the thread for the member to read and starts no turn. */
-type Wake = { facts: Pick<WakeFacts, 'event' | 'outcome' | 'change' | 'number'>; job: Pick<typeof jobs.$inferSelect, 'id' | 'endedAt' | 'state'> };
+type Wake = { facts: Pick<WakeFacts, 'event' | 'outcome' | 'change' | 'number' | 'mergeTargets'>; job: Pick<typeof jobs.$inferSelect, 'id' | 'endedAt' | 'state'> };
 const wakeEvent = (job: Wake['job']) => JSON.stringify(['job', job.id, job.endedAt, job.state]);
 /** Seal the thread reply before entering the operation transaction. Retries and concurrent
  * attempts use one result per child. Only the originating private thread can receive it. */
@@ -163,10 +165,10 @@ const tellMember = (service: CommsMessages, cv: typeof conversations.$inferSelec
  * thread already, as it gave it, but it is no mail until now), or why it gave none. Delivered by the one rule (wakes.ts,
  * deliverWake); held, or with no watch standing, nothing is sent. Sealed outside the write. */
 async function prepareSessionEnd(service: CommsMessages, cv: typeof conversations.$inferSelect, thread: { id: string; conversation: string },
-  job: typeof jobs.$inferSelect, words: string, facts: Wake['facts']) {
+  job: typeof jobs.$inferSelect, words: string, facts: Wake['facts'], watchId?:string) {
   const { db } = service, sealed = await sealHandoff(service.key, words.slice(0, MESSAGE_WORDS_MAX), service.now(), commsKeepDays(db));
-  return () => deliverWake(db, service.now(), { parent: thread.conversation, child: cv, event: wakeEvent(job), facts, tell: tellMember(service, cv, thread.conversation),
-    send: columns => service.threads.conversations.send({ conversation: thread.conversation, toKind: 'agent', to: cv.agent, source: 'handoff', sourceId: 'review:' + cv.id,
+  return () => deliverWake(db, service.now(), { parent: thread.conversation, child: cv, watchId, event: wakeEvent(job), facts, tell: tellMember(service, cv, thread.conversation),
+    send: columns => service.threads.conversations.send({ conversation: thread.conversation, toKind: 'agent', to: cv.agent, source: 'handoff', sourceId: watchId ?? 'review:' + cv.id,
       fromKind: 'agent', fromId: cv.agent, words: sealed, ...columns, refs: [cv.id] }) });
 }
 
@@ -217,16 +219,7 @@ export function reviewEndReason(job:Pick<typeof jobs.$inferSelect,'state'|'exitC
 function flagMissingRound(service: CommsMessages, cv: typeof conversations.$inferSelect, job: typeof jobs.$inferSelect) {
   if (!cv.member || reviewRequest(cv)?.role?.id !== BUILD_ROLE) return;
   const { db } = service;
-  // Confirmed mail stays on the attempt that read it when a retry finishes the same turn.
-  const attempts = new Set([job.id]);
-  let parent = job.retryOf;
-  while (parent && !attempts.has(parent)) {
-    const prior = db.select({ retryOf: jobs.retryOf }).from(jobs)
-      .where(and(eq(jobs.id, parent), eq(jobs.conversation, cv.id))).get();
-    if (!prior) break;
-    attempts.add(parent);
-    parent = prior.retryOf;
-  }
+  const attempts = buildAttempts(db,cv.id,job);
   const received = db.select({ source: inbox.sourceId }).from(inbox).where(and(inArray(inbox.job, [...attempts]),
     eq(inbox.conversation, cv.id), eq(inbox.source, 'handoff'), like(inbox.sourceId, 'review:%'))).all();
   for (const { source } of received) {
@@ -245,6 +238,20 @@ function flagMissingRound(service: CommsMessages, cv: typeof conversations.$infe
       words: `The build session ended after receiving BLOCKING round ${last.step} for ${pull.repository}#${pull.number}. It did not request the next ${next.kind === 'referee' ? 'referee' : 'review round'}. Resume the build session to request it at the current head.`,
       refs: [cv.id, pull.id] });
   }
+}
+
+function buildAttempts(db: CommsMessages['db'], conversation: string, job: typeof jobs.$inferSelect) {
+  // Confirmed mail stays on the attempt that read it when a retry finishes the same turn.
+  const attempts = new Set([job.id]);
+  let parent = job.retryOf;
+  while (parent && !attempts.has(parent)) {
+    const prior = db.select({ retryOf: jobs.retryOf }).from(jobs)
+      .where(and(eq(jobs.id, parent), eq(jobs.conversation, conversation))).get();
+    if (!prior) break;
+    attempts.add(parent);
+    parent = prior.retryOf;
+  }
+  return [...attempts];
 }
 
 /** `late`: the sweep's filing of a frozen review left unfiled (unfiledFrozenReviewEnds): no verdict, whatever it says. */
@@ -275,22 +282,60 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
     :(()=>{const reason=reviewEndReason(job,householdTimezone(db));
       const placementReason=job.exitBy==='loom'&&job.exitCode===LOOM_EXIT.unplaced&&(job.endedNote===REVIEW_ROLE_CHANGED||job.endedNote===reviewBriefExpired(cv))?job.endedNote:undefined;
       return worker+' returned no result for “'+cv.label+'”'+(placementReason?'. '+placementReason:' ('+reason+').');})();
-  const actions=end.pulls.flatMap(p=>{
+  const attempts=buildAttempts(db,cv.id,job);
+  const mail=db.select().from(inbox).where(and(inArray(inbox.job,attempts),eq(inbox.conversation,cv.id))).all();
+  const actionsNow=()=>end.pulls.flatMap(p=>{
     const row=db.select().from(changes).where(eq(changes.id,p.id)).get();
     if(!row || !ownChange(db,cv,row.id) || !sessionPulls(db,cv,row.headCommit).some(pull=>pull.id===row.id)) return [];
     const steps=loopSteps(db,row.id), next=nextStep(steps);
     if(next.kind!=='done' || next.head!==row.headCommit) return [];
+    const step=steps.at(-1)!.step;
+    const seats=db.select({cv:jobs.conversation,at:changeReviewRounds.completedAt}).from(changeReviewRounds)
+      .innerJoin(jobs,eq(jobs.id,changeReviewRounds.job)).where(and(eq(changeReviewRounds.change,row.id),eq(changeReviewRounds.step,step))).all();
+    const received=seats.some(seat=>mail.some(item=>item.source==='handoff' && item.sourceId==='review:'+seat.cv));
+    if(!seats.length || seats.some(seat=>!seat.at || seat.at>job.endedAt! || seat.at===job.endedAt && !received))return [];
     const allowed=loopMergeAllowance(db,row.id,row.headCommit,steps);
     if(!allowed.may && (allowed.approval || !row.draft && row.checks==='passing')) return [];
     const ready=row.draft?'The reviewed pull request is still a draft. If authorized to mark it ready, do so at this head, then recheck CI and the rule. ':'';
     const ci=row.checks==='passing'?'':'Watch CI on this exact head in this turn. Recheck approvals.rule when CI is green. ';
     const install=row.id.startsWith('github:sleepunit-agents/loom#') && row.baseBranch==='next'
       ? installBeforeMerge : '';
-    return [ready+ci+'Check approvals.rule for kind merge and target '+mergeTargetFor(row.id,row.headCommit)+'. On do, carry out the authorized merge at this exact head.'+install+' A squash merge needs no follow-on session to bring in the base.'];
+    return [{target:mergeTargetFor(row.id,row.headCommit),change:row.id,number:row.number,received,words:ready+ci+'Check approvals.rule for kind merge and target '+mergeTargetFor(row.id,row.headCommit)+'. On do, carry out the authorized merge at this exact head.'+install+' A squash merge needs no follow-on session to bring in the base.'}];
   });
-  const deliver=await prepareSessionEnd(service,cv,thread,job,[end.words,...actions,said].join('\n\n'),facts);
-  // Asked again in the write, as the other deliveries are: a retry queued or access withdrawn meanwhile wakes nobody.
-  commit(()=>{if(!pending() && allowed(cv.member!,cv.agent,cv.project) && reviewThread(db,cv)?.id===thread.id){deliver();flagMissingRound(service,cv,job);}});
+  const actions=actionsNow(), targets=actions.map(action=>action.target);
+  const deliver=await prepareSessionEnd(service,cv,thread,job,[end.words,...actions.map(action=>action.words),said].join('\n\n'),
+    {...facts,...(targets.length?{mergeTargets:targets}:{})});
+  const original=handoffWatchId(cv.id);
+  const log=(event:string,note?:string)=>db.select({id:triggerLog.seq}).from(triggerLog).where(and(eq(triggerLog.trigger,original),
+    eq(triggerLog.event,event),note===undefined?undefined:eq(triggerLog.note,note))).get();
+  // A later attempt only continues a verdict actually assigned to that attempt. A sweep of an old
+  // job cannot retroactively turn its end into a wake for a newer verdict, even at the same head.
+  const chain=memberChain(db,cv,mail.map(item=>item.id));
+  const continuations:{id:string;action:typeof actions[number];send:typeof deliver}[]=[];
+  if(chain?.chain[0]===thread.conversation && job.state==='done')for(const action of actions){
+    if(!action.received)continue;
+    const id='merge-wake-'+createHash('sha256').update(JSON.stringify([cv.id,action.target])).digest('hex');
+    const send=await prepareSessionEnd(service,cv,thread,job,action.words,{...facts,change:action.change,number:action.number,mergeTargets:[action.target]},id);
+    continuations.push({id,action,send});
+  }
+  commit(()=>{
+    if(pending() || !allowed(cv.member!,cv.agent,cv.project) || reviewThread(db,cv)?.id!==thread.id)return;
+    // Encryption above is async. A push, a new round or a denial during that time must not grant a stale wake.
+    if(JSON.stringify(actionsNow())!==JSON.stringify(actions))throw Error('The build’s merge targets changed during wake preparation');
+    if(deliver()){
+      for(const target of targets)logTrigger(db,service.now(),original,'merge-target',target);
+    }else if(continuations.length && log('woke') && !log('fired',wakeEvent(job)) &&
+        db.select({state:triggers.state}).from(triggers).where(eq(triggers.id,original)).get()?.state==='fired'){
+      for(const {id,action,send} of continuations){
+        if(log('merge-target',action.target) || db.select({id:triggers.id}).from(triggers).where(eq(triggers.id,id)).get())continue;
+        recordWatch(db,service.now(),{id,ownerKind:'agent',owner:cv.agent,sourceKind:'job',watches:id,lifespan:'once',
+          targetKind:'inbox',toKind:'agent',to:cv.agent,project:cv.project,note:'Wake for the completed build review',conversation:thread.conversation,
+          askedByKind:'member',askedBy:cv.member!});
+        send();
+      }
+    }
+    flagMissingRound(service,cv,job);
+  });
 }
 
 /** A frozen review's ending, filed and relayed once its job has ended, whichever way it ended (Jobs.end tells loom of
