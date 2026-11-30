@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Git supplies the effective push destination. A checkout may have other
+# remotes (for example a fork) whose policy remains their own.
+destination=$2
+shopt -s nocasematch
+if [[ ! "$destination" =~ ^(https?://([^/@]+@)?github\.com/|ssh://(git@)?github\.com/|(git@)?github\.com:)sleepunit-agents/loom(\.git)?/?$ ]]; then
+  if [[ "$LOOM_SKIP_ORIGINAL_PRE_PUSH" == 0 && -x "$LOOM_ORIGINAL_PRE_PUSH" ]]; then exec "$LOOM_ORIGINAL_PRE_PUSH" "$@"; fi
+  exit 0
+fi
+
+scratch=$(mktemp -d)
+namespace=refs/loom-push-fix/${scratch##*/}
+cleanup() {
+  git for-each-ref --format='delete %(refname)' "$namespace/" | git update-ref --stdin
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+cat > "$scratch/updates"
+if [[ "$LOOM_SKIP_ORIGINAL_PRE_PUSH" == 0 && -x "$LOOM_ORIGINAL_PRE_PUSH" ]]; then
+  "$LOOM_ORIGINAL_PRE_PUSH" "$@" < "$scratch/updates"
+fi
+# Freeze the destination's current heads and tag ancestry, including commits
+# a resumed clone has never fetched. Keep its tracking refs and tags intact.
+git fetch --quiet --no-write-fetch-head --no-tags --refmap= -- "$destination" \
+  "+refs/heads/*:$namespace/heads/*" "+refs/tags/*:$namespace/tags/*" </dev/null
+git for-each-ref --format='%(objectname)' "$namespace/" |
+  while read -r object; do
+    if commit=$(git rev-parse --verify --quiet "$object^{commit}"); then printf '^%s\n' "$commit"; fi
+  done > "$scratch/exclusions"
+while read -r local_ref head remote_ref base; do
+  [[ "$head" =~ ^0+$ ]] && continue
+  # Blob and tree tags introduce no commits.
+  if commit=$(git rev-parse --verify --quiet "$head^{commit}"); then
+    bash "$LOOM_SIGNOFF_CHECKER" --range --stdin "$commit" < "$scratch/exclusions"
+  fi
+done < "$scratch/updates"
