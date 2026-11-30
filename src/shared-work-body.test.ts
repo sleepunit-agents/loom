@@ -2,7 +2,7 @@ import {afterEach,expect,it} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {eq} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials as raw,credentialHash as hash} from '../test/fixtures/conversation-body.js';
-import {approvalWatchId} from './core/conversations/wakes.js';
+import {approvalWatchId, logWoke, WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import * as s from './core/data/schema.js';
 const clean:(()=>void|Promise<void>)[]=[];afterEach(async()=>{for(const stop of clean.splice(0).reverse())await stop();});
 const change='github:acme/app#1',head='a'.repeat(40),target={kind:'merge' as const,target:change+'@'+head};
@@ -319,6 +319,7 @@ it.each(['allow','deny'] as const)('wakes the asking conversation once for the o
  expect(response.status, await response.clone().text()).toBe(200);
  const card = f.root.services.approvals.get(approval);
  const tempo = f.root.services.tempo;
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,trigger)).get()?.state).toBe('fired');
  tempo.sources.approval(approval);
  tempo.triggers.tick();
  tempo.sources.recover();
@@ -332,4 +333,19 @@ it.each(['allow','deny'] as const)('wakes the asking conversation once for the o
  expect(markers).toHaveLength(1);
  expect(JSON.parse(markers[0].tool!)).toMatchObject({event:'approval',approval,outcome:answer,answeredBy:'pat',word:'alice',number:1});
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,trigger)).get()).toMatchObject({enabled:false,state:'fired'});
+});
+
+it('holds an approval answer at the hourly cap and never admits the old reply in its place', async () => {
+ const f = await fixture();
+ await f.send('Ask before merging the pump.','start-approval');
+ const approval = await f.ask(), trigger = approvalWatchId(approval);
+ const at = new Date(f.clock.now()).toISOString();
+ for (let i = 0; i < WAKES_PER_HOUR; i++) logWoke(f.db, at, trigger, 'prior-' + i);
+ expect((await f.call('answer',{id:approval,answer:'allow'},'decision',f.owner)).status).toBe(200);
+ const mail = f.db.select().from(s.inbox).all().filter(item => item.toKind === 'agent' && item.conversation === f.thread.conversation);
+ expect(mail.filter(item => item.source === 'trigger')).toHaveLength(0);
+ expect(mail.find(item => item.source === 'answer')).toMatchObject({state:'done',job:null});
+ const marker = f.db.select().from(s.messages).where(eq(s.messages.clientId,'wake:' + trigger)).get()!;
+ expect(JSON.parse(marker.tool!)).toMatchObject({event:'approval',held:'capped'});
+ expect(marker.inboxItem).toBeNull();
 });
