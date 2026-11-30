@@ -101,7 +101,8 @@ it.each(drawn)('draws %s as unavailable when its record is not there or may not 
   for (const form of ['primary', 'side', 'compact'] as const) {
     answer(missing[brick]);
     await draw(brick, params, form);
-    expect(said(tree!.root as Node), form).toBe(`This ${what} is unavailable.`);
+    // An approval that is gone has nothing to show: it is the kit's Empty, which the board folds away.
+    expect(said(tree!.root as Node), form).toBe(brick === 'approval' ? 'This approval is gone.' : `This ${what} is unavailable.`);
     expect(controls()).toEqual([]);
     answer(Object.fromEntries(Object.keys(missing[brick]).map((name) => [name, undefined])));
     await draw(brick, params, form);
@@ -183,9 +184,12 @@ it('shows a repository by its open pull requests, each a pull chip, in one proje
   // Known, with nothing open.
   answer({ BrickRepository: { open: [], known: [{ id: change.id }] } });
   await draw('repository', { repository: 'acme/app' }, 'side');
-  expect(said(tree!.root as Node)).toBe('No open pull requests.');
-  await draw('repository', { repository: 'acme/app' }, 'compact');
-  expect(said(tree!.root as Node)).toBe('No open pull requests');
+  // Nothing to show: the brick is the kit's Empty in every form, and the board folds it away.
+  for (const form of ['side', 'compact'] as const) {
+    await draw('repository', { repository: 'acme/app' }, form);
+    expect(said(tree!.root as Node), form).toBe('No open pull requests.');
+    expect(tree!.root.findAll((node) => node.props['data-empty'] !== undefined), form).toHaveLength(1);
+  }
 });
 
 it('answers a question through inbox.answer and then tells the board which answer, never the words', async () => {

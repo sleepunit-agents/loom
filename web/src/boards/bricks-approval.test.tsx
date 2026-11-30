@@ -296,13 +296,15 @@ it('shows the outcome and no controls once the request is answered, by anyone, w
   expect(text()).toContain(quoted);
   expect(controls()).toEqual([]);
   // The request leaves the member's reads: nothing of it stays, and no control.
+  // It is the kit's Empty, which the board folds away.
   world.row = null;
   await again();
-  expect(said(tree!.root as Node)).toBe('This approval is unavailable.');
+  expect(said(tree!.root as Node)).toBe('This approval is gone.');
+  expect(tree!.root.findAll((node) => node.props['data-empty'] !== undefined)).toHaveLength(1);
   // Another approval's row is never drawn in this one's place.
   world.row = { ...approval, id: 'a-2' };
   await again();
-  expect(said(tree!.root as Node)).toBe('This approval is unavailable.');
+  expect(said(tree!.root as Node)).toBe('This approval is gone.');
   expect(sent).not.toHaveBeenCalled();
   expect(reported).not.toHaveBeenCalled();
 });
@@ -410,7 +412,8 @@ it('gives no answer from a remembered reading: while its placement is getting ne
 });
 
 it('decides nothing about the answer in the brick itself: every send goes through the code the desktop runs', () => {
-  const source = readFileSync(new URL('./bricks-approval.tsx', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  // The brick and the card it shares with the approvals list (./approval-card.tsx), which draws the answer.
+  const source = ['./bricks-approval.tsx', './approval-card.tsx'].map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
   for (const own of ['memberOperation', 'sendWorkAnswer', 'sendWorkAlways', 'fetch(', 'work-answer', 'work-always', 'data/operation', '/api/', 'confirm:', 'review:', "'dangerous'", 'useState', 'useRef', '../kit\'', 'kit/index', '.css'])
     expect(source, own).not.toContain(own);
   for (const shared of ['../pieces/approval-view/answering', '../data/work-approvals', 'useAnswering', 'ownerApprovalActions', 'useProposalNow', 'useWorkAccess', 'answerKey'])

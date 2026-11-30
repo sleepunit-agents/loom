@@ -16,7 +16,7 @@ import { emptyTail, threadId, TranscriptPage, type ThreadTail } from '../pair/tr
 import { brickView, type Params, type Place } from './bricks';
 import { Fetching, Here, Loading, Lost } from './brick-kit';
 import { BoardHead, type Attention } from './board-head';
-import { hasSmallPlace, isDetour, layout, type Slot } from './layout';
+import { hasSmallPlace, isDetour, layout, type Form, type Slot } from './layout';
 import { PlacementFrame } from './placement';
 import { Badge } from './ui/badge';
 import { buildChanged } from './build';
@@ -111,7 +111,14 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
     return () => watch.disconnect();
   }, []);
   const placements = board.placements.map((p) => ({ ...p, view: brickView(p.brick), values: JSON.parse(p.params) as Params }));
-  const slots = area.w ? layout(placements.map((p) => ({ id: p.id, fits: p.view.fits, big: p.big })), area, board.layout) : new Map<string, Slot>();
+  // A brick with nothing to show (the kit's `Empty`: an empty list, a record that is gone) folds out of the layout:
+  // the rest are laid out as if it were not there. It stays drawn, unseen, so its reads go on and it comes back by
+  // itself when it has something again.
+  const [empty, setEmpty] = useState<ReadonlySet<string>>(() => new Set());
+  const blank = (id: string) => live && empty.has(id);
+  const slots = area.w ? layout(placements.filter((p) => !blank(p.id)).map((p) => ({ id: p.id, fits: p.view.fits, big: p.big })), area, board.layout) : new Map<string, Slot>();
+  // The form a placement was last drawn in: an empty one keeps it while it is unseen, so its body is not drawn anew.
+  const forms = useRef(new Map<string, Form>());
   // The one rule the controls follow (./layout.ts, `boardLayouts`): a layout with a place for small bricks lets a
   // placement be made big and folds what does not fit; one without has no maximize, no folded row, nothing to fold.
   const small = hasSmallPlace(board.layout);
@@ -138,7 +145,7 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
   // The header row (./board-head.tsx). Its chips are the flagged placements, in the board's order, by what each
   // placement already carries; pressing one brings the placement (or its folded chip) into view and focuses it,
   // and nothing else.
-  const attention: Attention[] = placements.filter((p) => p.flagged || own[p.id])
+  const attention: Attention[] = placements.filter((p) => (p.flagged || own[p.id]) && !blank(p.id))
     .map((p) => ({ id: p.id, title: p.view.title(p.values), sub: p.view.sub(p.values), flag: own[p.id] || 'Look here' }));
   const anchors = useRef(new Map<string, HTMLElement>()), anchoring = useRef(new Map<string, (el: HTMLElement | null) => void>());
   const anchor = (id: string) => {
@@ -161,28 +168,33 @@ function BoardView({ board, live, shown, stale, onRemove, onMaximize, onClose, o
     if (on) next.add(id); else next.delete(id);
     return next;
   });
-  const telling = useRef(new Map<string, { getting(on: boolean): void; lost(on: boolean): void }>());
+  const telling = useRef(new Map<string, { getting(on: boolean): void; lost(on: boolean): void; empty(on: boolean): void }>());
   const tell = (id: string) => {
     let t = telling.current.get(id);
-    if (!t) telling.current.set(id, t = { getting: (on) => mark(setGetting, id, on), lost: (on) => mark(setLost, id, on) });
+    if (!t) telling.current.set(id, t = { getting: (on) => mark(setGetting, id, on), lost: (on) => mark(setLost, id, on), empty: (on) => mark(setEmpty, id, on) });
     return t;
   };
+  // Every brick drawn has nothing to show: one short line in place of empty frames.
+  const allEmpty = live && placements.length > 0 && placements.every((p) => blank(p.id));
   return (
     <section className="boards-board" aria-label={heading || 'Board'} data-live={live} inert={!live}>
       <BoardHead heading={heading} attention={attention} onJump={jump} notices={shown} stale={stale} reload={() => location.reload()}
         lost={lost.size} onTryAll={() => setRetry((n) => n + 1)} getting={live && getting.size > 0} closed={board.closed} onClose={onClose}
         onReopen={() => void memberOperation('boards.reopen', { board: board.id }).catch(() => {})} />
       <div ref={field} className={small ? 'boards-field' : 'boards-field boards-field-all-big'} data-layout={board.layout}>
+        {allEmpty && <p className="boards-empty" role="status">Nothing to show here right now.</p>}
         {placements.map((p) => {
-          const slot = slots.get(p.id);
-          if (!slot || slot.form === 'folded') return null;
+          const slot = slots.get(p.id), hidden = blank(p.id);
+          if (!hidden && (!slot || slot.form === 'folded')) return null;
+          const form = slot && slot.form !== 'folded' ? slot.form : forms.current.get(p.id) ?? 'side';
+          forms.current.set(p.id, form);
           const { Body } = p.view;
           return (
-            <PlacementFrame key={p.id} title={p.view.title(p.values)} sub={p.view.sub(p.values)} form={slot.form} entering={!seen.current.has(p.id)}
+            <PlacementFrame key={p.id} title={p.view.title(p.values)} sub={p.view.sub(p.values)} form={form} entering={!seen.current.has(p.id)} hidden={hidden}
               flag={p.flagged || own[p.id] ? own[p.id] || 'Look here' : undefined} closed={board.closed} canMaximize={small && p.canBeBig && !p.big}
-              onMaximize={() => onMaximize(p.id)} onRemove={() => onRemove(p.id)} onLook={() => looked(p)} onGetting={tell(p.id).getting} anchor={anchor(p.id)}
-              style={{ transform: `translate(${slot.x}px, ${slot.y}px)`, width: slot.w, height: slot.h }}>
-              {live && <BodyBoundary onLost={onLost} again={p.view.again} onGaveUp={tell(p.id).lost} retry={retry}><Suspense fallback={<Loading />}><Body params={p.values} form={slot.form} raise={(name) => raise(p.id, name)} act={(action, detail) => void memberOperation('boards.act', { board: board.id, placement: p.id, action, detail }).catch(() => {})} /></Suspense></BodyBoundary>}
+              onMaximize={() => onMaximize(p.id)} onRemove={() => onRemove(p.id)} onLook={() => looked(p)} onGetting={tell(p.id).getting} onEmpty={tell(p.id).empty} anchor={anchor(p.id)}
+              style={slot && slot.form !== 'folded' ? { transform: `translate(${slot.x}px, ${slot.y}px)`, width: slot.w, height: slot.h } : undefined}>
+              {live && <BodyBoundary onLost={onLost} again={p.view.again} onGaveUp={tell(p.id).lost} retry={retry}><Suspense fallback={<Loading />}><Body params={p.values} form={form} raise={(name) => raise(p.id, name)} act={(action, detail) => void memberOperation('boards.act', { board: board.id, placement: p.id, action, detail }).catch(() => {})} /></Suspense></BodyBoundary>}
             </PlacementFrame>
           );
         })}

@@ -5,7 +5,7 @@
  * tasks.command `edit` with the priority alone. The board is told `priority` and which one. */
 import { useState } from 'react';
 import { useDataQuery } from '../data/graphql';
-import { Action, Few, Loading, More, Note, Problem, Row, Rows, Unavailable, count, words, type Act, type Params } from './brick-kit';
+import { Action, Few, Loading, More, Empty, Note, Problem, Row, Rows, Unavailable, count, words, type Act, type Params } from './brick-kit';
 import { Pick, priorityChoices, priorityWord, useTaskCommand } from './bricks-work';
 import type { Form } from './layout';
 
@@ -31,8 +31,8 @@ export function Backlog({ params, form, act }: { params: Params; form: Form; act
   if (read.status !== 'live' || lanes.status !== 'live' || !read.data?.project) return <Unavailable what="project" />;
   const rows = inBacklog(read.data.open ?? [], lanes.data?.projectBoardTickets ?? []);
   const total = `${rows.length ? count(rows.length, 'ticket') : 'No tickets'} in the backlog`;
+  if (!rows.length) return <Empty>No tickets in the backlog.</Empty>;
   if (form === 'compact') return <p className="board-brief">{total}</p>;
-  if (!rows.length) return <Note>No tickets in the backlog.</Note>;
   const big = form === 'primary';
   const set = async (id: string, priority: number) => { if (await run('priority', { action: 'edit', id, input: { priority } }, { priority: String(priority) })) setSetting(undefined); };
   return (

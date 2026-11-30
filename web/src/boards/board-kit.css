@@ -136,6 +136,8 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-rows { display: block; }
 .board-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-3); padding: var(--bk-2) 0; border-top: 1px solid var(--surface-edge); }
 .board-row:first-child { border-top: 0; padding-top: var(--bk-0); }
+/* A row that left its list while what took it away is under way (the `approvals` brick's answered request). */
+.board-row[hidden] { display: none; }
 .board-section > h3 + .board-rows > .board-row:first-child, .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row:first-child { border-top: 1px solid var(--surface-edge); padding-top: var(--bk-2); }
 /* A row's title shares its first line with what stands at the row's end; the quiet line under it has the row's whole width. */
 .board-row-main { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: subgrid; min-width: 0; text-align: left; color: inherit; }
@@ -618,3 +620,5 @@ button.boards-notice-words { text-decoration: underline dotted; text-underline-o
   .boards-head { gap: var(--bk-2); }
   .boards-head-chips[data-some='true'] { min-width: 6.5rem; }
 }
+/* Every brick on the board has nothing to show (docs/specs/boards.md, "The page"): one quiet line in place of empty frames. */
+.boards-empty { margin: 0; padding: 1rem 0; color: var(--muted-foreground); }

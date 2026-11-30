@@ -6,7 +6,7 @@ import { act, create } from 'react-test-renderer';
 
 vi.mock('../data/graphql', () => ({ useDataQuery: () => ({ status: 'error' }) }));
 import { brickView } from './bricks';
-import { Loading } from './brick-kit';
+import { Loading, LOADING_BOUND_MS } from './brick-kit';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const body = (name: string) => h(Suspense, { fallback: h(Loading) }, h(brickView(name).Body, { params: { ticket: 't-7' }, form: 'side', act() {}, raise() {} }));
@@ -36,4 +36,16 @@ it('draws a brick whose module was fetched beforehand at once, the first time', 
 
 it('fetches a brick\'s module once however often it is asked for', () => {
   expect(brickView('pull').load()).toBe(brickView('pull').load());
+});
+
+it('says loom is slow, in one line, once a brick has been loading past the bound, and never sits on a bare loading line', async () => {
+  vi.useFakeTimers();
+  try {
+    let tree!: { toJSON(): { children: string[] }; unmount(): void };
+    act(() => { tree = create(h(Loading)); });
+    expect(said(tree)).toBe('Loading…');
+    act(() => { vi.advanceTimersByTime(LOADING_BOUND_MS); });
+    expect(said(tree)).toBe('Still loading: loom is slow to answer. This fills in when it does.');
+    act(() => tree.unmount());
+  } finally { vi.useRealTimers(); }
 });

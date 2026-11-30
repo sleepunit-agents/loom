@@ -3,7 +3,7 @@
  * query layer), so a repository is known here only by the pull requests loom has read for it. */
 import { useDataQuery } from '../data/graphql';
 import { rowWord, type Change } from '../pieces/change-view/model';
-import { Chip, Few, Loading, More, Note, Row, Rows, Unavailable, repositoryKey, words, type Params } from './brick-kit';
+import { Chip, Few, Loading, More, Empty, Note, Row, Rows, Unavailable, repositoryKey, words, type Params } from './brick-kit';
 import type { Form } from './layout';
 
 type Row = Pick<Change, 'id' | 'number' | 'title' | 'state' | 'draft' | 'checks' | 'review' | 'waitingOn' | 'agent' | 'project'>;
@@ -25,8 +25,8 @@ export function Repository({ params, form }: { params: Params; form: Form }) {
   if (read.status !== 'live' || !read.data?.known.length) return <Unavailable what="repository" />;
   const rows = read.data.open, yours = rows.filter((c) => c.waitingOn === 'you').length;
   const total = `${rows.length === 30 ? 'At least thirty' : rows.length || 'No'} open pull request${rows.length === 1 ? '' : 's'}`;
+  if (!rows.length) return <Empty>No open pull requests.</Empty>;
   if (form === 'compact') return <p className="board-brief">{total}{yours ? ` · ${yours} waiting on you` : ''}</p>;
-  if (!rows.length) return <Note>No open pull requests.</Note>;
   const big = form === 'primary';
   return (
     <>

@@ -6,7 +6,7 @@ import { Pace, paceScope } from '../data/graphql/pace';
 import { asOf, Frame } from './brick-kit';
 import type { Form } from './layout';
 
-export function PlacementFrame({ title, sub, form, flag, entering, closed, canMaximize, onMaximize, onRemove, onLook, onGetting, anchor, style, children }: {
+export function PlacementFrame({ title, sub, form, flag, entering, closed, canMaximize, onMaximize, onRemove, onLook, onGetting, onEmpty, hidden, anchor, style, children }: {
   title: string; sub: string; form: Form;
   /** The flag's words, when the placement is flagged. */
   flag?: string;
@@ -14,6 +14,10 @@ export function PlacementFrame({ title, sub, form, flag, entering, closed, canMa
   onMaximize?(): void; onRemove?(): void; onLook?(): void;
   /** Told whether the placement is getting new data, so the board's header row can say it once for all of them. */
   onGetting?(getting: boolean): void;
+  /** Told when the brick's body has nothing to show (the kit's `Empty`) and when it has something again. */
+  onEmpty?(empty: boolean): void;
+  /** Drawn but unseen and out of the layout: the body has nothing to show. Its reads go on, so it comes back by itself. */
+  hidden?: boolean;
   /** The placement's element, for the header row's attention chips to bring into view and focus. */
   anchor?(element: HTMLElement | null): void;
   style?: CSSProperties; children: ReactNode;
@@ -24,7 +28,10 @@ export function PlacementFrame({ title, sub, form, flag, entering, closed, canMa
   // frame says so once, and a brick whose controls must not act on old data can ask (the kit's `Frame`).
   const stale = useRef(new Set<object>()), [settling, setSettling] = useState(false);
   const watch = useCallback((hook: object, on: boolean) => { if (on) stale.current.add(hook); else stale.current.delete(hook); setSettling(stale.current.size > 0); }, []);
-  const frame = useMemo(() => ({ body, maximize: can ? () => latest.current?.() : undefined, settling }), [can, settling]);
+  // How many `Empty` lines the body draws now: the placement is empty while there is one.
+  const blanks = useRef(0), told = useRef(onEmpty); told.current = onEmpty;
+  const empty = useCallback((on: boolean) => { blanks.current = Math.max(0, blanks.current + (on ? 1 : -1)); told.current?.(blanks.current > 0); }, []);
+  const frame = useMemo(() => ({ body, maximize: can ? () => latest.current?.() : undefined, settling, empty }), [can, settling, empty]);
   // The reads below are relaxed: loom reads them again every few seconds, not for every write (../data/graphql/pace.ts).
   // This placement can ask for its own now (the refresh control), and the page asks for every placement's after the
   // member's own write. While an asking is unanswered the same mark shows; a brick that is only waiting out its
@@ -37,7 +44,7 @@ export function PlacementFrame({ title, sub, form, flag, entering, closed, canMa
   // header row, which brings it into view and must change nothing: that focus is not looking.
   const focused = (e: FocusEvent) => { if (e.target !== e.currentTarget) onLook?.(); };
   return (
-    <article ref={anchor} tabIndex={anchor ? -1 : undefined} className="board-placement" data-form={form} data-entering={!!entering} data-flagged={!!flag} onPointerEnter={onLook} onFocus={focused} style={style}>
+    <article ref={anchor} tabIndex={anchor ? -1 : undefined} className="board-placement" hidden={hidden} data-form={form} data-entering={!!entering} data-flagged={!!flag} onPointerEnter={onLook} onFocus={focused} style={style}>
       <header>
         <div className="board-names"><h2>{title}</h2><small className="font-mono">{sub}</small></div>
         {getting && <span className="board-settling" role="status" aria-label="Getting new data" aria-description={since} title={since ? 'Getting new data, ' + since : 'Getting new data'} />}
