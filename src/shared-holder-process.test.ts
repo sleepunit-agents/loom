@@ -38,3 +38,27 @@ it('kills an acknowledged child at the original five-second deadline and still j
  let settled=false;const closing=owner.close().finally(()=>{settled=true;}),refused=expect(closing).rejects.toThrow('unavailable');await acknowledged;clock.advance(4999);expect(kill).not.toHaveBeenCalled();expect(settled).toBe(false);expect(owner.fingerprintKey.some(byte=>byte!==0)).toBe(true);
  clock.advance(1);expect(kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');expect(parent.connected).toBe(true);expect(settled).toBe(false);expect(owner.fingerprintKey.some(byte=>byte!==0)).toBe(true);child.disconnect();parent.emit('close',null,'SIGKILL');await refused;expect(owner.fingerprintKey.every(byte=>byte===0)).toBe(true);expect(fork).toHaveBeenCalledOnce();
 });
+
+/** t-2465: one exchange that outlived its five seconds (an IO stall) retired the holder child, and nothing
+ * started another, so every secret read failed until loom itself was restarted. */
+it('starts a fresh holder after a read outlives its deadline, so reads come back without restarting loom',async()=>{
+ const clock=new FakeClock(),pairs:ReturnType<typeof holderChannelPair>[]=[];
+ vi.mocked(fork).mockImplementation((()=>{
+  const pair=holderChannelPair();pairs.push(pair);
+  Object.assign(pair.parent,{kill:vi.fn(()=>true)});
+  queueMicrotask(()=>pair.child.send({op:'ready',key:Buffer.alloc(32,3)},()=>{}));
+  return pair.parent as unknown as ReturnType<typeof fork>;
+ }) as unknown as typeof fork);
+ const owner=await startSharedHolder('/private/home/secret-holder',clock);
+ // The first child takes the read and never answers: the stall.
+ const stalled=owner.source.read('TOKEN'),refused=expect(stalled).rejects.toThrow('unavailable');
+ clock.advance(5000);await refused;
+ expect((pairs[0].parent as unknown as {kill:ReturnType<typeof vi.fn>}).kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+ pairs[0].parent.emit('close',null,'SIGKILL');
+ // The stall has passed. The next read is served, by a new child, with no restart of loom.
+ clock.advance(1000);
+ const served=owner.source.read('TOKEN');
+ await vi.waitFor(()=>expect(fork).toHaveBeenCalledTimes(2));
+ pairs[1].child.on('message',(raw:{seq:number;op:string})=>{if(raw.op==='read')pairs[1].child.send({op:'result',seq:raw.seq,ok:true,value:Buffer.from('value-bytes')},()=>{});});
+ expect(Buffer.from(await served).toString()).toBe('value-bytes');
+});
