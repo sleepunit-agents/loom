@@ -2,9 +2,9 @@
 import {installEntry} from './install-entry.mjs';
 import {openInstallStore} from './install-store.mjs';
 import {installCommand} from './install-command.mjs';
-import {access,mkdir,readFile,writeFile,rename} from 'node:fs/promises';
+import {access,mkdir,open,readFile,writeFile,rename,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {COMMIT} from '../dist/apps/merge-target.js';
 import * as runningWatch from '../dist/core/conversations/install-watch.js';
 import {readSharedProgram} from '../dist/shared-startup.js';
@@ -37,72 +37,106 @@ async function saved(file) {
   catch(error){if(error.code!=='ENOENT')throw error;return null;}
 }
 async function save(file,value){
-  await writeFile(file+'.tmp',JSON.stringify(value),{mode:0o600});
+  await writeFile(file+'.tmp',JSON.stringify(value),{mode:0o600,flush:true});
   await rename(file+'.tmp',file);
+  const directory=await open(dirname(file),'r');
+  try{await directory.sync();}finally{await directory.close();}
 }
 // Only a failure before the first live switch may retry. Repeated failures eventually
 // produce a result wake instead of silently backing up and rebuilding forever.
-export async function deferPreparation(directory,now=Date.now()) {
+export async function deferPreparation(directory,now=Date.now(),fileName='retry.json') {
   try {await access(join(directory,'install-started'));return false;}
   catch(error){if(error.code!=='ENOENT')throw error;}
-  const file=join(directory,'retry.json'), previous=await saved(file);
+  const file=join(directory,fileName), previous=await saved(file);
   const attempts=(previous?.attempts??0)+1;
   if(attempts>=5)return false;
   await save(file,{attempts,notBefore:now+60_000*2**(attempts-1)});
   return true;
 }
-async function reportStopped(db,r,settings,reason,reportInstall) {
-  const observed=builds(await observeInstallHosts(settings.adapter,settings.identities));
-  reportInstall(db,r,'stopped',reason+' No activation attempted. Builds observed at cancellation: '+observed+'.');
-}
 export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild,watch=runningWatch) {
-  const {installOwnerPresent,installReviewPresent,reportInstall,waitingInstalls}=watch;
-  if (!installOwnerPresent(db,r)) {
-    reportInstall(db,r,'stopped','The asking owner or conversation is unavailable.');
-    return;
-  }
-  const pr=await pull(r.number);
-  if (pr.headRefOid!==r.head || pr.baseRefName!=='next' || pr.state==='CLOSED') {
-    await reportStopped(db,r,settings,'The pull request closed or its reviewed head or base changed.',reportInstall);
-    return;
-  }
-  if (pr.state!=='MERGED') return;
-  const target=pr.mergeCommit?.oid;
-  if (typeof target!=='string'||!COMMIT.test(target)) throw Error('GitHub did not return the merge commit');
-  const authorizedReview=()=>typeof pr.mergedAt==='string' && installReviewPresent(db,r,new Date().toISOString(),pr.mergedAt);
-  if (!authorizedReview()) {
-    await reportStopped(db,r,settings,'The reviewed head no longer has its pre-merge allowance.',reportInstall);
-    return;
-  }
   const evidenceDirectory=join(settings.state,r.id);
   await mkdir(evidenceDirectory,{recursive:true,mode:0o700});
   const receipt=join(evidenceDirectory,'result.json');
-  let result=await saved(receipt);
-  const stillAuthorized=()=>installOwnerPresent(db,r)&&authorizedReview()&&waitingInstalls(db).some(request=>request.id===r.id);
-  if(!result){
-    if((await saved(join(evidenceDirectory,'retry.json')))?.notBefore>Date.now())return;
-    const beforeFile=join(evidenceDirectory,'observed-before.json');
-    let before=await saved(beforeFile);
-    if(!before){
-      before=await observeInstallHosts(settings.adapter,settings.identities);
-      await save(beforeFile,before);
-    }
-    try {
-      result=await install({...settings,...r,target,evidenceDirectory,stillAuthorized});
-      if(result.status==='pending')return;
-      if(result.status==='owner-required')result={...result,after:await observeInstallHosts(settings.adapter,settings.identities)};
-    } catch(error) {
-      // The host journal keeps the failure. The wake carries only host observations.
-      console.error('Install failed for',r.id,error.name);
-      if(await deferPreparation(evidenceDirectory))return;
-      result={status:'failed',before,after:await observeInstallHosts(settings.adapter,settings.identities)};
-    }
-    // A journal write failure leaves the watch open; activation has its own crash marker.
-    await save(receipt,result);
+  const observe=()=>observeInstallHosts(settings.adapter,settings.identities);
+  async function deliver(result){
+    const store=settings.openStore?await settings.openStore():{db,watch,close(){}};
+    try{
+      // reportInstall checks recipient privacy in the same write as the wake.
+      // Older receipts omit the target. Their recorded outcome remains authoritative.
+      const target=result.target ? ' at '+result.target : '';
+      const reason=result.reason ? ' '+result.reason : '';
+      const words=`Install of #${r.number}${target}: ${result.status}.${reason} Before: ${builds(result.before)}. After: ${builds(result.after)}.`;
+      store.watch.reportInstall(store.db,r,result.status,words);
+    }finally{store.close();}
   }
-  const store=settings.openStore?await settings.openStore():{db,watch,close(){}};
-  const recovery=result.recovery ? ' Recovery: household '+result.recovery.household+', one '+result.recovery.one+'.' : '';
-  try{store.watch.reportInstall(store.db,r,result.status,`Install of #${r.number} at ${target}: ${result.status}. Before: ${builds(result.before)}. After: ${builds(result.after)}.${recovery}`);}finally{store.close();}
+  async function finish(result){
+    await save(receipt,result);
+    await deliver(result);
+  }
+  const completed=await saved(receipt);
+  if(completed)return deliver(completed);
+  if (!watch.installOwnerPresent(db,r)) {
+    watch.reportInstall(db,r,'stopped','The asking owner or conversation is unavailable.');
+    return;
+  }
+  const beforeFile=join(evidenceDirectory,'observed-before.json');
+  async function observedBefore(){
+    const previous=await saved(beforeFile);
+    if(previous)return previous;
+    const before=await observe();
+    await save(beforeFile,before);
+    return before;
+  }
+  // After a crash the reservation alone cannot say how far activation progressed.
+  // Report the observations without asserting that activation never happened.
+  let reservedTarget;
+  try{reservedTarget=(await readFile(join(evidenceDirectory,'install-started'),'utf8')).trim();}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  if(reservedTarget!==undefined){
+    return finish({status:'owner-required',target:COMMIT.test(reservedTarget)?reservedTarget:null,
+      reason:'Installation began, but no final result was recorded. Review the host journal.',before:await saved(beforeFile),after:await observe()});
+  }
+  const forgeRetry='retry-forge.json', forgeFile=join(evidenceDirectory,forgeRetry);
+  const lastFailure=await saved(forgeFile);
+  if(lastFailure?.notBefore>Date.now())return;
+  let pr;
+  try{
+    pr=await pull(r.number);
+    if(!pr || !['OPEN','CLOSED','MERGED'].includes(pr.state) || typeof pr.baseRefName!=='string' ||
+       !COMMIT.test(pr.headRefOid) || pr.state==='MERGED' && (!COMMIT.test(pr.mergeCommit?.oid) || !Number.isFinite(Date.parse(pr.mergedAt))))
+      throw Error('Incomplete pull request record');
+  }catch(error){
+    console.error('Install pull request lookup failed for',r.id,error.name);
+    const before=await observedBefore();
+    if(await deferPreparation(evidenceDirectory,Date.now(),forgeRetry))return;
+    return finish({status:'failed',reason:'GitHub did not confirm the pull request and its merge commit after repeated attempts. No activation attempted.',
+      before,after:await observe()});
+  }
+  if(lastFailure)await rm(forgeFile,{force:true});
+  async function stopped(reason){
+    const state=await observe();
+    return finish({status:'stopped',reason:reason+' No activation attempted.',before:state,after:state});
+  }
+  if (pr.headRefOid!==r.head || pr.baseRefName!=='next' || pr.state==='CLOSED')
+    return stopped('The pull request closed or its reviewed head or base changed.');
+  if (pr.state!=='MERGED')return;
+  const target=pr.mergeCommit.oid;
+  const authorizedReview=()=>watch.installReviewPresent(db,r,new Date().toISOString(),pr.mergedAt);
+  if (!authorizedReview()) return stopped('The reviewed head no longer has its pre-merge allowance.');
+  const stillAuthorized=()=>watch.installOwnerPresent(db,r)&&authorizedReview()&&watch.waitingInstalls(db).some(request=>request.id===r.id);
+  if((await saved(join(evidenceDirectory,'retry.json')))?.notBefore>Date.now())return;
+  const before=await observedBefore();
+  let result;
+  try {
+    result=await install({...settings,...r,target,evidenceDirectory,stillAuthorized});
+    if(result.status==='pending')return;
+    if(result.status==='owner-required')result={...result,after:await observe()};
+  }catch(error){
+    console.error('Install failed for',r.id,error.name);
+    if(await deferPreparation(evidenceDirectory))return;
+    result={status:'failed',before,after:await observe()};
+  }
+  await finish({...result,target});
 }
 
 async function main() {

@@ -49,9 +49,20 @@ it('installs the reviewed pull’s squash commit once and wakes the asking conve
     await poll();await poll();
     expect(install).not.toHaveBeenCalled();expect(waitingInstalls(f.db)).toHaveLength(2);
     merged=true;
-    await poll();await poll();
-    // Replay a worker that loaded the same watch before the first worker delivered its wake.
-    await processInstall(f.db,approved,{state},pull,install);
+    // Activation succeeded, but the write delivering the result could not open its database.
+    await expect(processInstall(f.db,approved,{state,openStore:async()=>{throw Error('Wake write interrupted');}},pull,install))
+      .rejects.toThrow('Wake write interrupted');
+    expect(waitingInstalls(f.db)).toHaveLength(2);
+    // A later denial and an unavailable forge cannot change the outcome already recorded.
+    const card=f.root.services.approvals.request({kind:'merge',target:'github:'+repository+'#7@'+reviewed,agent:'art',
+      member:'alice',project:'pond',actingFor:'alice',conversation:f.thread.conversation,askedFrom:f.thread.conversation,
+      what:'Merge reviewed head',why:'Fixture',ask:'Merge?',ifYes:'Merge',ifNo:'Keep open'});
+    f.root.services.approvals.deny(card.id,'alice');
+    const unavailable=vi.fn(async()=>{throw Error('Forge unavailable');});
+    await processInstall(f.db,approved,{state},unavailable,install);
+    await processInstall(f.db,approved,{state},unavailable,install);
+    expect(unavailable).not.toHaveBeenCalled();
+    await poll();
     expect(install).toHaveBeenCalledTimes(1);
     expect(host.activate.mock.calls).toEqual([['household',squash],['one',squash]]);
     expect(host.inspect).toHaveBeenLastCalledWith(true);
