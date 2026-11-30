@@ -8,7 +8,7 @@ import {slug} from '../../slug.js';
 import {acceptsSessionNotes,sessionNoteJob,reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
 import {refereeBrief,reviewBrief,REFEREE_NOTE_MAX,RefereePayloadTooLarge} from './review-brief.js';
-import {authorOf,buildSession,heldFindings,needsTwoFamilies,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
+import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
 import {COMMIT,mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
@@ -415,7 +415,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   // The step is the one after every step there is, those asked for whose job is not formed yet included (review-loop.ts,
   // reservedSteps): two requests never share one, and this request's conversation reserves it in the same write.
   const step=Math.max(0,...steps.map(one=>one.step))+1;
-  const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family),sibling:null};
+  const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family,steps),sibling:null};
   return {loop,steps,why:next.kind==='referee'?next.why:''};
  };
  const reviewsDone=(steps:readonly Step[])=>steps.filter(step=>step.kind==='review'&&step.outcome!=='NONE'&&!step.pending).length;
@@ -441,8 +441,6 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  const scopedHash=(parent:string,input:ReviewInput)=>createHash('sha256').update(JSON.stringify(['loom-review-request-v2',parent,input])).digest('hex');
  // Earlier releases stored the unscoped digest, and before schema 60 the household-keyed digest.
  const sameRequest=(stored:string|null,parent:string,input:ReviewInput)=>stored!==null&&(stored===scopedHash(parent,input)||stored===reviewHash(input)||stored===service.key.hash(JSON.stringify(input)));
- const raisedTier=(input:ReviewInput,target:ReviewTarget)=>target.tier==='high'&&input.tier!=='high'
-  ? {tier:'high' as const,reason:'Raised to high for two model families because the change touches sensitive code or its file list is incomplete.'}:{};
  const reviewReceipt=(work:Work,input:ReviewInput)=>{
   const parents=retryLineage(work.job),cv=work.cv;
   const rows=db.select().from(inbox).where(and(eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.source,'handoff'),
@@ -461,7 +459,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    JSON.stringify(siblingRequest.target)!==JSON.stringify(request.target)||JSON.stringify(siblingRequest.role)!==JSON.stringify(request.role)||
    JSON.stringify(siblingRequest.loop)!==JSON.stringify({...request.loop,seat:2,families:[],sibling:child.id})||!sameRequest(other.reviewRequestHash,request.parent,input)))
    throw new OperationError('conflict','The second review receipt does not belong to this request');
-  return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,...raisedTier(input,request.target),
+  return {conversation:child.id,item:existing.id,commit:request.target.head,base:request.target.base,
    ...(request.loop?{kind:request.loop.kind,step:request.loop.step}:{}),...(other?.conversation?{second:{conversation:other.conversation,item:other.id}}:{})};
  };
  /** The words on an oversized referee's owner card that tie it to the request that filed it: a digest of the request (reviewHash), independent of encryption-key rotation, so the card names no input. An exact retry finds the card by them and gets its receipt. */
@@ -477,7 +475,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
  operations.register(operation({...common,name:'conversation.review',
   input:reviewInput.describe('Hand a pull request or a commit to a reviewer: loom pins the exact commit and its diff, gives the reviewer a read-only copy and no credential that can push, and relays its answer here once its job has ended. Its verdict is filed then, on the pull request\'s round, which only the member of this conversation sees. A build session may ask it of its own pull request at its head; its answer comes back to the session as mail.'),
   output:z.union([z.object({conversation:z.string(),item:z.string(),commit:z.string(),base:z.string(),
-   tier:z.literal('high').optional(),reason:z.string().optional(),kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
+   kind:z.enum(['review','referee']).optional(),step:z.number().int().optional(),second:z.object({conversation:z.string(),item:z.string()}).strict().optional()}).strict(),
    z.object({kind:z.literal('approval'),approval:z.string(),commit:z.string(),reason:z.string()}).strict()]),
   may(viewer){return !!asker(current(viewer));},
   async prepare(input,context){
@@ -523,7 +521,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    try{base=await self.reviewBase(found.repository,found.head,found.pull?.baseBranch);}
    catch{throw unreadable();}
    if(!COMMIT_SHA.test(base))throw unreadable();
-   const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:looped?.loop.kind==='review'&&found.change&&needsTwoFamilies(db,found.change)?'high':input.tier??'medium'});
+   const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:input.tier??'medium'});
    if(!target)throw unreadable();
    let contract=input.contract,storedContract:string;
    if(looped?.loop.kind==='referee'){
@@ -539,7 +537,8 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
      ...(input.includeDescription && found.body!==undefined?{description:found.body}:{})});
    }catch(error){if(error instanceof RefereePayloadTooLarge)return {escalation:error.message,target,role,loop:looped!.loop,release};throw error;}
    const seal=()=>sealHandoff(service.key,words,service.now(),commsKeepDays(db));
-   // A high tier is two reviewers (review-loop.ts, secondSeatFamilies); a referee is one, whatever the tier.
+   // A round is one reviewer. Only a high tier an owner chose is two (review-loop.ts, secondSeatFamilies); loom never
+   // raises a tier itself (t-2483). A referee is one, whatever the tier.
    const two=!!looped&&looped.loop.kind==='review'&&target.tier==='high';
    return {storedContract,sealed:await seal(),...(two?{second:await seal()}:{}),target,role,loop:looped?.loop,release};
   },
@@ -557,7 +556,6 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!role.available)throw new OperationError('unavailable',role.reason??'No worker that gives a frozen review its read-only copy is available for this work role');
    const again=reviewTargetFor(ctx.viewer,cv.agent,input);
    if(again.head!==target.head || again.change!==target.change)throw new OperationError('conflict','The pull request moved while the review was prepared; ask again');
-   if(loop?.kind==='review'&&again.change&&needsTwoFamilies(db,again.change)&&target.tier!=='high')throw new OperationError('conflict','The changed files now require two review families; ask again.');
    if(who==='build')confined(work,input,again);
    // Write-time forge access and tickets are judged before any receipt is kept: a request that would be refused gets no
    // durable success, the shared stop card's included.
@@ -628,7 +626,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const first=open(sealed,loop);
    const other=second&&loop?open(second,{...loop,seat:2,families:[],sibling:first.conversation}):undefined;
    self?.handed({job});
-   return {...first,commit:target.head,base:target.base,...raisedTier(input,target),...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
+   return {...first,commit:target.head,base:target.base,...(loop?{kind:loop.kind,step:loop.step}:{}),...(other?{second:other}:{})};
   },
  }));
 }

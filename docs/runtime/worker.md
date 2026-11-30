@@ -2161,10 +2161,9 @@ tickets, as for a handoff. `target.head`, with a pull request, is the head the
 asker means; one that is not loom's last read of it is refused. `notes` is only
 for a referee ("The review loop", below). The receipt is `{conversation, item,
 commit, base}`, and for a pull request also the loop's `kind` and `step`, and
-`second` for a high tier's second reviewer. Ordinary loop rounds touching approvals,
-permissions, sign-in, credentials, migrations or review-loop code are high tier.
-Loom also requests both seats when it lacks a complete file list. A promotion
-from medium returns `tier: "high"` and a reason, including on an exact retry.
+`second` for a high tier's second reviewer. Loom never raises the tier itself,
+whatever files the change touches: a round is one reviewer unless an owner chose
+`high` (t-2483).
 
 The originating coordinator can send `conversation.sessionNote` with
 `{conversation, words}` to a running handed-off session. A member who can see
@@ -2373,7 +2372,14 @@ session may merge. Each rule, and why it is so:
   build job's harness, model and family, or, when an owner's thread asks, the latest
   job of the build session that owns the change (`authorOf`). The review's place
   keeps that record and the family order its placement tries (a seventh part,
-  `reviewLoop`). A review tries every family but the author's first. The dispatcher
+  `reviewLoop`). A round is **one seat**. It tries every family but the author's
+  first, a family that has not reviewed this change yet before one that has (the
+  least recent of those first), and the author's own family last (`reviewFamilies`):
+  once Gemini is signed in, the round after a Codex round goes to Gemini. *Why:*
+  Jonathan (2026-11-30, t-2483): the plan was always the opposite family out of the
+  box; two seats on every round that touched sensitive code (nearly every pull
+  request) doubled the tokens spent on review, and two families settle a dispute
+  through the referee, not inside each round. The dispatcher
   takes the first family in the order that is **workable**: it has a machine and an
   account that could run the review at all. A workable family that is only busy now
   (every worker slot in use, a quota window too full, a limit hold, no current
@@ -2393,7 +2399,8 @@ session may merge. Each rule, and why it is so:
   referee of #2398): the family's account is there and signed in, only loom cannot
   count its room until the next reading, and skipping it fell to the author's own
   family. A seat still blocked by a failed usage reading after 15 minutes in the queue ends with the reason in its result.
-- **A high tier is two reviewers.** `tier: "high"` opens two reviews of the same
+- **A high tier is two reviewers.** It is only ever an owner's explicit choice: loom
+  never raises a round to it, and no agent or brief should ask for it. `tier: "high"` opens two reviews of the same
   commit and brief (the second under `<clientId>#2`, returned as `second`). The
   second waits until the first seat's job is formed and placed, then tries a family
   that is neither the author's nor the first's; when only two families are signed
@@ -2444,7 +2451,9 @@ session may merge. Each rule, and why it is so:
   did not review anything, so counting it would move it behind families that did.
 - **When the referee is called** (`nextStep`): after round 3 without CLEAR; from
   round 2 on, at the first round that does not converge; and at once when the round
-  after a referee's FIX is not CLEAR. Loom decides: when a referee is due, the next
+  after a referee's FIX is not CLEAR. With one seat a round, convergence is measured
+  across rounds, each round's count against the round before it, which may have been
+  another family's; no round is split within itself. Loom decides: when a referee is due, the next
   `conversation.review` is the referee only at a head an ordinary round reviewed.
   After new commits the next step is an ordinary round, before any referee judges
   that head. *Why:* Jonathan's ruling (2026-11-28) for

@@ -240,20 +240,26 @@ function counted(all: readonly Step[]): Next {
   return { kind: 'review', mustFix: false, retry: false };
 }
 
-/** The family order a referee is placed by: families that have not reviewed this change yet, then those that have,
- * the least recent first, and the author's own family last (a referee of the author's family is the last resort).
- * A family whose round gave no verdict has not reviewed it (Step.families). Placement takes the first family that could
- * run it at all, and waits for one that is only busy (runtime/review-families.ts). */
-export function refereeFamilies(author: string | null, steps: readonly Step[]): string[] {
+/** The order a family is tried in for one seat of a change, from its steps: families that have not reviewed this change
+ * yet, then those that have, the least recent first, and the author's own family last. A family whose round gave no
+ * verdict has not reviewed it (Step.families). Placement takes the first family that could run it at all, and waits for
+ * one that is only busy (runtime/review-families.ts). */
+function familyOrder(author: string | null, steps: readonly Step[]): string[] {
   const last = new Map<string, string>();
   for (const step of steps) for (const family of step.families) if ((last.get(family) ?? '') < step.requestedAt) last.set(family, step.requestedAt);
   const fresh = FAMILIES.filter(family => family !== author && !last.has(family));
   const reviewed = [...last.entries()].filter(([family]) => family !== author).sort(([, a], [, b]) => a.localeCompare(b)).map(([family]) => family);
   return [...new Set([...fresh, ...reviewed, ...(author ? [author] : [])])];
 }
-/** The family order a review's first seat is placed by: any family but the author's, then the author's. */
-export function reviewFamilies(author: string | null): string[] {
-  return [...FAMILIES.filter(family => family !== author), ...(author ? [author] : [])];
+/** The family order a referee is placed by (familyOrder): a referee of the author's family is the last resort. */
+export function refereeFamilies(author: string | null, steps: readonly Step[]): string[] {
+  return familyOrder(author, steps);
+}
+/** The family order a review round's one seat is placed by (familyOrder; t-2483): never the author's family while another
+ * can take it, a family that has not reviewed this change before one that has (so a third family, once signed in, gets
+ * the next round), and the author's own only when no other family can run it at all, rather than waiting for one. */
+export function reviewFamilies(author: string | null, steps: readonly Step[] = []): string[] {
+  return familyOrder(author, steps);
 }
 /** The order for a high tier's second seat, once its first seat's job is formed and placed: a family that is neither the
  * author's nor the first seat's, else a fresh body of the author's family (when only two families are signed in). Never
@@ -275,15 +281,6 @@ const FILES_LISTED = 100;
 export function carriesMigration(db: DataDatabase, change: string): boolean {
   const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
   return !files.length || files.length >= FILES_LISTED || files.some(file => migrationPath(file.path));
-}
-
-/** Paths where a single family cannot clear an ordinary loop round. */
-export function needsTwoFamilies(db: DataDatabase, change: string): boolean {
-  const files = db.select({ path: changeFiles.path }).from(changeFiles).where(eq(changeFiles.change, change)).all();
-  return !files.length || files.length >= FILES_LISTED || files.some(({ path }) =>
-    migrationPath(path) || /(?:approval|permission|credential|sign[-_]?in|(?:^|[/_-])auth(?:[./_-]|$)|authenticat|secret|policy|review[-_](?:loop|families))/i.test(path)
-      || /^src\/shared-work-(?:access|body)\.ts$/.test(path)
-      || /^src\/core\/conversations\/(?:review-|handoff\.)/.test(path));
 }
 
 /** What the loop allows for merging `change` at `head`, in this order, the first that holds deciding:

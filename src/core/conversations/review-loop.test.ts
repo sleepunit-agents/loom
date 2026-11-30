@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -235,6 +235,12 @@ describe('families', () => {
   it('places a review away from the author\'s family, the author\'s own last', () => {
     expect(reviewFamilies('claude')).toEqual(['codex', 'gemini', 'claude']);
     expect(reviewFamilies(null)).toEqual(['claude', 'codex', 'gemini']);
+    // One seat a round (t-2483): a family that has not reviewed the change yet comes first, so Gemini, once signed in,
+    // takes the round after Codex's; the author's own family stays last.
+    expect(reviewFamilies('claude', [step(1, { families: ['codex'] })])).toEqual(['gemini', 'codex', 'claude']);
+    expect(reviewFamilies('claude', [step(1, { families: ['codex'] }), step(2, { families: ['gemini'] })])).toEqual(['codex', 'gemini', 'claude']);
+    // A round that gave no verdict did not review it.
+    expect(reviewFamilies('claude', [step(1, { families: [] })])).toEqual(['codex', 'gemini', 'claude']);
   });
   it('places a referee in a family that has not reviewed the change, else the least recent one, the author\'s last', () => {
     expect(refereeFamilies('claude', [step(1, { families: ['codex'] }), step(2, { families: ['codex'] })])).toEqual(['gemini', 'codex', 'claude']);
@@ -431,9 +437,3 @@ it('does not count an emphasized none line', () => {
   expect(severityCounts('**Critical: none**\n**Major findings: none found.**')).toEqual({ critical: 0, major: 0, minor: 0, nit: 0 });
 });
 
-it.each(['src/shared-work-access.ts', 'src/shared-work-body.ts'])('requires two review families for %s', path => {
-  const { db } = household();
-  expect(needsTwoFamilies(db, id)).toBe(false);
-  db.insert(changeFiles).values({ change: id, path, additions: 1, deletions: 0 }).run();
-  expect(needsTwoFamilies(db, id)).toBe(true);
-});
