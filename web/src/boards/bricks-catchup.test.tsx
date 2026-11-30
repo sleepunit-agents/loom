@@ -253,3 +253,17 @@ it('never draws counts from the reader\'s clock under the household\'s once the 
   await b.redraw('catchup', { since: 'overnight' }, 'primary');
   expect(tiles()[0]).toBe('2PRs merged4 opened');
 });
+
+it('works the period out again when it changes: Overnight chosen at 7:10 PM on a brick drawn at 6:50 PM is from 6 PM today', async () => {
+  const at = (h: number, m: number) => new Date(2026, 10, 27, h, m).getTime();
+  vi.setSystemTime(at(18, 50));
+  b.answer(data({ BrickCatchUpZone: { tempoTimezone: null } }));
+  await b.draw('catchup', { since: 'today' }, 'primary');
+  expect(b.asked('BrickCatchUp')).toEqual({ since: catchupFrom(at(18, 50), 'today') });
+  // Twenty minutes on, the member chooses Overnight: from 6 PM today, by the clock now, not yesterday's by the clock then.
+  vi.setSystemTime(at(19, 10));
+  await b.redraw('catchup', { since: 'overnight' }, 'primary');
+  expect(overnightFrom(at(18, 50))).toBe(new Date(2026, 10, 26, 18).toISOString());
+  expect(b.asked('BrickCatchUp')).toEqual({ since: new Date(2026, 10, 27, 18).toISOString() });
+  expect(b.asked('BrickCatchUpNumbers')).toEqual({ since: new Date(2026, 10, 27, 18).toISOString() });
+});

@@ -195,7 +195,11 @@ const line = (t: CatchupItem, project?: string) => (
 
 export function Catchup({ params, form }: { params: Params; form: Form }) {
   const since: Since = (catchupSince as readonly string[]).includes(words(params.since)) ? (words(params.since) as Since) : 'today';
-  const [now] = useState(Date.now);
+  // The clock is read when the brick is drawn and again when its period changes, so a period chosen later (Overnight
+  // at 7:10 PM on a brick drawn at 6:50 PM) is worked out from then, not from when the brick was first drawn.
+  const [clock, setClock] = useState(() => ({ since, now: Date.now() }));
+  if (clock.since !== since) setClock({ since, now: Date.now() });
+  const now = clock.since === since ? clock.now : Date.now();
   // Overnight is on the household's clock, read only for it; until it is known nothing else is asked. If it cannot be
   // read, the reader's own clock is used, as for the other times.
   const overnight = since === 'overnight';

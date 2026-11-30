@@ -932,7 +932,7 @@ visit on this desktop", kept in the browser's storage; a board keeps nothing the
 parameter, and `today` is the default because it is the nearest fixed choice to a daily visit and the smallest read.
 `today` is from the start of the member's day in the device's zone, and `3-days` and `7-days` from the start of the
 day two and six days before it, as `trend` counts its days; the time is worked out when the brick is drawn and when
-its parameter changes, not again at midnight.
+its parameter changes (from the clock then, not when the brick was first drawn), not again at midnight.
 `overnight` (2026-11-30, t-2482) is from the latest 6:00 PM on the household's clock (`household.timezone`, read as
 `tempoTimezone`) that is at or before an hour ago: at 7 AM, or at 6:30 PM, it is 6 PM yesterday; from 7 PM on it is
 6 PM today. The hour keeps a catch-up opened just after six from covering minutes. The zone is read for `overnight`
