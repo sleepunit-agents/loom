@@ -477,7 +477,7 @@ export function sharedRoot(options: {
   };
   // Attachments are read here too (bridges.file). Only a daemon fetches them, so without one there is
   // nothing to read but what an earlier configuration left, and that is erased after fourteen days.
-  const dispatcher=registerSharedRuntime(operations, db, { now, roles, workRoles, jobEnded, runner: credentials.runner,
+  const dispatcher=registerSharedRuntime(operations, db, { now, roles, workRoles, jobEnded, runner: credentials.runner, ...(comms ? { key: comms.service.key } : {}),
     applyProgram: (job, result, changed) => applyProgramResult(db, services.conversations, bridgeDaemon, () => options.bridges?.effectsAllowed() ?? false, job, result, changed) });
   if(bridgeDaemon)registerBridgeDirect(operations,db,services.conversations,bodyScope,direct,bridgeDaemon,options.bridges!.effectsAllowed);
   if(bridgeDaemon)registerSharedBridgeReply(operations,db,bridgeDaemon,services.conversations,bodyScope,options.bridges!.effectsAllowed,maySendProgress);

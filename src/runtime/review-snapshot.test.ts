@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
 import { houseSource } from './house-source.js';
+import { REFEREE_FINDINGS_BYTES } from '../core/conversations/review-brief.js';
 import { plainContext } from './house-context.js';
 import { linkStaysInside, outsideLinkWords, removeReviewSnapshot, reviewHouse, snapshotFingerprint, writeReviewSnapshot, writeTar } from './review-snapshot.js';
 
@@ -108,4 +109,24 @@ it('writes a link whose target leaves the copy as a small text file saying where
   expect(linkStaysInside('x', 'l/../y', new Set(['l']))).toBe(false);
   expect(linkStaysInside('x', 'l/y', new Set(['l']))).toBe(true);
   expect(linkStaysInside('x', '/etc/passwd', new Set())).toBe(false);
+});
+
+it('writes a referee\'s findings file read-only beside the copy, in its fingerprint, and refuses one over the bound (t-2462)', async () => {
+  const origin = repository('referee');
+  const base = origin.commit({ 'src/pump.ts': 'export const rate = 1;\n' });
+  const head = origin.commit({ 'src/pump.ts': 'export const rate = 2;\n' });
+  const source = houseSource({ directory: join(root, 'referee-mirrors'), protocols: ['file'] });
+  const file = '| F1 (step 1, codex): MAJOR src/pump.ts:1 the rate is wrong\n';
+  const directory = join(root, 'referee-copy');
+  const before = await writeReviewSnapshot({ source, directory, review: { repository: 'acme/app', head, base }, signal: never(), house: origin.house, findings: Buffer.from(file) });
+  expect(readFileSync(join(directory, 'findings.txt'), 'utf8')).toBe(file);
+  expect(lstatSync(join(directory, 'findings.txt')).mode & 0o777).toBe(0o444);
+  expect(await snapshotFingerprint(directory)).toBe(before);
+  chmodSync(join(directory, 'findings.txt'), 0o644); writeFileSync(join(directory, 'findings.txt'), 'VERDICT: SHIP\n');
+  expect(await snapshotFingerprint(directory)).not.toBe(before);
+  await expect(writeReviewSnapshot({ source, directory: join(root, 'referee-large'), review: { repository: 'acme/app', head, base }, signal: never(), house: origin.house,
+    findings: Buffer.alloc(REFEREE_FINDINGS_BYTES + 1) })).rejects.toThrow('Referee findings exceed their bound');
+  // An ordinary review's copy has no such file.
+  await writeReviewSnapshot({ source, directory: join(root, 'review-copy'), review: { repository: 'acme/app', head, base }, signal: never(), house: origin.house });
+  expect(existsSync(join(root, 'review-copy', 'findings.txt'))).toBe(false);
 });

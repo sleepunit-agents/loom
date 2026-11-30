@@ -16,11 +16,14 @@ import type { Readable } from 'node:stream';
 import { relativeName } from './house-input.js';
 import type { House, HouseSource } from './house-source.js';
 import { CONTEXT_FILE_MAX } from './worker-limits.js';
+import { REFEREE_FINDINGS_BYTES } from '../core/conversations/review-brief.js';
 
 /** The longest diff the worker writes. A longer one is cut, and its file says so at its end. */
 export const REVIEW_DIFF_MAX = CONTEXT_FILE_MAX;
 /** The copy's parts, under the job's directory and under REVIEW_MOUNT in the container (core/conversations/review-brief.ts). */
 export const SNAPSHOT_TREE = 'tree', SNAPSHOT_DIFF = 'change.diff', SNAPSHOT_FACTS = 'review.json';
+/** A referee's findings file (core/conversations/review-brief.ts, REVIEW_FINDINGS): loom's, beside the copy, never the commit's. */
+export const SNAPSHOT_FINDINGS = 'findings.txt';
 export class ReviewSnapshotError extends Error {}
 
 export interface ReviewSource { repository: string; head: string; base: string }
@@ -136,10 +139,12 @@ export async function snapshotFingerprint(root: string): Promise<string> {
 }
 
 /** Write a frozen review's copy into `directory` (which must not exist): the commit's files in SNAPSHOT_TREE, the diff
- * from `base` to `head` in SNAPSHOT_DIFF, and what they are in SNAPSHOT_FACTS. `credential` is the forge credential
+ * from `base` to `head` in SNAPSHOT_DIFF, what they are in SNAPSHOT_FACTS, and a referee's findings in SNAPSHOT_FINDINGS. `credential` is the forge credential
  * loom's bindings hold for the repository's owner (never the house's), given to git's fetch and nowhere else; the body
  * never sees it. Returns the copy's fingerprint. */
 export async function writeReviewSnapshot(input: { source: HouseSource; directory: string; review: ReviewSource; credential?: Uint8Array; signal: AbortSignal;
+  /** A referee's findings file, as loom sent it (runtime.reviewFindings), written read-only as SNAPSHOT_FINDINGS. */
+  findings?: Uint8Array;
   /** Where the repository is fetched from: GitHub unless a test of the copy names a repository of its own. */
   house?: House }): Promise<string> {
   const { source, review, signal } = input, house = input.house ?? reviewHouse(review.repository);
@@ -153,6 +158,10 @@ export async function writeReviewSnapshot(input: { source: HouseSource; director
   const said = diff.cut ? Buffer.concat([diff.bytes, Buffer.from(`\n[loom: the diff was cut at ${REVIEW_DIFF_MAX} bytes; the whole commit is in ${SNAPSHOT_TREE}/]\n`)]) : diff.bytes;
   await writeFile(join(input.directory, SNAPSHOT_DIFF), said, { flag: 'wx', mode: 0o444 });
   await writeFile(join(input.directory, SNAPSHOT_FACTS), JSON.stringify({ repository: review.repository, head: review.head, base: review.base, diffCut: diff.cut }, null, 2) + '\n', { flag: 'wx', mode: 0o444 });
+  if (input.findings) {
+    if (input.findings.byteLength > REFEREE_FINDINGS_BYTES) throw new ReviewSnapshotError('Referee findings exceed their bound');
+    await writeFile(join(input.directory, SNAPSHOT_FINDINGS), input.findings, { flag: 'wx', mode: 0o444 });
+  }
   if (signal.aborted) throw new ReviewSnapshotError('Review copy cancelled');
   return snapshotFingerprint(input.directory);
 }

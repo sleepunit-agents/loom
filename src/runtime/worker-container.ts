@@ -283,6 +283,8 @@ export function containerWorkerExecutor(config: {
    * again and removed when the body has ended, or removed by `discard` for a job that never starts one. */
   const reviews = join(fixed.state ?? defaultWorkerState(fixed.box), 'reviews');
   const snapshots = new Map<string, { path: string; before: string; head: string }>();
+  /** Copies of builds that failed while being written, being removed once their writer stops (build). */
+  const lateRemovals = new Map<string, Promise<void>>();
   const forget = (job: string) => { const copy = snapshots.get(job); snapshots.delete(job); return copy ? removeReviewSnapshot(copy.path).catch(() => {}) : Promise.resolve(); };
   /** The builds under way, by image, a core house's among them: one at a time for one image, and every job
    * that wants it waits on the one. A build is the worker's and not a job's: it has the build limit of its own, and a job that is
@@ -396,9 +398,12 @@ export function containerWorkerExecutor(config: {
      * nowhere else. Nothing here blocks: the worker goes on reporting on the job while it waits. A job
      * that has waited the build limit fails with BuildTimeError; whatever else goes wrong fails it as a
      * failed build, in one sentence, because git's and the engine's own words may name the repository. */
-    build(job, signal, repositoryInput, reviewInput) {
+    build(job, signal, repositoryInput, reviewInput, findings) {
       const reviewCommit = job.coldReview?.headCommit;
       if (reviewInput && !job.frozenReview) throw new UnservedJobError('Only a frozen review is given a review fetch credential');
+      // A referee loom queued before the findings file has its findings inline in its brief, so it comes with none and
+      // its copy has no file: only a file sent for a job that is not a referee is refused.
+      if (findings && !job.frozenReview?.findings) throw new UnservedJobError('Only a referee\'s frozen review is given a findings file');
       if (job.coldReview) {
         if (!reviewCommit || job.house.file !== '' || job.program || repositoryInput)
           throw new UnservedJobError('Cold reviews require a pinned, copy-only house without an agent credential');
@@ -406,6 +411,9 @@ export function containerWorkerExecutor(config: {
       const house = structuredClone(job.house);
       return (async () => {
         const limit = new AbortController(); let ranOut = false, shared: ReturnType<typeof built> | undefined, held: string | undefined;
+        // A frozen review's copy being written, and where: one that fails or is cancelled before it is this job's
+        // (`snapshots`) is removed once its writer has stopped, so no part of it (a referee's findings) is left behind.
+        let copying: { path: string; writer: Promise<string> } | undefined;
         const cancel = () => limit.abort(), timer = setTimeout(() => { ranOut = true; limit.abort(); }, buildMs);
         signal.addEventListener('abort', cancel, { once: true });
         if (signal.aborted) cancel();
@@ -440,10 +448,13 @@ export function containerWorkerExecutor(config: {
             if (!reviewInput?.length) throw new Error('Review fetch credential unavailable');
             if (!/^[A-Za-z0-9_-]{1,200}$/.test(job.id)) throw new Error('Invalid job identity');
             await forget(job.id);
+            const late = lateRemovals.get(job.id);
+            if (late) await Promise.race([late, ended]);
             const path = join(reviews, job.id);
             await removeReviewSnapshot(path); await mkdir(reviews, { recursive: true, mode: 0o700 });
-            const before = await Promise.race([writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal }), ended]);
-            snapshots.set(job.id, { path, before, head: frozen.head });
+            copying = { path, writer: writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal, ...(findings ? { findings } : {}) }) };
+            const before = await Promise.race([copying.writer, ended]);
+            snapshots.set(job.id, { path, before, head: frozen.head }); copying = undefined;
           }
           held = undefined;
           return image;
@@ -451,6 +462,15 @@ export function containerWorkerExecutor(config: {
           // Whatever went wrong, this job will not use the image, nor its copy.
           if (held !== undefined) hold(held, -1);
           if (job.frozenReview) await forget(job.id);
+          // The copy is removed once its writer stops, without waiting for it here: a writer that does not stop on the
+          // abort holds no job's slot. A later build of this job waits for that removal (or its own end) first.
+          if (copying) {
+            const { path, writer } = copying;
+            limit.abort();
+            const removed = writer.then(() => {}, () => {}).then(() => removeReviewSnapshot(path)).catch(() => {});
+            lateRemovals.set(job.id, removed);
+            void removed.then(() => { if (lateRemovals.get(job.id) === removed) lateRemovals.delete(job.id); });
+          }
           throw ranOut || shared?.ranOut ? new BuildTimeError('Worker build ran out of time') : new Error('Worker build failed');
         } finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
       })();
