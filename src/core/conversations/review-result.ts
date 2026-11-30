@@ -23,7 +23,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, briefWord, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, type WakeFacts } from './wakes.js';
+import { briefChain, briefWord, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, setApprovalWatch, type Chain, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -82,6 +82,10 @@ type LoopApproval = { change: string; head: string; why: string; details: string
 async function loopTold(service: CommsMessages, target: ReviewTarget, steps: Step[], filing: { job: string; family: string | null; lines: readonly string[] }):
   Promise<{ next: string; approval?: Omit<LoopApproval, 'change' | 'head'> }> {
   const { db } = service, next = nextStep(steps);
+  if(next.kind==='done'||next.kind==='approval'){
+    const change=db.select({state:changes.state,head:changes.headCommit}).from(changes).where(eq(changes.id,target.change!)).get();
+    if(change?.state!=='open'||change.head!==target.head)return {next:`The reviewed head ${target.head} is no longer the open pull request's head. Loom recorded the review and filed no merge approval.`};
+  }
   const failed = `this round gave no verdict. Loom asks again only ${NONE_IN_A_ROW} times in a row and ${NONE_IN_ALL} times in all before the merge is an owner's approval.`;
   switch (next.kind) {
     case 'pending': return { next: 'the other seat of this round is still running; loom tells you when it has ended.' };
@@ -351,7 +355,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
   //  - it is already filed: a filed record holds no answer (its CHECK), and its round was filed in the same write.
   // A write that finds the record moved under it (a late answer or tree, never seen: both need a claimed job) is
   // decided again from what is there now; one that keeps moving throws, and is asked again (shared-root.ts).
-  const loopSnapshot=(change:string)=>JSON.stringify([loopSteps(db,change),db.select({job:changeReviewRounds.job,completedAt:changeReviewRounds.completedAt,
+  const loopSnapshot=(change:string)=>JSON.stringify([loopSteps(db,change),db.select({head:changes.headCommit,state:changes.state}).from(changes).where(eq(changes.id,change)).get(),db.select({job:changeReviewRounds.job,completedAt:changeReviewRounds.completedAt,
     verdict:changeReviewRounds.verdict,ruling:changeReviewRounds.ruling}).from(changeReviewRounds).where(eq(changeReviewRounds.change,change)).orderBy(changeReviewRounds.job).all()]);
   for(let attempt=0;attempt<3;attempt++){
     const job=db.select().from(jobs).where(eq(jobs.id,ended.id)).get();
@@ -405,7 +409,7 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
       if((now?.answeredAt??null)!==(before?.answeredAt??null) || (now?.tree??null)!==(before?.tree??null))return;
       if(snapshot!==undefined&&target.change&&loopSnapshot(target.change)!==snapshot)return;
       if(told?.approval&&target.change&&loop){
-        try{fileLoopApproval(service,cv,session,loop,{change:target.change,head:steps!.at(-1)!.head,...told.approval});}
+        try{fileLoopApproval(service,cv,session,loop,{change:target.change,head:steps!.at(-1)!.head,...told.approval},briefChain(db,cv.id));}
         catch{if(failureRelay&&tell())failureRelay();approvalFailed=true;return;}
       }
       const at=service.now();
@@ -446,22 +450,31 @@ async function prepareSessionResult(service:CommsMessages,cv:typeof conversation
 
 /** A merge the loop leaves to an owner (review-loop.ts): a change with a schema migration that ended CLEAR or SHIP, or a
  * second referee FIX. Filed as a merge approval for the head, from the conversation that asked for the round, so its
- * answer goes back there; never answered by a standing rule (the household's owners decide it). One per head: a card
+ * answer goes back there; never answered by a standing rule (the household's owners decide it). One per asking conversation and head: a card
  * already waiting or allowed for it is the same question. */
-export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect|undefined,loop:ReviewLoop,a:LoopApproval){
+export function fileLoopApproval(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect|undefined,loop:ReviewLoop,a:LoopApproval,chain?:Chain){
   const {db}=service,asker=session??(()=>{const parent=loopRequest(cv)?.parent;const row=parent?db.select({cv:conversations}).from(jobs).innerJoin(conversations,eq(conversations.id,jobs.conversation)).where(eq(jobs.id,parent)).get():undefined;return row?.cv;})();
   const change=db.select().from(changes).where(eq(changes.id,a.change)).get();
   if(!asker||!change)throw new Error('The review approval destination is unavailable');
+  if(change.headCommit!==a.head||change.state!=='open')throw new OperationError('conflict','The reviewed head is no longer open');
   const target=mergeTargetFor(a.change,a.head);
-  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),eq(approvals.conversation,asker.id),loopStopCard(db,approvals.id)):undefined)).get();
+  const existing=db.select().from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),eq(approvals.target,target),eq(approvals.conversation,asker.id),inArray(approvals.state,['pending','allowed']),a.why.startsWith(LOOP_STOPPED)?and(eq(approvals.why,a.why),loopStopCard(db,approvals.id)):undefined)).get();
+  const watch=(row:typeof approvals.$inferSelect)=>{
+    if(row.state==='pending'&&row.conversation===asker.id&&chain)setApprovalWatch(db,service.now(),asker,row.id,chain);
+    return row;
+  };
   if(existing){
+    watch(existing);
     if(!a.why.startsWith(LOOP_STOPPED))approvalService(db,undefined,service.now).retainLoopEvidence(existing.id,loop.step);
     // Both preparations can pass admission before either writes. Keep each request's retry identity on the shared card.
     if(a.receiptKey)return approvalService(db,undefined,service.now).retainRequestReceipt(existing.id,a.receiptKey);
     return existing;
   }
   const what=`Merge ${change.repository}#${change.number} at ${a.head.slice(0,12)}`;
-  return db.transaction(()=>approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
+  return db.transaction(()=>{
+    const card=approvalService(db,undefined,service.now).request({kind:'merge',target,what,why:a.why,agent:cv.agent,askedFrom:asker.id,actingFor:workPrincipal(cv.agent,asker),
       project:asker.project,member:asker.member,conversation:asker.id,minutes:1440,ask:`${what}?`,ifYes:'The session that asked merges it at that commit once CI is green.',ifNo:'It stays open.',
-      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; ${change.headCommit===a.head ? `CI is ${change.checks} on this commit.` : `The head has moved to ${change.headCommit}. This card is for the reviewed head ${a.head}; current CI (${change.checks}) belongs to the new head, not this commit.`}`},undefined,false,a.why.startsWith(LOOP_STOPPED),loop.step));
+      details:`${a.details}${a.receiptKey?' '+a.receiptKey:''} Review loop step ${loop.step}; CI is ${change.checks} on this commit.`},undefined,false,a.why.startsWith(LOOP_STOPPED),loop.step);
+    return watch(card);
+  });
 }

@@ -1,3 +1,4 @@
+import { stopApprovalWatch } from '../core/conversations/wakes.js';
 import {shellCommandRecord} from './shell-command-record.js';
 import {sameCommandForm,shellRequestRecord,automaticAllowance,lastApprovalAnswer,lastChangeAnswer,loopStopRecord} from './approval-answer.js';
 import { parseMergeTarget } from './merge-target.js';
@@ -138,13 +139,13 @@ export function approvalService(db: DataDatabase, operations: ApprovedOperations
     },
     /** Note on a card's record that a standing rule was granted from it. The record has one writer: this service. */
     recordGrant(id: string, note: string) { record(get(id), 'grant', note); },
-    withdraw(id: string, agent: string) {
+    withdraw(id: string, agent: string, reason = '') {
       return db.transaction(() => {
         const row = expire(get(id));
         if (row.agent !== agent || !['pending', 'allowed'].includes(row.state)) throw new Error('Approval cannot be withdrawn');
         db.update(approvals).set({ state: 'withdrawn', expiresAt: null }).where(eq(approvals.id, id)).run();
-        mail.resolve('approval', id, 'Withdrawn');
-        record(row, 'withdraw'); return get(id);
+        mail.resolve('approval', id, reason || 'Withdrawn');
+        record(row, 'withdraw', reason); return get(id);
       });
     },
     /** Append-only hook for an outside refusal after its effect transaction rolls back. */

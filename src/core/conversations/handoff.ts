@@ -565,6 +565,8 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const unknown=tickets.filter(id=>!readable.has(id));
     if(unknown.length)throw new OperationError('invalid','Unknown ticket: '+unknown.join(', '));
    }
+   const chain=cv.member?self?.chain?.({job,cv}):undefined;
+   const approvalChain=chain&&onward(chain,cv.id);
    // Two distinct oversized requests can both be prepared before either writes. The first files the stop card; the second
    // finds the loop stopped by that same card (same head, reason and conversation, loom's own), keeps its own retry key on
    // it and gets its receipt, rather than a conflict that every retry of it would then repeat.
@@ -573,7 +575,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
     const shared=stoppedLoop(db,target.change)===reason&&db.select({id:approvals.id}).from(approvals).where(and(eq(approvals.agent,cv.agent),eq(approvals.kind,'merge'),
      eq(approvals.target,mergeTargetFor(target.change,target.head)),eq(approvals.conversation,cv.id),eq(approvals.why,reason),inArray(approvals.state,['pending','allowed']),loopStopCard(db,approvals.id))).get();
     if(shared){
-     const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason,receiptKey:escalationKey(input)});
+     const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason,receiptKey:escalationKey(input)},approvalChain);
      if(card?.id!==shared.id)throw new OperationError('conflict','The review loop changed; ask again');
      ctx.changed('approvals',card.id);
      return {kind:'approval' as const,approval:card.id,commit:target.head,reason};
@@ -585,7 +587,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if('escalation' in (prepared as object)){
     if(!target.change||!loop)throw new OperationError('conflict','The review loop changed; ask again');
     const reason=LOOP_STOPPED+String((prepared as {escalation:string}).escalation);
-    const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason+' No referee was started and no findings were omitted.',receiptKey:escalationKey(input)});
+    const card=fileLoopApproval(service,cv,cv,loop,{change:target.change,head:target.head,why:reason,details:reason+' No referee was started and no findings were omitted.',receiptKey:escalationKey(input)},approvalChain);
     if(!card)throw new OperationError('unavailable','Loom could not file the owner approval; no referee was started.');
     ctx.changed('approvals',card.id);
     return {kind:'approval' as const,approval:card.id,commit:target.head,reason};
@@ -598,7 +600,6 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const word=self?.word({job});
    // A review asked on a member's chain carries it on: from their thread, and from the build session it handed off. One
    // asked from the thread is watched; its verdict is the wake (review-result.ts).
-   const chain=cv.member?self?.chain?.({job,cv}):undefined;
    const open=(words:string,seat?:ReviewLoop)=>{
     // Seat two uses a three-part source; no caller clientId can produce it. The place keeps
     // the caller id and its seat record, so conversation identity is disjoint as well.

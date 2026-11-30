@@ -16,9 +16,9 @@
 import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNotNull, like } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changeChecks, changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
-import { frozenReview, reviewRequest } from './review-place.js';
-import { COMMIT } from '../../apps/merge-target.js';
+import { approvals, changeChecks, changes, conversations, inbox, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
+import { frozenReview, reviewRequest, reviewThread } from './review-place.js';
+import { COMMIT, parseMergeTarget } from '../../apps/merge-target.js';
 import { appendThreadMessage } from './message-store.js';
 import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/triggers.js';
 
@@ -80,7 +80,10 @@ export function memberChain(db: DataDatabase, cv: Pick<typeof conversations.$inf
   for (const row of rows) {
     const chain = parse(row);
     if (!chain || row.onWordKind !== 'member' || row.onWord !== member || !anchored(db, chain, member)) return undefined;
-    if (cv.venue === 'handoff' && (row.source !== 'handoff' || !(row.fromKind === 'agent' || row.fromKind === 'person' && row.fromId === member))) return undefined;
+    if (cv.venue === 'handoff') {
+      const brief = row.source === 'handoff' && (row.fromKind === 'agent' || row.fromKind === 'person' && row.fromId === member);
+      if (!brief && !(row.source === 'trigger' && row.conversation === cv.id && approvalWakeItem(db, cv.id, row.id))) return undefined;
+    }
     if (!found || chain.chain.length > found.chain.length) found = chain;
   }
   return found;
@@ -130,7 +133,8 @@ export const cappedWords = (conversation: string, what: string): string =>
  * whose word the chain runs. */
 export type WakeFacts = {
   /** What happened. */
-  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install';
+  event: 'merged' | 'closed' | 'checks' | 'ended' | 'verdict' | 'install' | 'approval';
+  approval?: string; approvalKind?: string; answeredBy?: string;
   /** The outcome loom read: for a pull request its checks (passing, failing, none); for a session its job's state
    * (done, failed, lost, stopped); for a review its verdict (CLEAR, BLOCKING, SHIP, FIX, NONE). */
   outcome?: string;
@@ -159,7 +163,7 @@ export function drawWake(db: DataDatabase, at: string, conversation: string, fac
   const clientId = markerClient(facts.trigger);
   if (db.select({ seq: messages.seq }).from(messages).where(and(eq(messages.thread, thread.id), eq(messages.sender, 'loom'), eq(messages.clientId, clientId))).get()) return;
   appendThreadMessage(db, at, {thread: thread.id, kind: 'notice', sender: 'loom', clientId,
-    tool: JSON.stringify(facts), inboxItem: item}, [facts.trigger, facts.change, facts.session].filter((id): id is string => !!id));
+    tool: JSON.stringify(facts), inboxItem: item}, [facts.trigger, facts.change, facts.session, facts.approval].filter((id): id is string => !!id));
   // A schedule's firing records its own wake turn (Conversations.send, `turn` false); a session's end is recorded here.
   const cv = db.select({ turnCount: conversations.turnCount }).from(conversations).where(eq(conversations.id, conversation)).get();
   if (!cv || !turn || !item) return;
@@ -296,4 +300,53 @@ export function setHandoffWatch(db: DataDatabase, at: string, parent: Pick<typeo
   recordWatch(db, at, { id, ownerKind: 'agent', owner: parent.agent, sourceKind: 'job', watches: wakeWatch.handoff(child.id), lifespan: 'once', targetKind: 'inbox',
     toKind: 'agent', to: parent.agent, project: parent.project, note: `Wake when “${child.label}” ends`, conversation: parent.id, askedByKind: 'member', askedBy: parent.member });
   if (chain) recordTriggerChain(db, at, id, chain);
+}
+
+export const approvalWatchId = (approval: string): string =>
+  'wake-' + createHash('sha256').update('approval\0' + approval).digest('hex').slice(0, 32);
+
+/** Called in the transaction that records an ask. The chain already includes the asking conversation. */
+export function setApprovalWatch(db: DataDatabase, at: string, cv: typeof conversations.$inferSelect, approval: string, chain?: Chain): void {
+  if (!cv.member || !chain || chain.chain.at(-1) !== cv.id || !anchored(db, chain, cv.member)) return;
+  if (cv.venue === 'handoff') {
+    const brief = briefChain(db, cv.id), word = briefWord(db, cv.id);
+    if (!brief || word?.kind !== 'member' || word.id !== cv.member || brief.startedAt !== chain.startedAt ||
+        !brief.chain.every((id, i) => id === chain.chain[i]) || frozenReview(cv) || !reviewThread(db, cv)) return;
+  } else if (cv.venue !== 'loom') return;
+  const id = approvalWatchId(approval);
+  if (db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, id)).get()) return;
+  recordWatch(db, at, { id, ownerKind: 'agent', owner: cv.agent, sourceKind: 'answer', watches: 'approval:' + approval,
+    lifespan: 'once', targetKind: 'inbox', toKind: 'agent', to: cv.agent, project: cv.project, note: 'Wake when the approval is answered',
+    conversation: cv.id, askedByKind: 'member', askedBy: cv.member });
+  recordTriggerChain(db, at, id, chain);
+}
+
+/** Only the mail the automatic watch delivered may continue a handoff on the member's word. */
+function approvalWakeItem(db: DataDatabase, conversation: string, item: string): boolean {
+  const watch = db.select({ id: triggers.id, watches: triggers.watches }).from(triggers)
+    .innerJoin(triggerLog, eq(triggerLog.trigger, triggers.id)).where(and(eq(triggers.conversation, conversation),
+      eq(triggers.sourceKind, 'answer'), eq(triggerLog.event, WOKE_LOG), eq(triggerLog.note, item))).get();
+  return !!watch?.watches?.startsWith('approval:') && watch.id === approvalWatchId(watch.watches.slice('approval:'.length));
+}
+
+export function stopApprovalWatch(db: DataDatabase, at: string, approval: string): void {
+  const id = approvalWatchId(approval);
+  if (db.select({ id: triggers.id }).from(triggers).where(and(eq(triggers.id, id), eq(triggers.enabled, true))).get())
+    stoppedOutside(db, at, id, 'The approval was withdrawn.');
+}
+
+export function approvalWake(db: DataDatabase, trigger: typeof triggers.$inferSelect, occurrence: string) {
+  if (trigger.sourceKind !== 'answer' || !trigger.watches?.startsWith('approval:')) return;
+  const id = trigger.watches.slice('approval:'.length);
+  if (trigger.id !== approvalWatchId(id) || trigger.lifespan !== 'once') return;
+  const card = db.select().from(approvals).where(eq(approvals.id, id)).get();
+  if (!card || card.agent !== trigger.to || card.conversation !== trigger.conversation || !card.decidedAt || !card.decidedBy || card.overriddenBy ||
+      occurrence !== trigger.id + ':' + JSON.stringify(['approval', id, card.decidedAt, card.decidedBy])) return;
+  const outcome = card.state === 'denied' ? 'deny' : ['allowed', 'used', 'expired'].includes(card.state) ? 'allow' : undefined;
+  if (!outcome) return;
+  const change = card.kind === 'merge' ? parseMergeTarget(card.target)?.change : undefined;
+  const facts: WakeFacts = { event: 'approval', outcome, approval: id, approvalKind: card.kind, answeredBy: card.decidedBy, trigger: trigger.id,
+    ...(change ? { change, number: Number(change.split('#').at(-1)) } : {}) };
+  return { facts, what: 'the answer to approval ' + id,
+    told: '[From loom, not a person speaking: ' + JSON.stringify({ approval: id, kind: card.kind, answer: outcome, answeredBy: card.decidedBy, answeredAt: card.decidedAt, target: card.target, state: card.state }) + ']' };
 }

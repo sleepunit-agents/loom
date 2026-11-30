@@ -10,7 +10,8 @@ import { editsWords, logTrigger, wordsChanged, triggerEdit, triggerInput, type N
 import { nextTime } from './core/tempo/calendar.js';
 import { householdTimezone } from './core/data/household-settings.js';
 import { WORD_SCHEDULE_REFUSAL, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
-import { cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld, wakeWatch } from './core/conversations/wakes.js';
+import { approvalWake, cappedWords, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
+import { reviewThread } from './core/conversations/review-place.js';
 import { changes, threads } from './core/data/schema.js';
 import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
 
@@ -243,7 +244,7 @@ export function placeTriggerAsker(db: DataDatabase, viewer: Viewer, trigger: New
 export function placeFiring(db: DataDatabase, trigger: Trigger, at = new Date().toISOString(), occurrence = ''): ReturnType<typeof loomFiring> | { stop: string; tell: string[] } | { told: string; onWord?: { kind: 'member' | 'outside'; id: string }; loud?: { tell: string[]; key: string; words: string } } {
   const agent = trigger.to!, asker = { kind: trigger.askedByKind!, id: trigger.askedBy! };
   const cv = db.select().from(conversations).where(eq(conversations.id, trigger.conversation!)).get();
-  if (cv?.venue === 'loom' && cv.agent === agent) return loomFiring(db, trigger, cv, at, occurrence);
+  if (cv?.agent === agent && (cv.venue === 'loom' || cv.venue === 'handoff' && trigger.sourceKind === 'answer')) return loomFiring(db, trigger, cv, at, occurrence);
   const others = wordReach(db, agent, asker) === 'others';
   const why = !cv || cv.agent !== agent || !isBridgeVenue(cv.venue) ? 'its conversation is gone' : placeClosed(db, cv)?.replace(/^its/, "its conversation's")
     ?? (stillKnown(db, agent, asker) ? undefined : `${named(asker)}, who asked for it, is no longer known to ${agent}`)
@@ -303,22 +304,32 @@ export function recordWatchChain(db: DataDatabase, now: string, work: Work | und
  * conversation has had its hourly cap of wakes (wakes.ts, wakeHeld), the member told of the cap. Stopped when the
  * conversation is archived or gone, or the watch is not the one shape a loom conversation takes. */
 function loomFiring(db: DataDatabase, trigger: Trigger, cv: typeof conversations.$inferSelect, at: string, occurrence: string) {
-  const member = cv.member, change = trigger.watches?.startsWith('change-end:') ? trigger.watches.slice('change-end:'.length) : undefined;
-  const thread = db.select({ archivedAt: threads.archivedAt }).from(threads).where(eq(threads.conversation, cv.id)).get();
-  const end = change && occurrence.startsWith(trigger.id + ':') ? changeEndOf(change, occurrence.slice(trigger.id.length + 1)) : undefined;
-  const row = change ? db.select({ repository: changes.repository, number: changes.number }).from(changes).where(eq(changes.id, change)).get() : undefined;
-  const why = !member || trigger.askedByKind !== 'member' || trigger.askedBy !== member ? privateRefusal(member, { kind: trigger.askedByKind!, id: trigger.askedBy! } as Asker) ?? 'it was not asked for by the conversation\'s member'
-    : trigger.sourceKind !== 'pull-request' || !change || trigger.watches !== wakeWatch.changeEnd(change) ? 'a loom conversation is woken only by a pull request it watches'
-    : !thread || thread.archivedAt ? 'its conversation is archived or gone'
-    : !end || !row ? 'it fired on no end of its pull request loom can tell' : undefined;
-  if (why) return { stop: why, tell: member ? [member] : tellOwners(db, cv.agent) };
+  const member = cv.member;
+  const stop = (reason: string) => ({ stop: reason, tell: member ? [member] : tellOwners(db, cv.agent) });
+  if (!member || trigger.askedByKind !== 'member' || trigger.askedBy !== member)
+    return stop(privateRefusal(member, { kind: trigger.askedByKind!, id: trigger.askedBy! } as Asker) ?? "it was not asked for by the conversation's member");
+  const thread = cv.venue === 'handoff' ? reviewThread(db, cv)
+    : db.select({ conversation: threads.conversation, archivedAt: threads.archivedAt }).from(threads).where(eq(threads.conversation, cv.id)).get();
+  if (!thread || thread.archivedAt) return stop('its conversation is archived or gone');
+
+  let observed = approvalWake(db, trigger, occurrence);
+  if (!observed) {
+    if (trigger.sourceKind === 'answer') return stop('it fired on no answer to its approval loom can tell');
+    if (trigger.sourceKind !== 'pull-request' || !trigger.watches?.startsWith('change-end:')) return stop('it watches no pull request or approval');
+    const change = trigger.watches.slice('change-end:'.length);
+    const end = occurrence.startsWith(trigger.id + ':') ? changeEndOf(change, occurrence.slice(trigger.id.length + 1)) : undefined;
+    const row = db.select({ repository: changes.repository, number: changes.number }).from(changes).where(eq(changes.id, change)).get();
+    if (!end || !row) return stop('it fired on no end of its pull request loom can tell');
+    observed = { told: changeEndWords(`${row.repository.replace(/^github:/, '')}#${row.number}`, end),
+      what: `a watched pull request (#${row.number})`, facts: { event: end.event, outcome: end.outcome, number: row.number, change, trigger: trigger.id } };
+  }
   const chain = triggerChain(db, trigger.id), held = wakeHeld(db, cv.id, at, chain);
-  const loud = held === 'capped' ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: cappedWords(cv.id, `a watched pull request (#${row!.number})`) } : undefined;
-  const facts = { event: end!.event, outcome: end!.outcome, number: row!.number, change: change!, trigger: trigger.id };
+  const loud = held === 'capped' ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: cappedWords(cv.id, observed.what) } : undefined;
+  const facts = observed.facts;
   const drew = (item: string | null, when: string) => {
     if (item) logWoke(db, when, trigger.id, item);
-    drawWake(db, when, cv.id, { ...facts, ...(item ? { word: member!, chainAt: chain!.startedAt, links: chain!.chain.length } : { held }) }, item, false);
+    drawWake(db, when, thread.conversation, { ...facts, ...(cv.venue === 'handoff' ? { session: cv.id } : {}), ...(item ? { word: member!, chainAt: chain!.startedAt, links: chain!.chain.length } : { held }) }, item, false);
   };
-  return { told: changeEndWords(`${row!.repository.replace(/^github:/, '')}#${row!.number}`, end!), onWord: { kind: 'member' as const, id: member! },
+  return { told: observed.told, onWord: { kind: 'member' as const, id: member! },
     ...(held ? { held: true as const } : { chain: chain! }), ...(loud ? { loud } : {}), drew };
 }

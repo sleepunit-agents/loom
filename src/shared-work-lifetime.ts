@@ -1,8 +1,8 @@
 /** A single timer makes unused allowances expire even without a command or
  * GitHub read. Owned by the shared root; every write uses the shared publisher. */
-import {approvalService} from './apps/approvals.js';
+import {staleMergeCards,withdrawStaleMergeCards} from './apps/stale-merge-cards.js';
 import {parseMergeTarget} from './apps/merge-target.js';
-import {and,eq,inArray,sql} from 'drizzle-orm';
+import {and,eq,inArray} from 'drizzle-orm';
 import type {Clock} from './core/clock.js';
 import type {DataDatabase} from './core/data/database.js';
 import type {DataWrites} from './core/data/writes.js';
@@ -18,13 +18,9 @@ export function workLifetime(db:DataDatabase,clock:Clock,writes:DataWrites,repor
   return change&&change.headCommit===target!.head&&change.agent===card.agent&&change.project===card.project&&change.state==='open'&&change.waitingOn==='agent'?change:undefined;
  };
  const rows=()=>db.select().from(approvals).where(inArray(approvals.state,['allowed','expired'])).all();
- const endedPullCards=()=>db.select({id:approvals.id,agent:approvals.agent}).from(approvals)
-  .innerJoin(changes,sql`${changes.id} = substr(${approvals.target}, 1, instr(${approvals.target}, '@') - 1)`)
-  .where(and(eq(approvals.kind,'merge'),eq(approvals.state,'pending'),inArray(changes.state,['closed','merged']))).all();
- const service=approvalService(db,undefined,()=>new Date(clock.now()).toISOString());
  const expire=()=>{
   const result=writes.run(()=>{
-   for(const card of endedPullCards())service.withdraw(card.id,card.agent);
+   withdrawStaleMergeCards(db,()=>new Date(clock.now()).toISOString());
    for(const card of rows()){
     if(card.state==='allowed'){
      if(!card.expiresAt||Date.parse(card.expiresAt)>clock.now())continue;
@@ -38,7 +34,7 @@ export function workLifetime(db:DataDatabase,clock:Clock,writes:DataWrites,repor
  };
  const schedule=()=>{
   cancel?.();cancel=undefined;if(closed)return;
-  let next=endedPullCards().length?clock.now():Infinity;
+  let next=staleMergeCards(db).length?clock.now():Infinity;
   for(const card of rows()){
    if(card.state==='expired'){if(repairable(card))next=clock.now();}
    else{const time=Date.parse(card.expiresAt??'');if(Number.isFinite(time))next=Math.min(next,time);}

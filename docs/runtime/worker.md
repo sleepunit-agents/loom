@@ -2645,6 +2645,17 @@ result with no watch behind it cannot start one.
 
 **What a conversation watches.**
 
+- *An approval it asked the owner to decide.* File the card with
+  `approvals.request`. Chat can explain the decision and its consequences.
+  The owner answers on the card. For a pending request on a member’s chain,
+  loom watches `approval:<id>` once. A review-loop request for that chain
+  takes the same path. On an answer, the conversation receives the decision,
+  who answered, when, and the exact target. A denial ends the proposed
+  action. An allowance can be spent only under the card’s usual checks.
+  The wake itself supplies no owner message that could answer another card.
+  Reading a newer head or a closed or merged pull request withdraws pending
+  cards whose target can no longer be merged.
+
 - *A session it handed off, or a review it asked for.* When `conversation.handoff` with a
   work `role` or `harness: "codex"`, or `conversation.review`, is called from a member's
   private loom conversation, loom records a once-only watch on the child conversation in

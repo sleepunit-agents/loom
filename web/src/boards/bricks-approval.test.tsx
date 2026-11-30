@@ -217,6 +217,18 @@ it('denies with the reason the member wrote; the reason reaches approvals.answer
   expect(reported.mock.calls).toEqual([['refuse', {}]]);
 });
 
+it('explains a pull moving on while its card is open', async () => {
+  world.row = { ...approval, kind: 'merge' };
+  await draw();
+  expect(labels()).toContain('Allow');
+  world.row = { ...world.row, state: 'withdrawn' };
+  const note = '#2405 moved on. Nothing for you here.';
+  world.record = [{ approval: approval.id, seq: 2, event: 'withdraw', note, at: approval.askedAt }];
+  await again();
+  expect(text()).toContain(note);
+  expect(labels()).toEqual([]);
+});
+
 it('shows a refused answer in loom\'s own words, leaves the controls, and tells the board nothing', async () => {
   world.reply = () => ({ status: 409, body: { ok: false, code: 'conflict', message: 'This approval cannot be answered now. Open it again.' } });
   await draw();

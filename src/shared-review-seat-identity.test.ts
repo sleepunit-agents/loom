@@ -200,7 +200,10 @@ it('files an owner approval for an oversized real referee payload and keeps both
  expect(f.db.select().from(s.jobs).all()).toEqual(before.jobs);
  expect((await f.ask(input,'oversized-again')).status).toBe(409);
  await mergeStillAsks(f,'oversized');
- f.push();expect((await f.ask({},'oversized-after-push')).status).toBe(409);
+ f.push();
+ expect(f.root.services.approvals.get(answer.approval).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(answer.approval).at(-1)?.note).toBe('#3 moved on. Nothing for you here.');
+ expect((await (await f.ask({},'oversized-after-push')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'oversized-new-head');
 });
 it('answers an exact retry of an oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
@@ -347,10 +350,8 @@ it('ends five ordinary reviews across five heads with an owner card and refuses 
  expect(last.words).toContain('5 review rounds since the last CLEAR or SHIP');
  expect(last.words).toContain('Loom filed the merge as an approval for an owner and runs no further round');
  expect(f.db.select().from(s.approvals).all()).toMatchObject([{state:'pending',target:`${change}@${f.head()}`,conversation:f.build}]);
- const before=f.db.select().from(s.conversations).all();
  expect((await f.ask({},'sixth-same-head')).status).toBe(409);
- f.push();expect((await f.ask({},'sixth-new-head')).status).toBe(409);
- expect(f.db.select().from(s.conversations).all()).toEqual(before);
+ f.push();expect((await (await f.ask({},'sixth-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'bounded-new-head');
 });
 it('does not claim an oversized-payload approval was filed when storage fails, and can retry after repair',async()=>{

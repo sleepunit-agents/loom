@@ -2,6 +2,7 @@
  * (workAnswersAllowed); there is no narrower rule per card or per change, because an
  * owner already sees every change. What is checked beyond that is that the card and
  * the change it names still exist; the exact head is checked when the answer runs. */
+import { movedPull } from './apps/stale-merge-cards.js';
 import { SHA256_HEX } from './core/sha256-hex.js';
 import { evidenceCandidates, ownerWord, type EvidenceSources } from './approval-owner-word.js';
 import { alwaysAsks } from './shared-household-proposals.js';
@@ -30,12 +31,18 @@ export function registerSharedWorkCommands(operations: Operations, db: DataDatab
     return readsRepository(db, target.repository) ? { id: target.change, head: target.head } : undefined;
   };
   const currentHead = (input: { id: string; head: string }) => {
-    if (change(input.id)?.headCommit !== input.head) throw new OperationError('conflict', 'The change head moved. Open it again.');
+    const row = change(input.id);
+    if (!row) throw new OperationError('conflict', 'This change is no longer available.');
+    if (row.headCommit !== input.head || row.state !== 'open') throw new OperationError('conflict', movedPull(row.number, row.state));
   };
   const answerMerge = (ctx: Context, member: string, input: { id: string; head: string; approval: string; allow: boolean; basis?: string; reason?: string }) => {
     // A no is always possible. When the pull request has moved on, closed or gone,
     // there is nothing left to compare the card with: deny the card itself.
     const row = change(input.id);
+    if (approval(input.approval)?.state === 'withdrawn') {
+      const reason = service.record(input.approval).find(event => event.event === 'withdraw')?.note;
+      throw new OperationError('conflict', reason || 'This approval was withdrawn.');
+    }
     if (!input.allow && (!row || row.state !== 'open' || row.headCommit !== input.head)) {
       try { service.deny(input.approval, member, input.basis, input.reason); }
       catch (error) { if (error instanceof Error && ['Approval is already answered', 'Approval cannot be denied now'].includes(error.message)) throw new OperationError('conflict', 'This approval cannot be answered now. Open it again.'); throw error; }

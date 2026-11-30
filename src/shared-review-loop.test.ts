@@ -1,4 +1,4 @@
-import {chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {approvalWatchId,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {loopMergeAllowance} from './core/conversations/review-loop.js';
 import {roleRevision} from './runtime/work-roles.js';
 import {LOOP_ALLOWANCE} from './apps/approval-answer.js';
@@ -277,6 +277,11 @@ it('after round 3 without CLEAR, a referee; a FIX is one more round, and a secon
 
 it('files a SHIP on a change with a schema migration as an approval for an owner instead of letting it merge',async()=>{
  const f=await fixture();
+ const original=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'thread'))).get()!;
+ const brief=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',fromKind:'agent',fromId:'art',
+  source:'handoff',sourceId:'build-brief',words:await sealHandoff(f.key,'Build the pump',f.now(),7),
+  ...chainColumns({chain:[f.thread.conversation],startedAt:original.at},'alice')});
+ f.db.update(s.inbox).set({state:'done',job:'build-job'}).where(eq(s.inbox.id,brief.id)).run();
  f.put(fixtureChange({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]}));
  await round(f,{},blocking(2),'r1');
  f.push({files:[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]});
@@ -286,6 +291,8 @@ it('files a SHIP on a change with a schema migration as an approval for an owner
  const cards=f.db.select().from(s.approvals).all();
  expect(cards).toHaveLength(1);
  expect(cards[0]).toMatchObject({kind:'merge',target:`${change}@${f.head()}`,why:MIGRATION_ASKS,state:'pending',conversation:f.build});
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,approvalWatchId(cards[0].id))).get())
+  .toMatchObject({conversation:f.build,askedBy:'alice',lifespan:'once',enabled:true});
  expect((await f.op('approvals.rule',{kind:'merge',target:`${change}@${f.head()}`},'rule')).body.value).toMatchObject({tier:'ask'});
  // A standing rule that would answer do for this merge does not override the approval the loop requires (B3).
  f.root.writes.run(()=>f.root.services.approvalRules.set({kind:'merge',scope:'*',tier:'do'},'alice'));
@@ -646,9 +653,10 @@ it('refuses new reviews after an owner denial across heads until a later owner a
 it('keeps an owner denial after the loop\'s own automatic allowance at a later head: only an owner\'s answer lifts it (t-2450 item 1)',async()=>{
  const f=await fixture();
  const request=()=>f.root.writes.run(()=>f.root.services.approvals.request({...mergeRequest(`${change}@${f.head()}`),kind:'merge',agent:'art',conversation:f.build,askedFrom:f.build,actingFor:'alice',member:'alice',project:'pond'})).value;
- // A round and a card at the first head, then a push and a CLEAR at the new head; the owner denies the first card after that.
+ // An owner can revoke an earlier allowance after a push. Only pending cards are withdrawn on the read.
  await round(f,{},blocking(1),'blocking-first');
  const denied=request();
+ f.root.writes.run(()=>f.root.services.approvals.allow(denied.id,'alice'));
  f.push();
  await round(f,{},'VERDICT: CLEAR','clear-after-push');
  const cached=(await f.op('approvals.request',mergeRequest(`${change}@${f.head()}`),'before-denial')).body.value!;
@@ -827,7 +835,7 @@ async function finalReview(f:F,reply:string,id:string){
 }
 const reportAgain=(f:F,job:string)=>reportReviewEnd(f.root.services.comms!,job,()=>true,write=>{f.root.writes.run(write);});
 
-it.each(['migration','no-verdict','second-fix'] as const)('files a truthful reviewed-head approval when the head moves before the final %s result',async(kind)=>{
+it.each(['migration','no-verdict','second-fix'] as const)('records the review without a stale approval when the head moves before the final %s result',async(kind)=>{
  const f=await fixture();
  const changedFiles=kind==='migration'?[...files,{path:'src/core/data/shipped-shapes/59.sql',additions:40,deletions:0}]:files;
  f.put(fixtureChange({files:changedFiles}));
@@ -837,19 +845,14 @@ it.each(['migration','no-verdict','second-fix'] as const)('files a truthful revi
   await round(f,{},'VERDICT: FIX','moved-fix-first');await round(f,{},blocking(1),'moved-block-third');
  }
  const final=await finalReview(f,kind==='migration'?'VERDICT: CLEAR':kind==='second-fix'?'VERDICT: FIX':'Still no verdict.','moved-final');
- const current=f.push({files:changedFiles,checks:{state:'running',failing:[],running:['new-head-ci'],total:1}});
+ f.push({files:changedFiles,checks:{state:'running',failing:[],running:['new-head-ci'],total:1}});
  expect((await final.finish()).status).toBe(200);
  await vi.waitFor(()=>expect(mailed(f,final.receipt.conversation)).toHaveLength(1));
- const cards=f.db.select().from(s.approvals).all();
- expect(cards).toHaveLength(1);
- expect(cards[0]).toMatchObject({state:'pending',kind:'merge',target:`${change}@${final.head}`,conversation:f.build});
- expect(cards[0].details).toContain(`The head has moved to ${current}`);
- expect(cards[0].details).toContain(`reviewed head ${final.head}`);
- expect(cards[0].details).toContain('current CI (running) belongs to the new head');
- expect(await opened(f,final.receipt.conversation)).toMatch(/Loom filed (it as one|the merge as an approval)/);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
+ expect(await opened(f,final.receipt.conversation)).toContain(`The reviewed head ${final.head} is no longer the open pull request's head.`);
  expect(f.db.select().from(s.frozenReviewResults).where(eq(s.frozenReviewResults.job,final.assignment.id)).get()?.filedAt).not.toBeNull();
  await reportAgain(f,final.assignment.id);
- expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
+ expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
  expect(mailed(f,final.receipt.conversation)).toHaveLength(1);
 });
 

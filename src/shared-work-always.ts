@@ -1,5 +1,6 @@
 /** One owner intent grants a standing project rule and answers this exact head.
  * The agent still performs any forge action through its own current checks. */
+import {movedPull} from './apps/stale-merge-cards.js';
 import {isNobody} from './policy.js';
 import {COMMIT,mergeTargetFor} from './apps/merge-target.js';
 import {eq} from 'drizzle-orm';
@@ -20,6 +21,9 @@ export function registerSharedWorkAlways(operations:Operations,db:DataDatabase,s
  const answers=changeAnswers(db,service);
  const binding=(input:Input)=>{
   const card=request(input.approval),row=change(input.change);
+  if(row && card?.target===mergeTargetFor(row.id,input.head) && (row.headCommit!==input.head || row.state!=='open'))
+   throw new OperationError('conflict',movedPull(row.number,row.state));
+  if(card?.state==='withdrawn')throw new OperationError('conflict','This approval was withdrawn.');
   if(!card||!row||card.kind!=='merge'||card.operation!==null||!row.agent||card.agent!==row.agent
    ||card.target!==mergeTargetFor(row.id,input.head)||row.headCommit!==input.head||card.project!==input.project||row.project!==input.project
    ||isNobody(card.actingFor))throw new OperationError('conflict','The merge request changed. Open it again.');

@@ -1,3 +1,4 @@
+import { withdrawStaleMergeCards } from './stale-merge-cards.js';
 import { mergeTargetFor } from './merge-target.js';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
@@ -68,6 +69,7 @@ export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () =
       openedAt: new Date(c.created).toISOString(), updatedAt: new Date(c.updated).toISOString(), closedAt: c.closed ? new Date(c.closed).toISOString() : null,
     };
     db.insert(changes).values(row).onConflictDoUpdate({ target: changes.id, set: row }).run();
+    withdrawStaleMergeCards(db, now, id);
     if (c.submittedReviews !== undefined) {
       db.delete(githubReviews).where(eq(githubReviews.change, id)).run();
       for (const review of c.submittedReviews) {

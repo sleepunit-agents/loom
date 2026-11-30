@@ -97,6 +97,7 @@ export function approvalReading(a: Approval, records: readonly ApprovalRecord[],
   const shell = a.kind === 'command' && record.some(event => event.event === 'request' && event.note === shellCommandRecord);
   return {
     household, record, decision, card, kind, shell,
+    withdrawal: a.state === 'withdrawn' ? record.find(r => r.event === 'withdraw')?.note : undefined,
     title: card?.title ?? options.displayTitle ?? approvalTitle(a),
     /** The stored question, where it says more than the title. */
     ask: !household && a.ask && same(a.ask) !== same(a.what) ? a.ask : '',

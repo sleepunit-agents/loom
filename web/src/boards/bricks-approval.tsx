@@ -121,6 +121,7 @@ function Card({ stored, record, form, act }: { stored: Row; record: ApprovalSnap
         {r.showStored && whom && <span>{whom}</span>}
       </div>
       {/* Everything it is weighed by comes before the answer, in every form. */}
+      {r.withdrawal && <p role="status">{r.withdrawal}</p>}
       {facts}
       {answer}
       {r.showStored && (r.answered || a.expiresAt) && (
