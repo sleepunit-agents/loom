@@ -283,6 +283,8 @@ export function containerWorkerExecutor(config: {
    * again and removed when the body has ended, or removed by `discard` for a job that never starts one. */
   const reviews = join(fixed.state ?? defaultWorkerState(fixed.box), 'reviews');
   const snapshots = new Map<string, { path: string; before: string; head: string }>();
+  /** Copies of builds that failed while being written, being removed once their writer stops (build). */
+  const lateRemovals = new Map<string, Promise<void>>();
   const forget = (job: string) => { const copy = snapshots.get(job); snapshots.delete(job); return copy ? removeReviewSnapshot(copy.path).catch(() => {}) : Promise.resolve(); };
   /** The builds under way, by image, a core house's among them: one at a time for one image, and every job
    * that wants it waits on the one. A build is the worker's and not a job's: it has the build limit of its own, and a job that is
@@ -446,6 +448,8 @@ export function containerWorkerExecutor(config: {
             if (!reviewInput?.length) throw new Error('Review fetch credential unavailable');
             if (!/^[A-Za-z0-9_-]{1,200}$/.test(job.id)) throw new Error('Invalid job identity');
             await forget(job.id);
+            const late = lateRemovals.get(job.id);
+            if (late) await Promise.race([late, ended]);
             const path = join(reviews, job.id);
             await removeReviewSnapshot(path); await mkdir(reviews, { recursive: true, mode: 0o700 });
             copying = { path, writer: writeReviewSnapshot({ source, directory: path, review: frozen, credential: reviewInput, signal: limit.signal, ...(findings ? { findings } : {}) }) };
@@ -458,7 +462,15 @@ export function containerWorkerExecutor(config: {
           // Whatever went wrong, this job will not use the image, nor its copy.
           if (held !== undefined) hold(held, -1);
           if (job.frozenReview) await forget(job.id);
-          if (copying) { limit.abort(); await copying.writer.catch(() => {}); await removeReviewSnapshot(copying.path).catch(() => {}); }
+          // The copy is removed once its writer stops, without waiting for it here: a writer that does not stop on the
+          // abort holds no job's slot. A later build of this job waits for that removal (or its own end) first.
+          if (copying) {
+            const { path, writer } = copying;
+            limit.abort();
+            const removed = writer.then(() => {}, () => {}).then(() => removeReviewSnapshot(path)).catch(() => {});
+            lateRemovals.set(job.id, removed);
+            void removed.then(() => { if (lateRemovals.get(job.id) === removed) lateRemovals.delete(job.id); });
+          }
           throw ranOut || shared?.ranOut ? new BuildTimeError('Worker build ran out of time') : new Error('Worker build failed');
         } finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
       })();

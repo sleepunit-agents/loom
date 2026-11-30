@@ -1465,8 +1465,20 @@ it('removes a referee\'s copy, findings file and all, when its build is cancelle
   f.source.diff.mockImplementation(async (...args) => { f.abort.abort(); const out = await diff(...args); wrote = new Promise(resolve => setTimeout(resolve, 50)); return out; });
   await expect(f.executor.build(referee, f.abort.signal, undefined, forge, words)).rejects.toThrow('Worker build failed');
   await wrote;
-  expect(existsSync(join(f.copy, 'findings.txt'))).toBe(false);
-  expect(existsSync(f.copy)).toBe(false);
+  await vi.waitFor(() => expect(existsSync(f.copy)).toBe(false));
+});
+it('reports a cancelled referee build at once though its copy\'s writer never stops, and removes the copy when it does (t-2462, step 7)', async () => {
+  const forge = new TextEncoder().encode('acme-forge-secret'), words = new TextEncoder().encode('F1 MAJOR src/pump.ts:1 rate\n');
+  const referee: WorkerAssignment = { ...frozenJob, frozenReview: { ...frozenJob.frozenReview!, findings: true } };
+  const f = frozenFixture();
+  // The diff hangs past the cancel, ignoring its signal, until the test lets it go.
+  let release!: () => void;
+  const hung = new Promise<void>(resolve => { release = resolve; });
+  const diff = f.source.diff.getMockImplementation()!;
+  f.source.diff.mockImplementation(async (...args) => { f.abort.abort(); await hung; return diff(...args); });
+  await expect(f.executor.build(referee, f.abort.signal, undefined, forge, words)).rejects.toThrow('Worker build failed');
+  release();
+  await vi.waitFor(() => expect(existsSync(f.copy)).toBe(false));
 });
 it('does not start a frozen review whose copy the engine reports writable, and reports a copy changed under it', async () => {
   const forge = new TextEncoder().encode('acme-forge-secret');

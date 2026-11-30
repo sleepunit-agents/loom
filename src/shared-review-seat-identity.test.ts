@@ -278,7 +278,7 @@ async function floodedReferee(expireStepOne:boolean){
  await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
  const told=await opened(f,receipt.conversation);
  expect(told).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT FIX\./);
- expect(told).toMatch(/\[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings \(F\d+/);
+ expect(told).toMatch(/\[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings it could not rule on\. Loom files its ruling as FIX, and the MUST-FIX list is those findings: F\d+/);
  const ruled=f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get();
  expect(ruled).toEqual({ruling:'FIX',verdict:'BLOCKING'});
 }

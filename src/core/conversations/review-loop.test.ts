@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { needsTwoFamilies, carriesMigration, converging, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -437,4 +437,12 @@ it.each(['src/shared-work-access.ts', 'src/shared-work-body.ts'])('requires two 
   expect(needsTwoFamilies(db, id)).toBe(false);
   db.insert(changeFiles).values({ change: id, path, additions: 1, deletions: 0 }).run();
   expect(needsTwoFamilies(db, id)).toBe(true);
+});
+
+it('tells the session the referee\'s file holds the findings up to its bound, never that it holds every one past it (t-2462, step 7)', () => {
+  const held = { findings: Array.from({ length: 3 }, (_, i) => ({ n: i + 1, step: 1, family: 'codex', line: 'MAJOR x' })), expired: [] };
+  const told = listedFindings(held);
+  expect(told).toContain(REFEREE_FILE_TOLD);
+  expect(told).toContain('up to 640 KiB');
+  expect(listedFindings({ findings: [], expired: [] })).not.toContain(REFEREE_FILE_TOLD);
 });

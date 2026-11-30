@@ -351,8 +351,12 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
 /** The CRITICAL and MAJOR findings a referee's file left out, as loom named them in the file it sealed in the referee's
  * handoff (review-brief.ts, unseenBlocking); undefined when it left none out, or the handoff is one from before the
  * file (its findings inline, never cut); null when loom can no longer read the handoff. */
-async function refereeUnseen(service:CommsMessages,conversation:string):Promise<string|null|undefined>{
-  const item=service.db.select({words:inbox.words,at:inbox.at}).from(inbox).where(and(eq(inbox.conversation,conversation),eq(inbox.source,'handoff'))).get();
+async function refereeUnseen(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
+  // The referee's brief and nothing else: the same row the worker's fetch of the file reads (shared-runtime.ts).
+  const request=loopRequest(cv);
+  if(!request)return null;
+  const item=service.db.select({words:inbox.words,at:inbox.at}).from(inbox).where(and(eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),
+    eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.sourceId,JSON.stringify([request.parent,request.clientId])))).get();
   if(!item||handoffDeadline(item,commsKeepDays(service.db))<=Date.parse(service.now()))return null;
   let words:string;
   try{
@@ -393,11 +397,11 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     // (review-brief.ts, refereeFindings), its SHIP is filed as FIX, and the answer relayed says why. Read from its own
     // sealed handoff, the file as it was given, never rebuilt from what loom holds now: findings can outlive the keep
     // time while it runs. A handoff loom can no longer read cannot show what it was given, so its SHIP is not taken.
-    const unseen=referee&&given.verdict==='SHIP'?await refereeUnseen(service,cv.id):undefined;
+    const unseen=referee&&given.verdict==='SHIP'?await refereeUnseen(service,cv):undefined;
     const ending:FrozenEnding=unseen!==undefined?{verdict:'FIX'}:given;
     if(unseen!==undefined&&answer!==undefined)answer=(unseen===null
       ?'[loom: this referee ruled SHIP, but loom can no longer read the findings file it was given, so it cannot show the referee saw every CRITICAL or MAJOR finding. Loom files its ruling as FIX.]'
-      :`[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings (${unseen}), which it could not rule on. Loom files its ruling as FIX.]`)+`\n\n${answer}`;
+      :`[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings it could not rule on. Loom files its ruling as FIX, and the MUST-FIX list is those findings: ${unseen}. Answer each of them, with the referee's MUST-FIX lines if it gave any.]`)+`\n\n${answer}`;
     const verdict=storedVerdict(ending.verdict);
     // What the loop keeps of the round: who reviewed (the harness the job ran on), and the findings loom counted in a
     // review's answer when it gave a verdict. A referee's counts are not a round's: its ruling is.

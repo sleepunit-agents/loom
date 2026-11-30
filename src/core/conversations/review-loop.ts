@@ -14,6 +14,7 @@ import { approvals, approvalRecord, changeFiles, changeReviewRounds as rounds, c
 import { BUILD_ROLE, NO_SECOND_FAMILY, reviewThread, reviewRequest } from './review-place.js';
 import { sessionPulls, wakeFacts } from './wakes.js';
 import { handoffEnvelope } from './handoff-words.js';
+import { REFEREE_FINDINGS_BYTES } from './review-brief.js';
 import type { WordsKey } from './words.js';
 
 export { BUILD_ROLE };
@@ -436,7 +437,9 @@ export async function heldFindings(db: DataDatabase, key: WordsKey, change: stri
   }
   return { findings, expired };
 }
-/** The most of the held findings a session's mail lists; the referee is given every one of them all the same. */
+/** What a session's mail says of the referee's file: every finding, up to the file's bound, and what happens past it. */
+export const REFEREE_FILE_TOLD = `The referee is given every one of these in its findings file, up to ${REFEREE_FINDINGS_BYTES / 1024} KiB. Past that, CRITICAL and MAJOR findings get the room first, the file names those left out, and a SHIP from a file that left out a CRITICAL or MAJOR finding is filed as FIX.`;
+/** The most of the held findings a session's mail lists; the referee's file holds them up to its bound (REFEREE_FILE_TOLD). */
 export const FINDINGS_LISTED_MAX = 6000;
 /** How a session is shown the findings loom will give the referee, numbered, so a note can name the one it is about. */
 export function listedFindings(held: { findings: readonly HeldFinding[]; expired: readonly string[] }): string {
@@ -447,6 +450,8 @@ export function listedFindings(held: { findings: readonly HeldFinding[]; expired
     if (size + line.length > FINDINGS_LISTED_MAX) break;
     lines.push(line); size += line.length + 1; shown++;
   }
-  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}: the referee is given every one.`);
+  if (shown < held.findings.length) lines.push(`… and ${held.findings.length - shown} more, F${shown + 1} to F${held.findings.length}.`);
+  // The referee's file holds every one up to its bound (review-brief.ts, REFEREE_FINDINGS_BYTES); the mail says so plainly.
+  if (held.findings.length) lines.push(REFEREE_FILE_TOLD);
   return [...lines, ...held.expired].join('\n');
 }
