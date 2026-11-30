@@ -54,7 +54,7 @@ export async function deferPreparation(directory,now=Date.now()) {
 }
 async function reportStopped(db,r,adapter,reason) {
   const observed=builds(await observeInstallHosts(adapter));
-  reportInstall(db,r,'stopped',reason+' This request made no live change. Observed before and after: '+observed+'.');
+  reportInstall(db,r,'stopped',reason+' No activation attempted. Builds observed at cancellation: '+observed+'.');
 }
 export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild) {
   if (!installOwnerPresent(db,r)) {
