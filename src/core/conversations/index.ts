@@ -252,6 +252,18 @@ export class Conversations {
     return this.close(eq(inbox.id, id), reason)[0];
   }
 
+  /** A member settles mail that waits for the agent of their own conversation and that no turn could take
+   * (t-2473): closed, recorded as dismissed by them. Mail that no longer waits is left as it is. The caller
+   * decides who may (operations.ts, inbox.dismissResult). */
+  dismiss(id: string, member: string): Item | undefined {
+    return this.db.transaction(() => {
+      const closed = this.close(eq(inbox.id, id), `Dismissed by ${member}`)[0];
+      if (!closed) return undefined;
+      const at = this.now();
+      return this.db.update(inbox).set({ answer: 'dismiss', answeredBy: member, answeredAt: at, changedAt: at }).where(eq(inbox.id, id)).returning().get();
+    });
+  }
+
   /** Mail no body can be handed (mail.ts, prepareTake): closed with loom's note, whether it waits or this job already
    * holds it from an earlier attempt, and the conversation's member is told the same note, so it is settled where they
    * can see it and never stops the conversation's later turns. The note is loom's own words, never the mail's. */

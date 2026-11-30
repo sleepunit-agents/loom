@@ -1,6 +1,6 @@
 /** The conversation's transcript, shared by the ticket screen and the boards page: the live tail of a
  * thread, its work trace, and the pages before it. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { PaperclipIcon } from 'lucide-react';
 import { useDataQuery } from '../data/graphql';
@@ -18,6 +18,7 @@ import { WorkTrace } from './work-trace';
 import { workTree, type EventMessage } from './work-tree';
 import { Reply } from './reply';
 import { conversationText } from './conversation-text';
+import { DeliveryFailed, StuckBanner, useDeliveryTrouble } from './delivery-trouble';
 
 const fields =
   'hasFiles clientId run seq kind sender at words wordsKeepUntil inboxItem tool cardState delivery verdict notice{error} stepInfo{parent exit limit t0 t1} stepDetails{detail body result items{text state}} wake{event trigger outcome change number session word chainAt links held approvalKind answeredBy}';
@@ -74,7 +75,8 @@ function RunDetails({ id }: { id: string }) {
     </Trace>
   );
 }
-function Entry({ m }: { m: EventMessage }) {
+/** `failure`: what the most recent failed message says beside its failure line (delivery-trouble.tsx). */
+function Entry({ m, failure }: { m: EventMessage; failure?: ReactNode }) {
   const mine = m.kind === 'message' || m.kind === 'answer';
   let words = m.words;
   let attachments: string[] = [];
@@ -119,7 +121,7 @@ function Entry({ m }: { m: EventMessage }) {
           </BubbleContent>
         </Bubble>
         {m.kind === 'reply' && m.run && <RunDetails id={m.run} />}
-        {m.delivery === 'failed' && <small>Delivery failed</small>}
+        {m.delivery === 'failed' && (failure ?? <small>Delivery failed</small>)}
       </MessageContent>
     </Message>
   );
@@ -156,6 +158,7 @@ export function TranscriptPage({
   onTail?: (tail: ThreadTail) => void;
 }) {
   const read = useDataQuery<Feed>(historyQuery, { id, before: before ?? null });
+  const trouble = useDeliveryTrouble(id, before !== undefined);
   const [older, showOlder] = useState(false),
     rows = read.data?.rows || [];
   const now = useDeadline(rows.map((m) => m.wordsKeepUntil));
@@ -183,6 +186,7 @@ export function TranscriptPage({
       <p role="status">{read.status === 'loading' ? 'Opening conversation…' : 'Conversation unavailable.'}</p>
     ) : null;
   if (!visible) return null;
+  const lastFailed = before === undefined ? rows.findLast((m) => m.delivery === 'failed')?.seq : undefined;
   const latestTerminal = rows.findLast(
     (m) => m.kind === 'card' && m.tool?.endsWith('Terminal') && m.cardState !== 'running',
   )?.seq;
@@ -211,10 +215,12 @@ export function TranscriptPage({
               latestTerminal={before ? undefined : latestTerminal}
             />
           ) : (
-            <Entry key={node.events[0].seq} m={node.events[0]} />
+            <Entry key={node.events[0].seq} m={node.events[0]}
+              failure={node.events[0].seq === lastFailed ? <DeliveryFailed thread={id} trouble={trouble} /> : undefined} />
           )}
         </MessageScrollerItem>
       ))}
+      {!before && <StuckBanner thread={id} agent={read.data.thread.agent} trouble={trouble} />}
       {!before && <span hidden data-tail-seq={last} />}
     </>
   );

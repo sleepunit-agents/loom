@@ -4,11 +4,12 @@ import { inboxItemQuery, inboxQuery } from '../web/src/pieces/attention/inbox-qu
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
+import { BODY_EXIT } from './runtime/job-exit.js';
 import { generateX25519Identity } from 'age-encryption';
 import { FakeClock } from './core/clock.js';
 import { createDataSchema } from './core/data/database.js';
-import { archivedQuestions, agents, conversations, household, inbox, inboxRefs, inboxReads, memberAgents, members, messages, operationResults, threads, tokens, sessions, turns } from './core/data/schema.js';
+import { agentModels, agentRunSettings, jobs, archivedQuestions, agents, conversations, household, inbox, inboxRefs, inboxReads, memberAgents, members, messages, operationResults, threads, tokens, sessions, turns } from './core/data/schema.js';
 import { DataLive } from './core/data/live.js';
 import { DataWrites } from './core/data/writes.js';
 import { sharedRoot } from './shared-root.js';
@@ -538,5 +539,54 @@ it('takes the threads brick\'s pin, unpin and delete only from the thread\'s mem
   expect((await f.post(declared.delete, remove, 'alice-delete')).status).toBe(200);
   expect(stored()).toBeUndefined();
   expect(f.db.select().from(messages).all()).toEqual([]);
+  expect(f.errors).toEqual([]);
+});
+// Delivery failed (t-2467, t-2473): the thread's member reads why, resends the stuck mail as it is, and dismisses a
+// stuck piece of it. Nobody else reads or does any of it, not another member with the agent nor the household's owner.
+it('lets only the thread\'s member read why delivery failed, resend the stuck mail once, and dismiss a piece of it', async () => {
+  const f = await fixture();
+  f.root.writes.run(() => f.db.insert(memberAgents).values({ member: 'bob', agent: 'art' }).run());
+  const opened = await (await f.post('comms.open', { thread: 'th:pump', agent: 'art', title: 'Pump' }, 'open')).json() as { value: { conversation: string } };
+  const sent = [];
+  for (const words of ['FIRST', 'SECOND']) sent.push((await (await f.post('comms.send', { thread: 'th:pump', clientId: words, words }, 'send-' + words)).json() as { value: { item: string } }).value.item);
+  const at = new Date(f.clock.now()).toISOString(), failed = 'job-failed-at-mail';
+  const stuck = { thread: 'th:pump' };
+  f.root.writes.run(() => {
+    f.db.insert(agentRunSettings).values({ agent: 'art', houseRepository: 'https://example.org/house', houseFile: 'Housefile', houseBranch: 'main', nestedContainers: false, gpu: false }).run();
+    f.db.insert(agentModels).values({ agent: 'art', model: 'primary', position: 0 }).run();
+    for (let n = 0; n < 4; n++) f.db.insert(jobs).values({ id: n === 3 ? failed : `${failed}-${n}`, agent: 'art', conversation: opened.value.conversation, member: 'alice', title: 'Pump', state: 'failed', brief: '', model: 'primary',
+      startedByKind: 'agent', startedBy: 'art', houseRepository: 'r', houseFile: 'f', houseBranch: 'b', queuedAt: new Date(Date.parse(at) + n).toISOString(), endedAt: at,
+      exitCode: BODY_EXIT.mail, exitBy: 'body', failedReason: 'body-error' }).run();
+    f.db.update(inbox).set({ job: failed }).where(inArray(inbox.id, sent)).run();
+  });
+  const read = '{commsDeliveryTrouble(thread:"th:pump"){working retrying{at} stuck failed{job stage why hint} streak{count stage why}}}';
+  const trouble = await f.query(read);
+  expect(trouble.body.errors).toBeUndefined();
+  expect(trouble.body.data?.commsDeliveryTrouble).toEqual({ working: false, retrying: null, stuck: sent,
+    failed: { job: failed, stage: 'mail', why: "the agent couldn't take its mail", hint: null }, streak: { count: 4, stage: 'mail', why: "the agent couldn't take its mail" } });
+  for (const person of ['bob', 'owner']) {
+    expect((await f.query(read, person)).body.data?.commsDeliveryTrouble, person).toBeNull();
+    expect((await f.post('comms.resend', stuck, `${person}-resend`, person)).status, person).toBe(403);
+    expect((await f.post('inbox.dismissResult', { id: sent[0] }, `${person}-dismiss`, person)).status, person).toBe(403);
+  }
+  // The member dismisses the first: settled, recorded as dismissed by her.
+  expect((await f.post('inbox.dismissResult', { id: sent[0] }, 'alice-dismiss')).status).toBe(200);
+  expect(f.db.select().from(inbox).where(eq(inbox.id, sent[0])).get()).toMatchObject({ state: 'resolved', answer: 'dismiss', answeredBy: 'alice', resolution: 'Dismissed by alice' });
+  // A press repeated after it went through says saved, and changes nothing.
+  const dismissed = f.db.select().from(inbox).where(eq(inbox.id, sent[0])).get();
+  expect((await f.post('inbox.dismissResult', { id: sent[0] }, 'alice-dismiss-again')).status).toBe(200);
+  expect(f.db.select().from(inbox).where(eq(inbox.id, sent[0])).get()).toEqual(dismissed);
+  expect((await f.post('inbox.dismissResult', { id: sent[0] }, 'bob-dismiss-after', 'bob')).status).toBe(403);
+  // Resend goes as the same mail; the same command twice runs once; a second Resend finds the turn under way.
+  const messagesBefore = f.db.select().from(messages).all().length, agentMail = () => f.db.select().from(inbox).where(eq(inbox.toKind, 'agent')).all().map(item => item.id);
+  const first = await (await f.post('comms.resend', stuck, `resend:${failed}`)).json() as { ok: boolean; value: { resent: number; job: string } };
+  expect(first).toEqual({ ok: true, value: { resent: 1, job: expect.stringMatching(/^job-/) } });
+  expect(await (await f.post('comms.resend', stuck, `resend:${failed}`)).json()).toEqual(first);
+  expect(await (await f.post('comms.resend', stuck, 'resend:other')).json()).toEqual({ ok: true, value: { resent: 0, job: first.value.job } });
+  expect(f.db.select().from(jobs).where(eq(jobs.state, 'queued')).all().map(job => job.id)).toEqual([first.value.job]);
+  expect(f.db.select().from(inbox).where(eq(inbox.id, sent[1])).get()).toMatchObject({ state: 'waiting', job: first.value.job });
+  expect(f.db.select().from(messages).all()).toHaveLength(messagesBefore);
+  expect(agentMail()).toEqual(sent);
+  expect((await f.query(read)).body.data?.commsDeliveryTrouble).toMatchObject({ working: true, stuck: [], failed: null });
   expect(f.errors).toEqual([]);
 });

@@ -25,6 +25,10 @@ import { ConversationSummaries, conversationSummaryFields } from './core/convers
 import { registerConversationOperations } from './core/conversations/operations.js';
 import { lateMailJoins, tellOwners, currentDecisionGuest } from './shared-place-mail.js';
 import type { WordsKey } from './core/conversations/words.js';
+import { Jobs } from './runtime/jobs.js';
+import { deliveryTroubleFields } from './runtime/delivery-trouble-query.js';
+import { conversations } from './core/data/schema.js';
+import { getTableColumns } from 'drizzle-orm';
 
 export function sharedConversations(db: DataDatabase, clock: Clock, key: WordsKey, questionAsker?:QuestionAsker, proposalTitles?:ProposalTitles) {
   const now = () => new Date(clock.now()).toISOString();
@@ -53,7 +57,7 @@ export function sharedConversations(db: DataDatabase, clock: Clock, key: WordsKe
   });
   return {
     service, queries, inbox, summaries, authorizeQuestion:questionPolicy.ask,
-    fields: { ...work.fields, ...commsQueryFields(queries), ...jobTraceFields(new JobTraceQueries(db, key, policy, now)), ...ticketSessionFields(db), ...inboxQueryFields(inbox, discussions.agent), ...conversationSummaryFields(summaries) },
+    fields: { ...deliveryTroubleFields(db, viewer => policy(viewer, getTableColumns(conversations))), ...work.fields, ...commsQueryFields(queries), ...jobTraceFields(new JobTraceQueries(db, key, policy, now)), ...ticketSessionFields(db), ...inboxQueryFields(inbox, discussions.agent), ...conversationSummaryFields(summaries) },
     install(operations: Operations) {
       work.install(operations);
       discussions.install(operations);
@@ -66,10 +70,11 @@ export function sharedConversations(db: DataDatabase, clock: Clock, key: WordsKe
         }
         if ('item' in access) return !!inbox.item(viewer,access.item.id) && (access.action === 'read' || answers(viewer)(access.item));
         if (access.conversation.venue === 'terminal' &&
-            (access.action === 'send' || (access.action === 'change' && access.change === 'stop'))) return false;
-        // A thread is its member's alone, to read, send to or manage (docs/specs/comms.md, rule 2).
-        return access.conversation.member === viewer.id && mayAct(viewer, scope(access.conversation), sharing, access.action === 'send' ? 'give-work' : 'act');
-      } });
+            (access.action === 'send' || (access.action === 'change' && (access.change === 'stop' || access.change === 'resend')))) return false;
+        // A thread is its member's alone, to read, send to or manage (docs/specs/comms.md, rule 2). Resend starts work, as sending does.
+        return access.conversation.member === viewer.id && mayAct(viewer, scope(access.conversation), sharing,
+          access.action === 'send' || (access.action === 'change' && access.change === 'resend') ? 'give-work' : 'act');
+      }, resend: conversation => { const { resent, admission } = new Jobs(db, now).resend(conversation); return { resent, job: admission.job?.id ?? null }; } });
     },
   };
 }

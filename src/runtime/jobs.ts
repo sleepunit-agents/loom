@@ -301,6 +301,26 @@ export class Jobs {
     }, { behavior: 'immediate' });
   }
 
+  /** A person's Resend (t-2467): the conversation's mail for its agent that waits with no job left to take it,
+   * because the last job holding it failed or was lost, is admitted again as it is: the same inbox rows, with
+   * their words, chain and on-word fields untouched, and no new message. That mail counts as fresh again, as if
+   * its asker had just written, so it starts a new chain of attempts (admission). Nothing is done while the
+   * conversation has a job that has not ended: loom is already trying, or a turn is under way. */
+  resend(conversationId: string): { resent: number; admission: Admission } {
+    return this.db.transaction(() => {
+      const conversation = this.db.select().from(conversations).where(eq(conversations.id, conversationId)).get();
+      if (!conversation) throw new Error('Conversation not found');
+      const existing = this.db.select().from(jobs).where(and(eq(jobs.conversation, conversationId), inArray(jobs.state, unendedJobStates))).get();
+      if (existing) return { resent: 0, admission: { job: existing } };
+      const stuck = this.db.select({ id: inbox.id }).from(inbox).innerJoin(jobs, eq(jobs.id, inbox.job))
+        .where(and(eq(inbox.conversation, conversationId), eq(inbox.toKind, 'agent'), eq(inbox.to, conversation.agent), eq(inbox.state, 'waiting'), ne(inbox.volume, 'mute'), inArray(jobs.state, ['failed', 'lost'])))
+        .all().map(row => row.id);
+      if (!stuck.length) return { resent: 0, admission: {} };
+      this.db.update(inbox).set({ job: null, changedAt: this.now() }).where(and(inArray(inbox.id, stuck), eq(inbox.state, 'waiting'))).run();
+      return { resent: stuck.length, admission: this.admission(conversationId) };
+    }, { behavior: 'immediate' });
+  }
+
   /** The caller selects an eligible placement inside the same admission tick.
    * Compare-and-set makes a second worker claim harmless. */
   claim(id: string, box: string): Job | undefined {
