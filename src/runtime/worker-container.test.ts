@@ -1436,6 +1436,50 @@ it('gives a frozen review its exact commit read-only at /review, none of its age
   // The copy is removed with the body.
   expect(existsSync(f.copy)).toBe(false);
 });
+it('writes a referee\'s findings file into its copy, builds one queued before the file without it, and refuses a file for any other job (t-2462)', async () => {
+  const forge = new TextEncoder().encode('acme-forge-secret'), words = new TextEncoder().encode('F1 MAJOR src/pump.ts:1 rate\n');
+  const referee: WorkerAssignment = { ...frozenJob, frozenReview: { ...frozenJob.frozenReview!, findings: true } };
+  // A file for a frozen review that is not a referee, or for a job that is no review at all, is refused.
+  const plain = frozenFixture();
+  expect(() => plain.executor.build(frozenJob, plain.abort.signal, undefined, forge, words)).toThrow('Only a referee');
+  expect(() => plain.executor.build(job, plain.abort.signal, undefined, undefined, words)).toThrow('Only a referee');
+  // A referee with its file: the file is in its copy, read-only.
+  const filed = frozenFixture();
+  await filed.executor.build(referee, filed.abort.signal, undefined, forge, words);
+  expect(readFileSync(join(filed.copy, 'findings.txt'), 'utf8')).toBe('F1 MAJOR src/pump.ts:1 rate\n');
+  expect(statSync(join(filed.copy, 'findings.txt')).mode & 0o222).toBe(0);
+  // A referee loom queued before the file (runtime.reviewFindings answered none): its findings are inline in its
+  // brief, so it is built and its copy has no file.
+  const legacy = frozenFixture();
+  await legacy.executor.build(referee, legacy.abort.signal, undefined, forge);
+  expect(readFileSync(join(legacy.copy, 'change.diff'), 'utf8')).toContain('+export const rate = 2;');
+  expect(existsSync(join(legacy.copy, 'findings.txt'))).toBe(false);
+});
+it('removes a referee\'s copy, findings file and all, when its build is cancelled while the copy is written (t-2462, step 5)', async () => {
+  const forge = new TextEncoder().encode('acme-forge-secret'), words = new TextEncoder().encode('F1 MAJOR src/pump.ts:1 rate\n');
+  const referee: WorkerAssignment = { ...frozenJob, frozenReview: { ...frozenJob.frozenReview!, findings: true } };
+  const f = frozenFixture();
+  // The job is cancelled while the copy is being written: the build stops waiting, and the writer goes on to write the file.
+  let wrote!: Promise<unknown>;
+  const diff = f.source.diff.getMockImplementation()!;
+  f.source.diff.mockImplementation(async (...args) => { f.abort.abort(); const out = await diff(...args); wrote = new Promise(resolve => setTimeout(resolve, 50)); return out; });
+  await expect(f.executor.build(referee, f.abort.signal, undefined, forge, words)).rejects.toThrow('Worker build failed');
+  await wrote;
+  await vi.waitFor(() => expect(existsSync(f.copy)).toBe(false));
+});
+it('reports a cancelled referee build at once though its copy\'s writer never stops, and removes the copy when it does (t-2462, step 7)', async () => {
+  const forge = new TextEncoder().encode('acme-forge-secret'), words = new TextEncoder().encode('F1 MAJOR src/pump.ts:1 rate\n');
+  const referee: WorkerAssignment = { ...frozenJob, frozenReview: { ...frozenJob.frozenReview!, findings: true } };
+  const f = frozenFixture();
+  // The diff hangs past the cancel, ignoring its signal, until the test lets it go.
+  let release!: () => void;
+  const hung = new Promise<void>(resolve => { release = resolve; });
+  const diff = f.source.diff.getMockImplementation()!;
+  f.source.diff.mockImplementation(async (...args) => { f.abort.abort(); await hung; return diff(...args); });
+  await expect(f.executor.build(referee, f.abort.signal, undefined, forge, words)).rejects.toThrow('Worker build failed');
+  release();
+  await vi.waitFor(() => expect(existsSync(f.copy)).toBe(false));
+});
 it('does not start a frozen review whose copy the engine reports writable, and reports a copy changed under it', async () => {
   const forge = new TextEncoder().encode('acme-forge-secret');
   const writable = frozenFixture(true), image = await writable.executor.build(frozenJob, writable.abort.signal, undefined, forge);

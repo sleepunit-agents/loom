@@ -5,10 +5,15 @@ import type { Job } from './runtime/jobs.js';
 import {keepJobText} from './runtime/job-text.js';
 /** Worker operations on the shared connection. No body executes in this root. */
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DataDatabase } from './core/data/database.js';
-import { jobs, conversations, changeReviewRounds } from './core/data/schema.js';
+import { jobs, conversations, changeReviewRounds, inbox } from './core/data/schema.js';
+import type { WordsKey } from './core/conversations/words.js';
+import { reviewRequest } from './core/conversations/review-place.js';
+import { handoffDeadline, handoffEnvelope } from './core/conversations/handoff-words.js';
+import { refereeParts, REFEREE_FINDINGS_BYTES } from './core/conversations/review-brief.js';
+import { commsKeepDays } from './core/data/comms-days.js';
 import { recordFrozenReviewTree } from './core/conversations/review-result.js';
 import { canonical as canonicalJson, OperationError, type Operations } from './core/operations/index.js';
 import type { Viewer } from './policy.js';
@@ -37,6 +42,8 @@ export function registerSharedRuntime(operations: Operations, db: DataDatabase, 
   /** Called after the effect AND receipt commit, including successful replay. */
   jobEnded(id: string): void;
   applyProgram(job: Job, result: ProgramResult, changed: (table: string, id: string) => void): void;
+  /** The household's words key: a referee's findings file is sealed with its brief (runtime.reviewFindings). */
+  key?: WordsKey;
 }) {
   const dispatcher = new Dispatcher(db, options.now, options.roles, harnessCannotRun, options.workRoles, new Set(Object.keys(harnesses)), () => installDraining(db));
   const reviewStore = changeReviewStore(db, options.now);
@@ -69,7 +76,7 @@ export function registerSharedRuntime(operations: Operations, db: DataDatabase, 
     },
   });
   operations.register({ name: 'runtime.next', write: true, recheckPolicy: true, doors: ['http'],
-    input: z.object({ execution: z.enum(['container', 'host']).optional(), reviewResults:z.literal(true).optional(), coldReviews:z.literal(true).optional(), frozenReviews:z.literal(true).optional(), pairEvents:z.literal(true).optional(), programs: z.literal(true).optional(), facts: machineFacts.optional(), slots: z.number().int().min(1).max(SLOTS_MAX).optional() }).strict(), output: workerAssignment.nullable(), may: machine,
+    input: z.object({ execution: z.enum(['container', 'host']).optional(), reviewResults:z.literal(true).optional(), coldReviews:z.literal(true).optional(), frozenReviews:z.literal(true).optional(), reviewFindings:z.literal(true).optional(), pairEvents:z.literal(true).optional(), programs: z.literal(true).optional(), facts: machineFacts.optional(), slots: z.number().int().min(1).max(SLOTS_MAX).optional() }).strict(), output: workerAssignment.nullable(), may: machine,
     // The client never retries an uncertain claim. Replaying an old assignment
     // could launch work that is already terminal, so it never releases a body.
     validateReplay() { throw new OperationError('conflict', 'Poll with a new operation id'); },
@@ -79,7 +86,7 @@ export function registerSharedRuntime(operations: Operations, db: DataDatabase, 
       if (input.execution !== 'container') throw new OperationError('denied',
         'This server gives jobs only to container workers. Update the worker and configure container.socket.');
       const ended: string[] = [], poll: { stampOnly?: boolean } = {};
-      const box = runner(ctx.viewer), assignment = dispatcher.next(box, input.facts, ended, input.slots, input.programs, poll, input.reviewResults, input.coldReviews, input.pairEvents, input.frozenReviews);
+      const box = runner(ctx.viewer), assignment = dispatcher.next(box, input.facts, ended, input.slots, input.programs, poll, input.reviewResults, input.coldReviews, input.pairEvents, input.frozenReviews, input.reviewFindings);
       // An idle worker asks about once a second. A poll that gave no work and moved only the machine's
       // last-seen time is not a change to tell every open window of.
       if (poll.stampOnly && !ended.length) ctx.stampOnly?.();
@@ -90,6 +97,43 @@ export function registerSharedRuntime(operations: Operations, db: DataDatabase, 
       return assignment ?? null;
     },
     after(input) { const ended = unplaced.get(input); unplaced.delete(input); for (const id of ended ?? []) options.jobEnded(id); },
+  });
+  /** The sealed handoff of a referee's job: the brief and findings file loom wrote (review-brief.ts, refereeHandoff). */
+  const refereeHandoffOf = (job: string) => {
+    const row = db.select({ cv: conversations }).from(jobs).innerJoin(conversations, eq(conversations.id, jobs.conversation)).where(eq(jobs.id, job)).get();
+    const request = row && reviewRequest(row.cv);
+    if (!row || !request?.target || request.loop?.kind !== 'referee') return;
+    return db.select({ at: inbox.at, words: inbox.words }).from(inbox).where(and(eq(inbox.conversation, row.cv.id), eq(inbox.source, 'handoff'),
+      eq(inbox.toKind, 'agent'), eq(inbox.to, row.cv.agent), eq(inbox.sourceId, JSON.stringify([request.parent, request.clientId])))).get();
+  };
+  // A referee's findings file, for the worker that claimed its job to write into the job's frozen copy (t-2462). Only
+  // that worker, only while the job is starting (its copy is written before its body starts), and only a referee's.
+  operations.register({ name: 'runtime.reviewFindings', write: false, doors: ['http'], input: jobInput.strict(),
+    // null: a referee queued by a loom from before the file has its findings inline in its brief (mail.ts passes it
+    // through whole), so its copy has no findings file and the worker writes none.
+    output: z.object({ findings: z.base64().nullable() }).strict(),
+    may: (viewer, input) => assigned(viewer, input.job, ['starting']),
+    async prepare(input) {
+      const held = refereeHandoffOf(input.job), envelope = held && handoffEnvelope(held.words);
+      if (!held || !envelope || !options.key) throw new OperationError('not-found', 'This job is no referee with a findings file');
+      if (handoffDeadline(held, commsKeepDays(db)) <= Date.parse(options.now())) throw new OperationError('unavailable', 'The referee\'s brief outlived the household\'s keep time for words');
+      const parts = refereeParts(await options.key.open(Buffer.from(envelope.cipher, 'base64')));
+      if (!parts) return { findings: null, words: held.words };
+      const bytes = Buffer.from(parts.findings, 'utf8');
+      if (bytes.byteLength > REFEREE_FINDINGS_BYTES) throw new OperationError('invalid', 'The referee\'s findings file is larger than loom writes');
+      return { findings: bytes.toString('base64'), words: held.words };
+    },
+    run(ctx, input, prepared) {
+      const job = dispatcher.jobs.get(input.job), found = prepared as { findings: string | null; words: string | null } | undefined;
+      const held = refereeHandoffOf(input.job);
+      // Asked again after the await: the same job, still starting on this worker, with the same sealed handoff.
+      if (job.box !== ctx.viewer.id || job.state !== 'starting' || !found || !held || held.words !== found.words)
+        throw new OperationError('conflict', 'The referee job changed; ask again');
+      // And its keep time again, as it stands now: it can pass, or the household can shorten it, while the words open.
+      if (handoffDeadline(held, commsKeepDays(db)) <= Date.parse(options.now()))
+        throw new OperationError('unavailable', 'The referee\'s brief outlived the household\'s keep time for words');
+      return { findings: found.findings };
+    },
   });
   operations.register({ name: 'runtime.started', write: true, recheckPolicy: true, doors: ['http'],
     input: jobInput.extend({ build: z.string().trim().min(1) }).strict(), output: ack,

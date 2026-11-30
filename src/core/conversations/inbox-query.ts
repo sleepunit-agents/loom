@@ -3,6 +3,8 @@ import { projectLifecycle, waitsOnShelvedTask } from '../data/project-in-use.js'
 import { selectedQueryFields } from '../data/queries.js';
 import { readInboxFolders, readInboxSet, type InboxReadSet } from '../data/inbox-read.js';
 import {handoffEnvelope,handoffDeadline} from './handoff-words.js';
+import { reviewRequest } from './review-place.js';
+import { refereeParts } from './review-brief.js';
 import {privateInboxAnswer,hasPrivateInboxPayload,privateInboxEnvelope,privateInboxDeadline,privateInboxQuestion,isPrivateInboxQuestion} from './private-inbox-words.js';
 import { wordsDeadline, wordsKept } from './retention.js';
 import { answerable } from './answer-rule.js';
@@ -13,7 +15,7 @@ import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectT
 import { rules, type Viewer } from '../../policy.js';
 import { sqlRule } from '../../policy-sql.js';
 import type { DataDatabase } from '../data/database.js';
-import { actionResults, bridgeIncoming, bridgeSends, projects, inbox, inboxReads, inboxRefs, messages, threads } from '../data/schema.js';
+import { actionResults, bridgeIncoming, bridgeSends, conversations, projects, inbox, inboxReads, inboxRefs, messages, threads } from '../data/schema.js';
 import { keepReadUntil } from '../data/read-lease.js';
 import type { WordsKey } from './words.js';
 import { commsKeepDays } from '../data/comms-days.js';
@@ -382,7 +384,12 @@ export class InboxQueries {
       const words=await this.key.open(Buffer.from(envelope.cipher,'base64'));
       const current=this.current(viewer,id);
       if(!current||JSON.stringify(current)!==JSON.stringify(item)||this.keepDays()!==days||handoffDeadline(current,days)<=Date.parse(this.now()))return null;
-      retainedUntil?.(until);return {words};
+      // A referee's handoff seals its findings file with its brief (review-brief.ts, refereeHandoff). The file is the
+      // worker's to fetch for the claimed job (runtime.reviewFindings), never the inbox's: the inbox shows the brief alone,
+      // as mail does (mail.ts).
+      const cv=item.conversation?this.db.select({venue:conversations.venue,place:conversations.place}).from(conversations).where(eq(conversations.id,item.conversation)).get():undefined;
+      const shown=cv&&reviewRequest(cv)?.loop?.kind==='referee'?refereeParts(words)?.brief??words:words;
+      retainedUntil?.(until);return {words:shown};
     }
     if (!item.thread) return item.words === null ? null : this.namedQuestion(viewer,item,{ words: item.words, why: item.why, ifYes: item.ifYes, ifNo: item.ifNo, link: item.link });
     const row = () => this.readSet?(()=>{const message=this.readSet!.message(item),thread=this.readSet!.thread(item.thread!);return message&&thread?{message,conversation:thread.conversation}:undefined;})():this.db.select({ message: messages, conversation: threads.conversation }).from(messages)

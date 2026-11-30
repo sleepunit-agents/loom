@@ -10,10 +10,11 @@ import {prepareBridgeHistory} from './bridge-history.js';
 import {prepareAnswerContext,type AnswerContext} from './answer-context.js';
 import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { changes, conversations as conversationRows, inbox, inboxRefs, messages, threads, triggerAcceptances } from '../data/schema.js';
-import { frozenReview } from './review-place.js';
+import { frozenReview, reviewRequest } from './review-place.js';
 import { mailWords } from './volume.js';
 import { CommsMessages } from './messages.js';
 import { commsKeepDays } from '../data/comms-days.js';
+import { refereeParts } from './review-brief.js';
 
 type Item = typeof inbox.$inferSelect;
 /** loom's note on a private item whose message is not where the item says it is: no body can ever be handed it. */
@@ -91,6 +92,8 @@ export class ConversationMail {
     // Mail no body can be handed, with loom's note on why: it is settled with the note, in the take's own write, and
     // the rest of the conversation's mail goes on without it. One item must never stop every turn that follows (t-2473).
     const aside = new Map<string, string>();
+    // A referee's body is given its brief alone: its findings are a file of its copy (review-brief.ts, refereeHandoff).
+    const referee = reviewRequest(conversations.conversation(conversation))?.loop?.kind === 'referee';
     // Words loom could not open, or a question it could not read for an answer: the item's own fault only when the household
     // key is shown to be the one loom's mail was sealed with (keyOpensStored). Until then nothing is set aside for it, and
     // the take fails as before, to be tried again: a wrong or replaced key never closes good mail.
@@ -108,7 +111,10 @@ export class ConversationMail {
       try {
         if (!item.thread) {
           if(hasPrivateInboxPayload(db,item))prepared.set(item.id,privateInboxDeadline(item,keepDays())>Date.parse(now())?await open(Buffer.from(envelope!.cipher,'base64')):null);
-          else prepared.set(item.id,envelope?(handoffDeadline(item,keepDays())>Date.parse(now())?await open(Buffer.from(envelope.cipher,'base64')):null):item.source==='handoff'?null:item.words);
+          else if(envelope){
+            const words=handoffDeadline(item,keepDays())>Date.parse(now())?await open(Buffer.from(envelope.cipher,'base64')):null;
+            prepared.set(item.id,words!==null&&referee?refereeParts(words)?.brief??words:words);
+          } else prepared.set(item.id,item.source==='handoff'?null:item.words);
         } else {
           const row = privateRows.get(item.id);
           // A private item whose message is not where it says can never be read: it is set aside, not retried forever.

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
-import {heldFindings,ORDINARY_ROUNDS_MAX} from './core/conversations/review-loop.js';
-import {fileLoopApproval} from './core/conversations/review-result.js';
+import {heldFindings,FINDING_LINE_MAX,ORDINARY_ROUNDS_MAX} from './core/conversations/review-loop.js';
+import {fileLoopApproval,REFEREE_FILE_UNREADABLE,unseenRuling} from './core/conversations/review-result.js';
+import {LOOP_STOPPED} from './core/conversations/review-loop.js';
+import {escalationKeyOf} from './core/conversations/handoff.js';
 /** The review loop (core/conversations/review-loop.ts) through the real Root, dispatcher, worker door and body program: a
  * build session asks frozen reviews of its own pull request, gets each verdict back as mail, and loom calls a referee in
  * another model family when the rounds stop converging. Every repository, commit, person and word here is fictional. */
@@ -11,7 +13,9 @@ import * as s from './core/data/schema.js';
 import {bodyProgram} from './runtime/body-program.js';
 import type {HarnessRun} from './runtime/body-harness.js';
 import {reviewPlace,reviewRequest} from './core/conversations/review-place.js';
-import {handoffEnvelope} from './core/conversations/handoff-words.js';
+import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js';
+import {refereeParts,REFEREE_FINDINGS_MARK} from './core/conversations/review-brief.js';
+import {commsKeepDays} from './core/data/comms-days.js';
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 
 const clean:(()=>void|Promise<void>)[]=[];
@@ -53,7 +57,7 @@ async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','c
  db.insert(s.secretChanges).values({id:'github-acme-added',secret:'github-acme',action:'add',by:'alice',at:now()}).run();
  root.writes.run(()=>root.services.secrets.requests.setRule({secret:'github-acme',answer:'auto',minutes:5,agents:[{agent:'art',when:'at_start'}]}));
  const next=async(id:string)=>(await (await root.http.request('/api/runtime/next',{method:'POST',headers:{authorization:'Bearer '+bodyCredentials.runner,'content-type':'application/json'},
-  body:JSON.stringify({id,input:{execution:'container',reviewResults:true,frozenReviews:true,slots:3}})})).json()).value;
+  body:JSON.stringify({id,input:{execution:'container',reviewResults:true,frozenReviews:true,reviewFindings:true,slots:3}})})).json()).value;
  const runtime=(name:string,input:unknown,id:string)=>root.http.request('/api/runtime/'+name,{method:'POST',headers:{authorization:'Bearer '+bodyCredentials.runner,'content-type':'application/json'},body:JSON.stringify({id,input})});
  await f.send('Build t-1781.','start-build');
  // The worker says it gives frozen reviews their copy.
@@ -184,30 +188,176 @@ async function mergeStillAsks(f:F,key:string){
  expect(requested.status,JSON.stringify(requested.body)).toBe(200);expect(requested.body.value?.state).toBe('pending');
 }
 async function oversizedReferee(f:F){
- const reply=Array.from({length:12},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`).join('\n')+'\nVERDICT: BLOCKING';
+ const lines=Array.from({length:24},(_,i)=>`- MAJOR src/pump.ts:${i+1} wrong output ${'details '.repeat(50)}`);
+ const reply=lines.join('\n')+'\nVERDICT: BLOCKING';
  await round(f,{},reply,'large-first');
  // The second round's findings are all in another file: the rounds churn, so a referee is due (t-2483).
  f.push();await round(f,{},reply.replaceAll('src/pump.ts','src/valve.ts'),'large-second');
  const notes=Array.from({length:12},(_,i)=>({finding:i+1,note:'A counterargument. '.repeat(40)}));
- // The two answers and notes alone exceed the bound, even before loom adds numbering and quoting.
- expect(reply.length*2+notes.reduce((sum,n)=>sum+n.note.length,0)).toBeGreaterThan(16000);
+ // The findings alone exceed the bound, as loom keeps them (each line cut at FINDING_LINE_MAX), before any note,
+ // numbering or quoting (step 4, Codex MINOR).
+ expect(2*lines.reduce((sum,line)=>sum+Math.min(line.length,FINDING_LINE_MAX),0)).toBeGreaterThan(16000);
  return {notes};
 }
-it('files an owner approval for an oversized real referee payload and keeps both merge doors gated across pushes',async()=>{
+/** A stop card an older loom filed for an oversized referee payload (before t-2462 it filed one instead of starting the
+ * referee): the same card, note and receipt key the old path wrote, for the cards such a loom left behind. */
+function legacyStop(f:F,input:Record<string,unknown>,clientId:string){
+ const why=LOOP_STOPPED+'The referee findings payload exceeds 16000 characters including numbering, quoting and session notes. No findings were dropped. An owner must resolve the review.';
+ const cv=f.root.services.conversations.conversation(f.build);
+ const loop={kind:'referee' as const,step:3,seat:1 as const,author:{family:'claude',model:'author'},families:['codex'],sibling:null};
+ const receiptKey=escalationKeyOf({clientId,label:'Review my pull request',target:{change:'acme/app#3',head:f.head()},contract:CONTRACT,...input});
+ const card=f.root.writes.run(()=>fileLoopApproval(f.root.services.comms!,cv,cv,loop,{change,head:f.head(),why,details:why+' No referee was started and no findings were omitted.',receiptKey})).value!;
+ return {approval:card.id,commit:f.head(),reason:why,key:receiptKey};
+}
+it('gives a referee with more than 16,000 characters of findings its findings file and takes its ruling (t-2462)',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
- const before={conversations:f.db.select().from(s.conversations).all(),jobs:f.db.select().from(s.jobs).all()};
  const asked=await f.ask(input,'oversized-referee');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
- const answer=(await asked.json()).value;
- expect(answer).toMatchObject({kind:'approval',commit:f.head()});expect(answer.reason).toMatch(/^Review loop stopped: /);
- expect(answer.conversation).toBeUndefined();
- expect(f.db.select().from(s.approvals).all()).toMatchObject([{id:answer.approval,state:'pending',target:`${change}@${f.head()}`,conversation:f.build}]);
- expect(f.db.select().from(s.conversations).all()).toEqual(before.conversations);
- expect(f.db.select().from(s.jobs).all()).toEqual(before.jobs);
- expect((await f.ask(input,'oversized-again')).status).toBe(409);
- await mergeStillAsks(f,'oversized');
+ const receipt=(await asked.json()).value;
+ expect(receipt).toMatchObject({kind:'referee',step:3,commit:f.head()});
+ expect(f.db.select().from(s.approvals).all()).toEqual([]);
+ f.alive();f.clock.advance(60_000);f.alive();
+ // A worker from before the findings file is never handed the referee: it would start it with no file.
+ const older=await f.runtime('next',{execution:'container',reviewResults:true,frozenReviews:true,slots:3},'older-worker-poll');
+ expect((await older.json()).value).toBeNull();
+ const assignment=await f.next('oversized-referee-poll');
+ expect(assignment).toMatchObject({conversation:receipt.conversation,frozenReview:{head:f.head(),findings:true}});
+ // The worker's fetch of the file: only the worker that claimed it, only while it starts, only of a referee.
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'oversized-findings');
+ expect(file.status,await file.clone().text()).toBe(200);
+ const findings=Buffer.from((await file.json()).value.findings,'base64').toString('utf8');
+ expect(findings.length).toBeGreaterThan(16000);
+ for(let n=1;n<=48;n++)expect(findings).toContain(`| F${n} (step ${n<=24?1:2}, `);
+ expect(findings).toContain("|   The session's note on F12: A counterargument.");
+ expect((await f.runtime('reviewFindings',{job:'job'},'not-a-referee')).status).toBe(403);
+ // The page's inbox shows a member the referee's brief alone: the file is the claimed worker's to fetch (F6).
+ const ownerToken='o'.repeat(48);
+ f.db.insert(s.tokens).values({fingerprint:credentialHash(ownerToken),label:'Fictional owner',kind:'owner',member:'alice',createdAt:f.now()}).run();
+ const item=f.db.select({id:s.inbox.id}).from(s.inbox).where(and(eq(s.inbox.conversation,receipt.conversation),eq(s.inbox.source,'handoff'))).get()!.id;
+ const shown=await (await f.root.http.request('http://loom/graphql',{method:'POST',headers:{authorization:'Bearer '+ownerToken,'content-type':'application/json'},
+  body:JSON.stringify({query:'query($id:String!){inboxItem(id:$id){body{words}}}',variables:{id:item}})})).json();
+ const words=shown.data?.inboxItem?.body?.words as string;
+ expect(words,JSON.stringify(shown)).toContain('The findings are in /review/findings.txt');
+ expect(words).not.toContain('wrong output');expect(words).not.toContain('A counterargument.');expect(words).not.toContain(REFEREE_FINDINGS_MARK);
+ const told=await runBody(f,assignment,'- F1 to F48: POLISH, the same nit restated.\nVERDICT: SHIP');
+ expect((await f.runtime('reviewFindings',{job:assignment.id},'after-start')).status).toBe(403);
+ expect(told).toContain('The findings are in /review/findings.txt');expect(told).toContain('48 in all');
+ expect(told).not.toContain('wrong output');expect(told).not.toContain('A counterargument.');
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'oversized-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ expect(await opened(f,receipt.conversation)).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT SHIP\./);
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+});
+it('files a referee\'s SHIP as FIX when its findings file left out a CRITICAL or MAJOR finding (t-2462, step 3)',async()=>{
+ await floodedReferee(false);
+});
+it('files the SHIP as FIX from the file the referee was given, though the findings it left out expire while it runs (t-2462, step 5)',async()=>{
+ // Step 1's findings outlive the keep time during the run: what loom holds then would fit the file, the file given did not.
+ await floodedReferee(true);
+});
+async function floodedReferee(expireStepOne:boolean){
+ const f=await fixture();
+ // Two rounds of short MAJOR lines: each answer within a message's bound, together past the findings file's.
+ const reply=Array.from({length:12000},()=>'MAJOR x').join('\n')+'\nVERDICT: BLOCKING';
+ expect(reply.length).toBeLessThan(100_000);
+ // Each round's findings cite another of the change's files (`x`, then `y`): the rounds churn, so a referee is due at
+ // round 2 (t-2483), with lines as short as before.
+ const flooded=[...files,{path:'x',additions:1,deletions:0},{path:'y',additions:1,deletions:0}];
+ f.put(fixtureChange({files:flooded}));
+ await round(f,{},reply,'flood-first');
+ f.push({files:flooded});await round(f,{},reply.replaceAll('MAJOR x','MAJOR y'),'flood-second');
+ const asked=await f.ask({},'flood-referee');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
+ const receipt=(await asked.json()).value;
+ expect(receipt).toMatchObject({kind:'referee',step:3,commit:f.head()});
+ f.alive();f.clock.advance(60_000);f.alive();
+ const assignment=await f.next('flood-referee-poll');
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'flood-findings');
+ expect(file.status,await file.clone().text()).toBe(200);
+ const findings=Buffer.from((await file.json()).value.findings,'base64').toString('utf8');
+ expect(findings).toMatch(/findings are not in it, \d+ of them CRITICAL or MAJOR/);
+ await runBody(f,assignment,'- F1 to F24000: POLISH, the same nit restated.\nVERDICT: SHIP');
+ if(expireStepOne){
+  const first=f.db.select({job:s.changeReviewRounds.job,sealed:s.changeReviewRounds.openFindings}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,1)).get()!;
+  const lines=await f.key.open(Buffer.from(handoffEnvelope(first.sealed)!.cipher,'base64'));
+  f.db.update(s.changeReviewRounds).set({openFindings:await sealHandoff(f.key,lines,'2000-01-01T00:00:00.000Z',1)}).where(eq(s.changeReviewRounds.job,first.job)).run();
+ }
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'flood-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ const told=await opened(f,receipt.conversation);
+ expect(told).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT FIX\./);
+ expect(told).toMatch(/\[loom: this referee ruled SHIP, but its findings file left out CRITICAL or MAJOR findings it could not rule on\. Loom files its ruling as FIX, and the MUST-FIX list is those findings: F\d+/);
+ const ruled=f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict,sealed:s.changeReviewRounds.openFindings}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get()!;
+ expect({ruling:ruled.ruling,verdict:ruled.verdict}).toEqual({ruling:'FIX',verdict:'BLOCKING'});
+ // The evidence kept is the MUST-FIX list the session is told: the findings left out, and the referee's grouped line (step 9).
+ const kept=JSON.parse(await f.key.open(Buffer.from(handoffEnvelope(ruled.sealed)!.cipher,'base64'))) as string[];
+ const unseen=/the MUST-FIX list is those findings: (.+?)\. Answer each of them/.exec(told)![1];
+ expect(kept).toEqual([unseenRuling(unseen),'- F1 to F24000: POLISH, the same nit restated.']);
+}
+/** A referee's job, asked and claimed, with its sealed handoff: the inbox row the worker's fetch reads. */
+async function claimedReferee(f:F,id:string){
+ const input=await oversizedReferee(f);
+ const asked=await f.ask(input,id);expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
+ const receipt=(await asked.json()).value;
+ f.alive();f.clock.advance(60_000);f.alive();
+ const assignment=await f.next(id+'-poll');
+ expect(assignment).toMatchObject({conversation:receipt.conversation,frozenReview:{findings:true}});
+ const handoff=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,receipt.conversation),eq(s.inbox.source,'handoff'))).get()!;
+ return {receipt,assignment,handoff};
+}
+it('takes no ruling from a referee whose brief loom can no longer read, and asks a referee again (t-2462, step 8)',async()=>{
+ const f=await fixture(),{receipt,assignment,handoff}=await claimedReferee(f,'unreadable-referee');
+ await runBody(f,assignment,'- F1 to F48: POLISH, the same nit restated.\nVERDICT: SHIP');
+ // The brief outlives its keep time while the referee runs: loom cannot show what the referee was given.
+ const words=await f.key.open(Buffer.from(handoffEnvelope(handoff.words)!.cipher,'base64'));
+ f.db.update(s.inbox).set({words:await sealHandoff(f.key,words,'2000-01-01T00:00:00.000Z',1)}).where(eq(s.inbox.id,handoff.id)).run();
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'unreadable-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ const told=await opened(f,receipt.conversation);
+ expect(told).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: NO VERDICT\./);expect(told).toContain(REFEREE_FILE_UNREADABLE);
+ expect(f.db.select({ruling:s.changeReviewRounds.ruling,verdict:s.changeReviewRounds.verdict}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.step,3)).get()).toEqual({ruling:null,verdict:'NONE'});
+ // Not a MUST-FIX round with nothing on its list: the referee again.
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+ const again=await f.ask({},'unreadable-again');
+ expect(again.status,JSON.stringify(await again.clone().json())).toBe(200);
+ expect((await again.json()).value).toMatchObject({kind:'referee',commit:f.head()});
+});
+it('runs a referee queued before the findings file with its findings inline, writing no file (t-2462)',async()=>{
+ const f=await fixture(),{receipt,assignment,handoff}=await claimedReferee(f,'legacy-referee');
+ // The handoff as a loom from before the file sealed it: the findings in the brief itself, with no mark.
+ const parts=refereeParts(await f.key.open(Buffer.from(handoffEnvelope(handoff.words)!.cipher,'base64')))!;
+ const legacy=`${parts.brief}\n${parts.findings}`;
+ f.db.update(s.inbox).set({words:await sealHandoff(f.key,legacy,handoff.at,commsKeepDays(f.db))}).where(eq(s.inbox.id,handoff.id)).run();
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'legacy-findings');
+ expect(file.status,await file.clone().text()).toBe(200);
+ expect((await file.json()).value).toEqual({findings:null});
+ const told=await runBody(f,assignment,'- F1 to F48: POLISH, the same nit restated.\nVERDICT: SHIP');
+ expect(told).toContain('wrong output');expect(told).toContain('A counterargument.');
+ const tree={head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)};
+ expect((await f.runtime('finish',{job:assignment.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:tree},'legacy-finish')).status).toBe(200);
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation)).toHaveLength(1));
+ expect(await opened(f,receipt.conversation)).toMatch(/^Referee of acme\/app@[0-9a-f]{12}: VERDICT SHIP\./);
+});
+it('releases no findings whose keep time passes while loom opens them (t-2462)',async()=>{
+ const f=await fixture(),{assignment,handoff}=await claimedReferee(f,'expiring-referee');
+ // The deadline passes while the words are opened (here the brief is made older than any keep time, its sealed words
+ // unchanged): loom asks again before it sends the bytes.
+ const aged=new Date(Date.parse(handoff.at)-30*86_400_000).toISOString();
+ f.openGate(async()=>{f.db.update(s.inbox).set({at:aged}).where(eq(s.inbox.id,handoff.id)).run();});
+ const file=await f.runtime('reviewFindings',{job:assignment.id},'expiring-findings');
+ f.openGate(async()=>{});
+ const said=await file.text();
+ expect(file.status,said).not.toBe(200);
+ expect(said).toContain('outlived the household');
+});
+it('withdraws an older loom\'s oversized stop card when the head moves, and reviews the new head',async()=>{
+ const f=await fixture(),input=await oversizedReferee(f);
+ const stop=legacyStop(f,input,'oversized-stop');
+ expect((await f.ask({},'while-stopped')).status).toBe(409);
  f.push();
- expect(f.root.services.approvals.get(answer.approval).state).toBe('withdrawn');
- expect(f.root.services.approvals.record(answer.approval).at(-1)?.note).toBe('#3 moved on. Nothing for you here.');
+ expect(f.root.services.approvals.get(stop.approval).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(stop.approval).at(-1)?.note).toBe('#3 moved on. Nothing for you here.');
  const checked=await round(f,{},'- MAJOR pump output is still wrong.\nVERDICT: BLOCKING','oversized-after-push');
  expect(checked.receipt).toMatchObject({kind:'review',commit:f.head()});
  expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([
@@ -217,12 +367,12 @@ it('files an owner approval for an oversized real referee payload and keeps both
 });
 it('releases a manually withdrawn referee stop on the first new head read, even if the original head returns',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
- const {approval}=(await (await f.ask(input,'oversized-stop')).json()).value;
+ const {approval}=legacyStop(f,input,'oversized-stop');
  f.root.writes.run(()=>f.root.services.approvals.withdraw(approval,'art'));
  expect((await f.ask({},'after-manual-withdrawal')).status).toBe(409);
  const original=f.head();
  const beforePush=await heldFindings(f.db,f.key,change,f.now());
- expect(beforePush.findings.map(row=>row.step)).toEqual([...Array(12).fill(1),...Array(12).fill(2)]);
+ expect(beforePush.findings.map(row=>row.step)).toEqual([...Array(24).fill(1),...Array(24).fill(2)]);
  f.push();
  expect(await heldFindings(f.db,f.key,change,f.now())).toEqual(beforePush);
  const moved=f.root.services.approvals.record(approval);
@@ -233,11 +383,9 @@ it('releases a manually withdrawn referee stop on the first new head read, even 
   .toMatchObject({kind:'review',commit:original});
  expect(f.root.services.approvals.record(approval)).toEqual(moved);
 });
-it('answers an exact retry of an oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
+it('answers an exact retry of an older loom\'s oversized referee request with its original approval receipt (t-2450 item 4)',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
- const asked=await f.ask(input,'oversized-original');expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
- const answer=(await asked.json()).value;
- expect(answer).toMatchObject({kind:'approval',commit:f.head()});
+ const {key:_key,...answer}={kind:'approval' as const,...legacyStop(f,input,'oversized-original')};
  const before={approvals:f.db.select().from(s.approvals).all(),conversations:f.db.select().from(s.conversations).all(),jobs:f.db.select().from(s.jobs).all()};
  // Rotation changes the keyed digest but must not change a request's identity.
  vi.spyOn(f.root.services.comms!.key,'hash').mockReturnValue('rotated-key-digest');
@@ -259,10 +407,9 @@ it('answers an exact retry of an oversized referee request with its original app
 });
 it('retains each escalation retry key when two prepared requests deduplicate onto one card',async()=>{
  const f=await fixture(),input=await oversizedReferee(f);
- const asked=await f.ask(input,'dedup-original');expect(asked.status).toBe(200);
- const answer=(await asked.json()).value;
+ const {key,...stop}=legacyStop(f,input,'dedup-original'),answer={kind:'approval' as const,...stop};
  const card=f.db.select().from(s.approvals).where(eq(s.approvals.id,answer.approval)).get()!;
- const key=card.details.match(/Loom request [a-f0-9]+\./)![0];
+ expect(card.details).toContain(key);
  // The other prepared request wins the write first. The second one must attach its key to that same card.
  f.db.update(s.approvals).set({details:card.details.replace(key,'Loom request other.')}).where(eq(s.approvals.id,card.id)).run();
  const cv=f.root.services.conversations.conversation(f.build);
@@ -284,21 +431,6 @@ it('keeps both normal high-tier review receipts across key rotation',async()=>{
  const retry=await f.ownerAsk({tier:'high',clientId:'rotation-original'},'rotation-retry');
  expect(retry.status).toBe(200);expect((await retry.json()).value).toEqual(receipt);
  expect((await f.ownerAsk({tier:'high',clientId:'rotation-original',contract:'Different'},'rotation-changed')).status).toBe(409);
-});
-it('gives each of two oversized requests prepared together the one stop card as its receipt, retries included (F1)',async()=>{
- const f=await fixture(),input=await oversizedReferee(f);
- // Both are prepared before either writes: the first files the stop card, which stops the loop for the second's write.
- const [one,two]=await Promise.all([f.ask(input,'together-one'),f.ask(input,'together-two')]);
- expect(one.status,JSON.stringify(await one.clone().json())).toBe(200);
- expect(two.status,JSON.stringify(await two.clone().json())).toBe(200);
- const first=(await one.json()).value,second=(await two.json()).value;
- expect(second).toEqual(first);expect(first).toMatchObject({kind:'approval',commit:f.head()});
- const cards=f.db.select().from(s.approvals).all();
- expect(cards).toHaveLength(1);expect(cards[0].details.match(/Loom request [a-f0-9]+\./g)).toHaveLength(2);
- for(const id of ['together-one','together-two']){
-  const retry=await f.ask({...input,clientId:id},id+'-retry');
-  expect(retry.status,JSON.stringify(await retry.clone().json())).toBe(200);expect((await retry.json()).value).toEqual(first);
- }
 });
 it('answers an exact retry of a request filed before the upgrade, both seats, from its household-keyed digest (F2, F10)',async()=>{
  const f=await fixture();
@@ -330,19 +462,19 @@ it('answers an exact retry of a request filed before the upgrade, both seats, fr
 it('never takes a card a body filed with a stop card\'s words for the loop\'s escalation receipt (F5)',async()=>{
  // The digest that names a request does not depend on the household: learn it from a real stop card in one household.
  const real=await fixture(),input=await oversizedReferee(real);
- const filed=(await (await real.ask(input,'forged-request')).json()).value;
+ const filed=legacyStop(real,input,'forged-request');
  const card=real.db.select().from(s.approvals).where(eq(s.approvals.id,filed.approval)).get()!;
- const key=card.details.match(/Loom request [a-f0-9]+\./)![0];
+ const key=card.details.match(/Loom request [a-f0-9]+\./)![0];expect(key).toBe(filed.key);
  // In another household with the same request ahead, the build session files an ordinary merge card in those words.
  const f=await fixture(),same=await oversizedReferee(f);
  const forged=await f.op('approvals.request',{kind:'merge',target:`${change}@${f.head()}`,what:'Merge the pump fix',why:card.why,ask:'Merge the pump fix?',ifYes:'Merge this head',ifNo:'Leave it open',details:'Copied. '+key},'forge');
  expect(forged.status,JSON.stringify(forged.body)).toBe(200);
  const asked=await f.ask(same,'forged-request');
  const body=await asked.clone().json();
- // The forged words neither stop the loop (F12) nor serve as its receipt (F5): loom files its own stop card.
+ // The forged words neither stop the loop (F12) nor serve as its receipt (F5): loom starts the referee.
  expect(asked.status,JSON.stringify(body)).toBe(200);
- expect(body.value).toMatchObject({kind:'approval',commit:f.head()});
- expect(body.value.approval).not.toBe(forged.body.value!.id);
+ expect(body.value).toMatchObject({kind:'referee',commit:f.head()});
+ expect(body.value.approval).toBeUndefined();
 });
 it('takes only loom\'s own stop card, never a body\'s card in its words, as the loop stopped (F12, F14)',async()=>{
  const f=await fixture();
@@ -353,19 +485,44 @@ it('takes only loom\'s own stop card, never a body\'s card in its words, as the 
  expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
  expect((await asked.json()).value).toMatchObject({kind:'review',commit:f.head()});
 });
-it('keeps no receipt on the shared stop card for a request its write would refuse (F11)',async()=>{
- const f=await fixture(),input=await oversizedReferee(f);
- // Both are prepared before either writes; the second names a ticket nobody can read.
- const [one,two]=await Promise.all([f.ask(input,'refused-one'),f.ask({...input,tickets:['t-9999']},'refused-two')]);
- expect(one.status,JSON.stringify(await one.clone().json())).toBe(200);
- const refused=await two.json();
- expect(two.status,JSON.stringify(refused)).toBe(400);expect(refused.message).toContain('Unknown ticket: t-9999');
- const cards=f.db.select().from(s.approvals).all();
- expect(cards).toHaveLength(1);expect(cards[0].details.match(/Loom request [a-f0-9]+\./g)).toHaveLength(1);
- // Its retry is refused (the loop is stopped now), not answered from a receipt it never earned.
- const retry=await f.ask({...input,tickets:['t-9999'],clientId:'refused-two'},'refused-two-retry');
- const again=await retry.json();
- expect(retry.status,JSON.stringify(again)).toBe(409);expect(again.value).toBeUndefined();
+/** Five ordinary rounds without CLEAR: the loop's own owner card, pending on the head of the fifth. */
+async function fiveRoundStop(f:F){
+ for(let i=0;i<ORDINARY_ROUNDS_MAX;i++){if(i)f.push();await round(f,{},blocking(1),'stop-'+i);}
+ const [card]=f.db.select().from(s.approvals).all();
+ expect(card).toMatchObject({state:'pending',target:`${change}@${f.head()}`,conversation:f.build});
+ return card;
+}
+it('withdraws a pending loop card when loom reads a new head, saying why, and requests the next round at that head (t-2462)',async()=>{
+ const f=await fixture(),card=await fiveRoundStop(f);
+ expect((await f.ask({},'stopped-same-head')).status).toBe(409);
+ const old=f.head(),head=f.push();
+ // Withdrawn by the read itself, before anyone opens it, with words the owner can read.
+ expect(f.root.services.approvals.get(card.id).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(card.id).at(-1)).toMatchObject({event:'withdraw',note:'#3 moved on. Nothing for you here.'});
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+ // An owner who still had it open and answers it is told the same words, never "Open it again".
+ for(const answer of ['allow','deny']){
+  const late=await f.op('approvals.answer',{id:card.id,answer},'late-'+answer,bodyCredentials.member);
+  expect(late.status).toBe(409);expect(late.body.message).toBe('#3 moved on. Nothing for you here.');
+ }
+ expect(old).not.toBe(head);
+ // The loop goes on at the new head: the next round is requested there.
+ const next=await round(f,{},'VERDICT: CLEAR','after-move');
+ expect(next.receipt).toMatchObject({kind:'review',commit:head});expect(next.assignment).toBeDefined();
+ expect(f.head()).toBe(head);
+ expect(next.words).toContain('VERDICT CLEAR');
+});
+for(const state of ['merged','closed'] as const)it(`withdraws a pending loop card when its change is ${state}, saying why (t-2462)`,async()=>{
+ const f=await fixture(),card=await fiveRoundStop(f);
+ f.put(fixtureChange({head:{id:f.head(),ref:'art/t1781-fix'},files,state,closed:'2026-11-12T01:00:00Z'}));
+ expect(f.root.services.approvals.get(card.id).state).toBe('withdrawn');
+ expect(f.root.services.approvals.record(card.id).at(-1)).toMatchObject({event:'withdraw',note:`#3 ${state}. Nothing for you here.`});
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
+ const late=await f.op('approvals.answer',{id:card.id,answer:'allow'},'late-'+state,bodyCredentials.member);
+ expect(late.status).toBe(409);expect(late.body.message).toBe(`#3 ${state}. Nothing for you here.`);
+ // Nothing more is asked of an ended change: no round, and no card in the card's place.
+ expect((await f.ask({},'after-'+state)).status).not.toBe(200);
+ expect(f.db.select().from(s.approvals).where(eq(s.approvals.state,'pending')).all()).toEqual([]);
 });
 it('ends ORDINARY_ROUNDS_MAX ordinary reviews across as many heads with an owner card and refuses another round',async()=>{
  const f=await fixture();let last!:Awaited<ReturnType<typeof round>>;
@@ -381,18 +538,4 @@ it('ends ORDINARY_ROUNDS_MAX ordinary reviews across as many heads with an owner
  expect((await f.ask({},'another-same-head')).status).toBe(409);
  f.push();expect((await (await f.ask({},'another-new-head')).json()).value).toMatchObject({kind:'review',commit:f.head()});
  await mergeStillAsks(f,'bounded-new-head');
-});
-it('does not claim an oversized-payload approval was filed when storage fails, and can retry after repair',async()=>{
- const f=await fixture(),input=await oversizedReferee(f);
- const before=f.db.select().from(s.conversations).all();
- f.db.$client.exec("CREATE TEMP TRIGGER reject_payload_approval BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT, 'fixture approval storage failure'); END");
- const failed=await f.ask(input,'oversized-failed');expect(failed.status).toBeGreaterThanOrEqual(400);
- const response=await failed.json();expect(response.value?.kind).not.toBe('approval');
- expect(f.db.select().from(s.approvals).all()).toHaveLength(0);
- expect(f.db.select().from(s.conversations).all()).toEqual(before);
- f.db.$client.exec('DROP TRIGGER reject_payload_approval');
- const retried=await f.ask(input,'oversized-repaired');expect(retried.status,JSON.stringify(await retried.clone().json())).toBe(200);
- expect((await retried.json()).value.kind).toBe('approval');
- expect(f.db.select().from(s.approvals).all()).toHaveLength(1);
- expect(f.db.select().from(s.conversations).all()).toEqual(before);
 });
