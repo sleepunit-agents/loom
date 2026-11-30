@@ -149,10 +149,10 @@ const inTalk: Rule = all(privateTalk(), any(equal('conversation', null), seenWit
  * where it can only be showing it to that member, as it reads that member's own talk (itsOwnPrivateTalk): a body doing
  * that member's work, in any of their conversations or the sessions they handed off, or a session at that member's own
  * terminal. Without it, a body on the member's word could not list the cards it filed for them, the review loop's merge
- * cards included (t-2479). A prepared operation's card (a household change) stays the member's and the owners': its
- * words are put for an owner. Another member's card stays theirs, and an agent working for nobody, or for anyone else,
+ * cards included (t-2479). Only a merge or command card with no prepared operation: any other card (a household
+ * change, a setting) stays the member's and the owners', its words being put for an owner. Another member's card stays theirs, and an agent working for nobody, or for anyone else,
  * reads none of it. Linking a question to a card is held to the narrower `labelled` rule (shared-conversation-questions.ts). */
-const approval: Rule = any(householdOwner, first([[set('member'), any(self('member'), all(equal('operation', null), itsOwnPrivateTalk))]], any(inProject('project'), ownsAgent('agent'))));
+const approval: Rule = any(householdOwner, first([[set('member'), any(self('member'), all(any(equal('kind', 'merge'), equal('kind', 'command')), equal('operation', null), itsOwnPrivateTalk))]], any(inProject('project'), ownsAgent('agent'))));
 /** What an inbox item waits on must itself be readable. A question about a task, an approval card or a
  * secret request is seen only by someone who may read that record, by that record's own rule; an item
  * that waits on nothing names nothing. This is part of the inbox rule, so no reader of the Inbox can be

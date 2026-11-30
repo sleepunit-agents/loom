@@ -113,3 +113,39 @@ it('lets the agent on its member\'s word list that member\'s newest cards, the s
  expect(own).toHaveLength(30);
  expect(own).not.toContain(merge.id);
 });
+
+it('keeps a member\'s card of any other kind, or with a prepared operation, from the agent on their word',async()=>{
+ const {f,boards,merge}=await scene();
+ const token=bodyFor(f,'boards-job',boards.conversation,'q');
+ const card=(id:string,kind:'setting'|'dangerous'|'command',operation:string|null)=>f.db.insert(s.approvals).values({id,kind,target:id,what:id,why:id,agent:'art',actingFor:'alice',member:'alice',project:null,
+  conversation:boards.conversation,askedFrom:boards.conversation,operation,changeSummary:operation?'Before and after':null,state:'pending',minutes:5,ask:id+'?',ifYes:'Yes.',ifNo:'No.',details:'',askedAt:at(f)}).run();
+ // A household change, as household.propose files one for the member it is about; a setting card with no operation
+ // (no producer files one, but the rule is about the kind); and a command card that names a prepared operation.
+ card('household-change','setting','household.change');card('bare-setting','setting',null);card('dangerous-one','dangerous','household.change');card('prepared-command','command','household.change');
+ const closed=['household-change','bare-setting','dangerous-one','prepared-command'];
+ const listed=(await graphql(f,AGENT(50),{token})).map(row=>row.id);
+ expect(listed).toContain(merge.id);
+ for(const id of closed)expect(listed,id).not.toContain(id);
+ const pending=(await graphql(f,'{ approvals(where:{state:{eq:pending}},limit:50,orderBy:{askedAt:{direction:desc,priority:1}}) { id kind state } }',{token})).map(row=>row.id);
+ for(const id of closed)expect(pending,id).not.toContain(id);
+ // The member and the household's owners read them as before: alice is both.
+ const page=(await graphql(f,PAGE,{cookie:bodyCredentials.memberCookie})).map(row=>row.id);
+ for(const id of closed)expect(page,id).toContain(id);
+});
+
+it('lets a body link a question to a card of its own conversation only, though it reads its member\'s others',async()=>{
+ const f=await bodyFixture(clean);
+ const card=(id:string,conversation:string|null)=>f.db.insert(s.approvals).values({id,kind:'command',target:id,what:id,why:id,agent:'art',actingFor:'alice',member:'alice',project:'pond',
+  conversation,askedFrom:conversation??'terminal',state:'pending',minutes:5,ask:id+'?',ifYes:'Yes.',ifNo:'No.',details:'',askedAt:at(f)}).run();
+ const other=f.root.services.comms!.threads.open({member:'alice',agent:'art',project:'pond',title:'Other'});
+ card('own',f.thread.conversation);card('other-conversation',other.conversation);card('registry',null);
+ // The body (bound to the fixture's job, on alice's word) reads all three under the approval rule.
+ expect((await graphql(f,AGENT(50),{token:bodyCredentials.body})).map(row=>row.id)).toEqual(expect.arrayContaining(['own','other-conversation','registry']));
+ const input=(id:string)=>({summary:'Work',question:{to:'alice',answers:'yes-no',words:'Continue?',waitsOnKind:'approval',waitsOnId:id}});
+ expect((await f.call('digest',input('other-conversation'),'other')).status).toBe(403);
+ expect((await f.call('digest',input('registry'),'registry')).status).toBe(403);
+ expect(f.db.select().from(s.digests).all()).toEqual([]);
+ const own=await f.call('digest',input('own'),'own');
+ expect(own.status,await own.clone().text()).toBe(200);
+ expect(f.db.select().from(s.inbox).where(eq(s.inbox.id,f.db.select().from(s.digests).get()!.inboxItem!)).get()).toMatchObject({waitsOnKind:'approval',waitsOnId:'own'});
+});
