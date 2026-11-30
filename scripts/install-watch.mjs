@@ -1,13 +1,12 @@
 // A user timer runs this process outside the two services that an install restarts.
 import {installEntry} from './install-entry.mjs';
-import Database from 'better-sqlite3';
+import {openInstallStore} from './install-store.mjs';
 import {installCommand} from './install-command.mjs';
 import {access,mkdir,readFile,writeFile,rename} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join,resolve} from 'node:path';
 import {COMMIT} from '../dist/apps/merge-target.js';
-import {dataDatabase} from '../dist/core/data/database.js';
-import {installOwnerPresent,installReviewPresent,reportInstall,waitingInstalls} from '../dist/core/conversations/install-watch.js';
+import * as runningWatch from '../dist/core/conversations/install-watch.js';
 import {readSharedProgram} from '../dist/shared-startup.js';
 import {installFileIdentities,installMergedBuild} from './install-merged-build.mjs';
 
@@ -52,18 +51,19 @@ export async function deferPreparation(directory,now=Date.now()) {
   await save(file,{attempts,notBefore:now+60_000*2**(attempts-1)});
   return true;
 }
-async function reportStopped(db,r,settings,reason) {
+async function reportStopped(db,r,settings,reason,reportInstall) {
   const observed=builds(await observeInstallHosts(settings.adapter,settings.identities));
   reportInstall(db,r,'stopped',reason+' No activation attempted. Builds observed at cancellation: '+observed+'.');
 }
-export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild) {
+export async function processInstall(db,r,settings,pull=readPull,install=installMergedBuild,watch=runningWatch) {
+  const {installOwnerPresent,installReviewPresent,reportInstall,waitingInstalls}=watch;
   if (!installOwnerPresent(db,r)) {
     reportInstall(db,r,'stopped','The asking owner or conversation is unavailable.');
     return;
   }
   const pr=await pull(r.number);
   if (pr.headRefOid!==r.head || pr.baseRefName!=='next' || pr.state==='CLOSED') {
-    await reportStopped(db,r,settings,'The pull request closed or its reviewed head or base changed.');
+    await reportStopped(db,r,settings,'The pull request closed or its reviewed head or base changed.',reportInstall);
     return;
   }
   if (pr.state!=='MERGED') return;
@@ -71,7 +71,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   if (typeof target!=='string'||!COMMIT.test(target)) throw Error('GitHub did not return the merge commit');
   const authorizedReview=()=>typeof pr.mergedAt==='string' && installReviewPresent(db,r,new Date().toISOString(),pr.mergedAt);
   if (!authorizedReview()) {
-    await reportStopped(db,r,settings,'The reviewed head no longer has its pre-merge allowance.');
+    await reportStopped(db,r,settings,'The reviewed head no longer has its pre-merge allowance.',reportInstall);
     return;
   }
   const evidenceDirectory=join(settings.state,r.id);
@@ -100,21 +100,32 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
     // A journal write failure leaves the watch open; activation has its own crash marker.
     await save(receipt,result);
   }
-  reportInstall(db,r,result.status,`Install of #${r.number} at ${target}: ${result.status}. Before: ${builds(result.before)}. After: ${builds(result.after)}.`);
+  const store=settings.openStore?await settings.openStore():{db,watch,close(){}};
+  try{store.watch.reportInstall(store.db,r,result.status,`Install of #${r.number} at ${target}: ${result.status}. Before: ${builds(result.before)}. After: ${builds(result.after)}.`);}finally{store.close();}
 }
 
 async function main() {
   const {LOOM_INSTALL_HOME:home,LOOM_INSTALL_REPOSITORY:repository,LOOM_INSTALL_ADAPTER:adapter=fileURLToPath(new URL('./install-host.mjs',import.meta.url)),STATE_DIRECTORY:state}=process.env;
   if (![home,repository,adapter,state].every(p=>p && p===resolve(p))) throw Error('The install service needs absolute home, repository, adapter, and state paths');
-  const {database}=readSharedProgram(join(home,'program.json'));
-  const identities=installFileIdentities(home,database);
-  const client=new Database(database,{fileMustExist:true});
-  try {
-    const db=dataDatabase(client);
-    for (const r of waitingInstalls(db)) {
-      try {await processInstall(db,r,{home,repository,adapter,state,identities});}
-      catch(error){console.error('Install watch will retry',r.id,error.name);}
-    }
-  } finally {client.close();}
+  const {database:databasePath}=readSharedProgram(join(home,'program.json'));
+  const identities=installFileIdentities(home,databasePath);
+  const releaseRoot=process.env.LOOM_INSTALL_HOUSEHOLD_ROOT;
+  if(!releaseRoot||releaseRoot!==resolve(releaseRoot))throw Error('An absolute staged household release root is required');
+  const databaseId=identities.LOOM_INSTALL_DATABASE_ID;
+  const openStore=()=>openInstallStore({state,releaseRoot,databasePath,databaseId});
+  const initial=await openStore();
+  let ids;
+  try{ids=initial.watch.waitingInstalls(initial.db).map(r=>r.id);}finally{initial.close();}
+  for(const id of ids){
+    const store=await openStore();
+    try{
+      const request=store.watch.waitingInstalls(store.db).find(r=>r.id===id);
+      if(request){
+        const {installMergedBuild:install}=await store.installer();
+        await processInstall(store.db,request,{home,repository,adapter,state,releaseRoot,identities,openStore},readPull,install,store.watch);
+      }
+    }catch(error){console.error('Install watch will retry',id,error.name);}
+    finally{store.close();}
+  }
 }
 if (installEntry(import.meta.filename)) await main();

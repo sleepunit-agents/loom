@@ -8,6 +8,7 @@ import {mkdtemp, rm, readFile} from 'node:fs/promises';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
 import {withInstallDrain} from './install-drain.mjs';
+import {migrationStorePorts} from './install-store.mjs';
 import {createMigrationPorts} from './install-migration.mjs';
 
 const sha=value=>typeof value==='string' && /^[0-9a-f]{40}$/.test(value);
@@ -209,10 +210,12 @@ export async function installMergedBuild(options){
   const directory=await mkdtemp(join(tmpdir(),'loom-install-'));
   const checkout=join(directory,'checkout');
   try{
+    const portOptions={...options,databasePath,databaseId:ids.LOOM_INSTALL_DATABASE_ID};
+    const migration=createMigrationPorts(portOptions);
     return await performInstall({target,checkout,host:hostPorts(adapter,databasePath,ids),
       stillAuthorized:options.stillAuthorized,validate:async()=>{checkIds();await validateTargetProgram(checkout,home,databasePath);checkIds();},
       prepare:before=>checkoutTarget(repository,target,checkout,before),
-      migration:createMigrationPorts({...options,databasePath,databaseId:ids.LOOM_INSTALL_DATABASE_ID}),
+      migration:migrationStorePorts(portOptions,migration),
       drain:run=>withInstallDrain(databasePath,{timeoutMs:drainTimeoutMs},run),
       mark:()=>{
         checkIds();
