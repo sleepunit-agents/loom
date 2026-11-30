@@ -23,14 +23,14 @@ function example(schema=1) {
     cached:()=>null,
     apply:vi.fn(),
     rehearse:vi.fn(async()=>({from:1,to:schema})),
-    authorize:vi.fn(async()=>'allowed'),
+    authorize:vi.fn(async({reserve}:{reserve?:()=>void})=>{if(reserve){reserve();events.push('spend');}return 'allowed';}),
     failed:vi.fn(async()=>{}),
   };
   const stillAuthorized=vi.fn(()=>true),validate=vi.fn(async()=>{});
   const run=()=>performInstall({target,checkout,host,migration,validate,stillAuthorized,
     prepare:async()=>{events.push('prepare');return schema;},
     drain:async(install:(l:typeof lease)=>Promise<unknown>)=>{gated=true;try{return await install(lease);}finally{gated=false;}},
-    mark:async()=>{events.push('record');},
+    mark:()=>{events.push('record');},unmark:()=>{events.push('unmark');},
   });
   return {old,target,before,state,host,migration,events,run,stillAuthorized,validate,lease};
 }
@@ -61,7 +61,7 @@ it('restarts an unchanged household after a failed migration and refers recovery
   expect((await x.run()).status).toBe('owner-required');expect(x.migration.failed).toHaveBeenCalledOnce();expect(x.host.rollback).toHaveBeenCalledExactlyOnceWith('household',old);
 });
 it('refuses changed installed state after acquiring the gate',async()=>{
-  const x=example();x.host.inspect.mockResolvedValueOnce(x.before).mockResolvedValueOnce(x.before).mockResolvedValueOnce({...x.before,one:'c'.repeat(40)});
+  const x=example();x.host.inspect.mockResolvedValueOnce(x.before).mockResolvedValueOnce({...x.before,one:'c'.repeat(40)});
   await expect(x.run()).rejects.toThrow('changed');expect(x.host.activate).not.toHaveBeenCalled();
 });
 it('polls an existing card without repeating the build or backup',async()=>{
@@ -119,4 +119,18 @@ it('keeps admission closed if a migration fails or code rollback cannot be verif
   await expect(code.run()).rejects.toThrow('rollback');
   expect(code.lease.beginMutation).toHaveBeenCalledOnce();
   expect(code.lease.verified).not.toHaveBeenCalled();
+});
+
+it('reserves the drain and persists intent before spending the migration Allow',async()=>{
+  const x=example(2);
+  x.lease.beginMutation.mockImplementation(()=>{throw Error('Deadline elapsed');});
+  await expect(x.run()).rejects.toThrow('Deadline elapsed');
+  expect(x.events).not.toContain('record');expect(x.events).not.toContain('spend');
+  expect(x.host.quiesce).not.toHaveBeenCalled();
+});
+it('never issues a competing rollback after a lost activation response',async()=>{
+  const x=example();
+  x.host.activate.mockRejectedValueOnce(Object.assign(Error('transport lost'),{code:'INSTALL_UNCERTAIN'}));
+  expect((await x.run()).status).toBe('owner-required');
+  expect(x.host.rollback).not.toHaveBeenCalled();expect(x.lease.verified).not.toHaveBeenCalled();
 });

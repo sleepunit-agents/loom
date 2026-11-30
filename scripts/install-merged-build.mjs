@@ -1,30 +1,24 @@
 // Run outside both services. Only the merge SHA comes from the request; executable,
 // repository, program home and evidence directory are host service configuration.
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
+import {installCommand} from './install-command.mjs';
+import {closeSync,fsyncSync,openSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {isAbsolute, join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtemp, rm, open, readFile} from 'node:fs/promises';
+import {mkdtemp, rm, readFile} from 'node:fs/promises';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
 import {withInstallDrain} from './install-drain.mjs';
 import {createMigrationPorts} from './install-migration.mjs';
 
-const execute=promisify(execFile);
 const sha=value=>typeof value==='string' && /^[0-9a-f]{40}$/.test(value);
 const hosts=['household','one'];
 
-async function command(file,args,cwd){
-  try{
-    const {stdout}=await execute(file,args,{cwd,maxBuffer:16*1024*1024,encoding:'utf8'});
-    return stdout.trim();
-  }catch{throw Error(`Install command failed: ${file.split('/').pop()} ${args[0]??''}`);}
+const command=(file,args,cwd)=>installCommand(file,args,{cwd,timeoutMs:file==='npm'?900_000:120_000});
+function fileId(path){
+  const {dev,ino}=statSync(path,{bigint:true});
+  return dev+':'+ino;
 }
 
-export async function requireSquashCommit(git,target) {
-  const [commit,...parents]=(await git('rev-list','--parents','-n','1',target)).split(/\s+/);
-  if(commit!==target || parents.length!==1 || !sha(parents[0]))throw Error('Expected a single-parent squash commit on next');
-}
 async function checkoutTarget(repository,target,checkout,before){
   const remote=await command('git',['remote','get-url','origin'],repository);
   await command('git',['clone','--no-local','--no-checkout','--single-branch','--branch','next','--',remote,checkout]);
@@ -55,14 +49,16 @@ function databaseSchema(databasePath,verify){
   }finally{db.close();}
 }
 
-function hostPorts(adapter,databasePath){
-  const call=(...args)=>command(adapter,args);
+function hostPorts(adapter,databasePath,ids){
+  const call=(action,...args)=>installCommand(adapter,[action,...args],{
+    env:{...process.env,...ids},timeoutMs:action==='stage'?900_000:120_000,
+  });
   return {
     async backup(){
       const unit='art-loom-new-backup.service';
       const property=name=>command('systemctl',['--user','show',unit,'--property='+name,'--value']);
       const previous=await property('ExecMainStartTimestampMonotonic');
-      await command('systemctl',['--user','start',unit]);
+      await installCommand('systemctl',['--user','start',unit],{timeoutMs:900_000});
       const started=await property('ExecMainStartTimestampMonotonic');
       if(!/^[1-9][0-9]*$/.test(started) || started===previous || await property('Result')!=='success' || await property('ExecMainStatus')!=='0')throw Error('A fresh successful household backup could not be verified');
     },
@@ -88,16 +84,15 @@ function validState(state){
 }
 function matches(a,b){return a.household===b.household && a.one===b.one && a.schema===b.schema;}
 
-export async function performInstall({target,checkout,host,prepare,validate,migration,drain,mark,stillAuthorized}){
+export async function performInstall({target,checkout,host,prepare,validate,migration,drain,mark,unmark,stillAuthorized}){
   if(!sha(target))throw Error('Expected a full merge commit');
-  const before=validState(await host.inspect(false));
+  const before=validState(await host.inspect(true));
   const cached=migration.cached({target,before});
   if(cached){
     const answer=await migration.authorize({target,before,evidence:cached,spend:false});
     if(answer==='pending'||answer==='denied')return {status:answer,before,after:before};
     if(answer!=='allowed')throw Error('Owner decision unavailable');
   }
-  if(!matches(before,await host.inspect(true)))throw Error('Installed build changed before backup');
   await host.backup();
   const schema=await prepare(before);
   if(!Number.isSafeInteger(schema)||schema<before.schema)throw Error('Target schema cannot be installed');
@@ -119,15 +114,30 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
     if(!matches(before,await host.inspect(true)))throw Error('Installed build changed while preparing');
     await validate();
     if(stillAuthorized()!==true)return finish('stopped',before);
-    lease.checkDeadline();
-    if(migrating && await migration.authorize({target,before,evidence,spend:true})!=='allowed')throw Error('Migration approval could not be spent');
+    let reserved=false;
+    const reserve=()=>{
+      if(stillAuthorized()!==true)throw Object.assign(Error('Install authority changed before activation'),{code:'INSTALL_STOPPED'});
+      lease.beginMutation();
+      try{mark();reserved=true;}catch(error){lease.verified();throw error;}
+    };
+    try{
+      if(migrating){
+        const decision=await migration.authorize({target,before,evidence,spend:true,reserve});
+        if(decision!=='allowed'){
+          if(reserved){unmark();lease.verified();}
+          return finish('denied',before);
+        }
+        if(!reserved)throw Error('Migration authority was not reserved');
+      }else reserve();
+    }catch(error){
+      if(error.code==='INSTALL_STOPPED')return finish('stopped',before);
+      throw error;
+    }
     const attempted=[];
-    await mark();
-    if(stillAuthorized()!==true)return finish('stopped',before);
-    lease.beginMutation();
     try{
       if(migrating){
         await host.quiesce(before.household);
+        await validate();
         await migration.apply({target,checkout,before,evidence});
       }
       for(const name of hosts){
@@ -140,6 +150,10 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       lease.verified();
       return finish('installed',after);
     }catch(error){
+      if(error.code==='INSTALL_UNCERTAIN'){
+        if(migrating)await migration.failed({target,before,evidence});
+        return finish('owner-required',await host.inspect(false).catch(()=>null));
+      }
       if(migrating){
         // If the live transaction never committed and neither pointer moved, the
         // old household service can start again. Admission stays closed for review.
@@ -153,7 +167,7 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
       // Even a failed activation may have switched code. Restore every affected host.
       const failures=[];
       for(const name of attempted.reverse()){
-        try{await host.rollback(name,before[name]);}catch(problem){failures.push(problem);}
+        try{await host.rollback(name,before[name]);}catch(problem){if(problem.code==='INSTALL_UNCERTAIN')throw problem;failures.push(problem);}
       }
       const after=await host.inspect(true);
       if(failures.length || !matches(before,after))throw Error('Code rollback could not be verified',{cause:error});
@@ -169,6 +183,11 @@ export async function installMergedBuild(options){
   if(typeof options.stillAuthorized!=='function')throw Error('A live owner and install watch are required');
   const {readSharedProgram}=await import('../dist/shared-startup.js');
   const {database:databasePath}=readSharedProgram(join(home,'program.json'));
+  const paths={LOOM_INSTALL_DATABASE_ID:databasePath,LOOM_INSTALL_PROGRAM_ID:join(home,'program.json'),LOOM_INSTALL_HOME_ID:home};
+  const ids=Object.fromEntries(Object.entries(paths).map(([key,path])=>[key,fileId(path)]));
+  const checkIds=()=>{
+    for(const [key,path] of Object.entries(paths))if(fileId(path)!==ids[key])throw Error('Installed household identity changed');
+  };
   const marker=join(evidenceDirectory,'install-started');
   // A daemon/process crash may have switched just one host or applied a migration.
   // Never reinterpret that intermediate state as a fresh code-only deployment.
@@ -177,12 +196,21 @@ export async function installMergedBuild(options){
   const directory=await mkdtemp(join(tmpdir(),'loom-install-'));
   const checkout=join(directory,'checkout');
   try{
-    return await performInstall({target,checkout,host:hostPorts(adapter,databasePath),
-      stillAuthorized:options.stillAuthorized,validate:()=>validateTargetProgram(checkout,home,databasePath),
+    return await performInstall({target,checkout,host:hostPorts(adapter,databasePath,ids),
+      stillAuthorized:options.stillAuthorized,validate:async()=>{checkIds();await validateTargetProgram(checkout,home,databasePath);checkIds();},
       prepare:before=>checkoutTarget(repository,target,checkout,before),
-      migration:createMigrationPorts({...options,databasePath}),
+      migration:createMigrationPorts({...options,databasePath,databaseId:ids.LOOM_INSTALL_DATABASE_ID}),
       drain:run=>withInstallDrain(databasePath,{timeoutMs:drainTimeoutMs},run),
-      mark:async()=>{const file=await open(marker,'wx',0o600);try{await file.writeFile(target+'\n');await file.sync();}finally{await file.close();}},
+      mark:()=>{
+        checkIds();
+        const fd=openSync(marker,'wx',0o600);
+        try{writeFileSync(fd,target+'\n');fsyncSync(fd);}catch(error){unlinkSync(marker);throw error;}finally{closeSync(fd);}
+        try{
+          const parent=openSync(evidenceDirectory,'r');
+          try{fsyncSync(parent);}finally{closeSync(parent);}
+        }catch(error){unlinkSync(marker);throw error;}
+      },
+      unmark:()=>unlinkSync(marker),
     });
   }finally{await rm(directory,{recursive:true,force:true});}
 }
