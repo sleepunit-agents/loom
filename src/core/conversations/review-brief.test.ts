@@ -71,3 +71,20 @@ it('counts expiry notices and multiline quoting toward the referee payload limit
   expect(expired[0].length).toBeLessThan(REFEREE_PAYLOAD_MAX);
   expect(() => refereeBrief({ ...refereeInput, findings: [], notes: new Map(), expired })).toThrow(RefereePayloadTooLarge);
 });
+
+it('tells a reviewer CLEAR is expected when nothing material is wrong, and that a pre-existing issue never blocks (t-2483)', () => {
+  const brief = reviewBrief({ role, target, contract: 'Check t-17.' });
+  expect(brief).toContain('CLEAR is the expected answer when nothing material is wrong with the change.');
+  expect(brief).toContain('Say in each finding whether this change introduced it or it was already there before (pre-existing).');
+  expect(brief).toContain('A pre-existing issue is NIT or MINOR at most, whatever its weight, and never blocks');
+  // Loom's framing, after the quoted contract, with the answer rule, which stays last.
+  expect(brief.indexOf('CLEAR is the expected answer')).toBeGreaterThan(brief.indexOf('| Check t-17.'));
+  expect(brief.split('\n').at(-1)).toContain('exactly `VERDICT: CLEAR` or `VERDICT: BLOCKING`');
+});
+
+it('tells a referee that unrelated new findings each round are churn, and to weigh each as real and introduced (t-2483)', () => {
+  const brief = refereeBrief({ ...refereeInput, findings: [finding(1)], notes: new Map() });
+  expect(brief).toContain('A reviewer that raises new findings in unrelated places each round is evidence of churn, a reviewer primed to always find something, not evidence that the change is broken.');
+  expect(brief).toContain('is it real, and did this change introduce it?');
+  expect(brief).toContain('- MUST-FIX: a real defect, introduced or made worse by this change,');
+});
