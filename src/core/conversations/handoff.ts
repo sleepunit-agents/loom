@@ -1,6 +1,6 @@
 import { contractDeadline, openReviewContract, sealReviewContract } from './review-contract.js';
 import { prepareLegacyReviewRelease, reviewEvidence } from './review-evidence.js';
-import { prepareJobTrace } from './job-trace.js';
+import { prepareJobTrace, SESSION_NOTE_RECEIPT } from './job-trace.js';
 import type { Viewer } from '../../policy.js';
 import {lastChangeAnswer,loopStopCard} from '../../apps/approval-answer.js';
 import {slug} from '../../slug.js';
@@ -181,7 +181,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!job)throw new OperationError('conflict','That session has ended');
    const member=ctx.viewer.kind==='member',from=member?ctx.viewer.id:child.agent;
    const words='Quoted note from '+(member?'member ':'coordinator ')+from+':\n'+JSON.stringify(input.words);
-   const sourceId='session-note:'+randomUUID();
+   const sourceId=SESSION_NOTE_RECEIPT+randomUUID();
    const sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db));
    const trace=await prepareJobTrace(service,child,job.id,{clientId:sourceId,tool:'Session note',cardState:'done',words});
    return {job:job.id,sourceId,sealed,trace};

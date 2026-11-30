@@ -1,6 +1,6 @@
 import { agentPostEdit, prepareAgentPost } from './agent-posts.js';
 import { prepareFrozenAnswer, prepareReviewResult } from './review-result.js';
-import { prepareJobTrace, TRACE_KINDS } from './job-trace.js';
+import { prepareJobTrace, SESSION_NOTE_RECEIPT, TRACE_KINDS } from './job-trace.js';
 import { frozenReview, reviewSession, reviewThread } from './review-place.js';
 import { threadTitle } from './title.js';
 /** Job-body producers for a thread's encrypted output and reported state. */
@@ -74,8 +74,10 @@ export function registerConversationBodyOutput(operations:Operations,service:Com
     // sealed in frozen_review_results while the job runs and, once filed, is in the sealed reply to the asking thread
     // (review-result.ts). The body program sends none (body-program.ts); one sent anyway is refused here.
     // A note sent to the session is written by the server alone (handoff.ts, conversation.sessionNote) under a receipt
-    // starting `session-note:`, and the page draws such a step as the sender's message: a body may not use one.
-    if(input.clientId.startsWith('session-note:'))throw new OperationError('invalid','A step\'s receipt may not start with session-note:, which loom keeps for notes sent to the session');
+    // starting `session-note:`: a body may not use one. (The page does not trust the receipt either: job-trace.ts
+    // proves a note from its inbox item. The body program's own fixed receipts, session-fresh, session-unkept and
+    // session-text-full, come through this door and are taken as any step: the page draws them as tool steps.)
+    if(input.clientId.startsWith(SESSION_NOTE_RECEIPT))throw new OperationError('invalid','A step\'s receipt may not start with session-note:, which loom keeps for notes sent to the session');
     if(input.stepKind&&input.stepKind!=='tool'&&frozenReview(child.cv))throw new OperationError('invalid','A frozen review\'s session keeps no words or reasoning: its answer is filed with its result');
     const save=await prepareJobTrace(service,child.cv,child.job.id,{clientId:input.clientId,words:input.words,tool:input.tool,cardState:input.cardState,kind:input.stepKind});
     return ()=>{

@@ -181,16 +181,15 @@ const sessionData = (state: string, over: { queued?: number; detail?: object; ve
 /** A session that said things as it worked (schema 55): its own words and readable reasoning between its tool calls,
  * in the order they came. Each entry is a step as above, or `[kind, words, minutes ago]` for one of the agent's own. */
 type Spoken = ['words' | 'reasoning', string, number];
-/** Loom's own steps in a session: a note the member sent it as it worked (`conversation.sessionNote`), and loom's line. */
-type Loom = ['note' | 'mark', string, number];
+/** A note the member sent the session as it worked (`conversation.sessionNote`), as the server reads it back. */
+type Loom = ['note', string, number];
 const talkFrom = (items: (Said | Spoken | Loom)[]): TraceStep[] => items.map((item, n) => item.length === 3
-  ? item[0] === 'note' || item[0] === 'mark'
-    ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'note' ? 'Session note' : 'Session', cardState: 'done', kind: 'tool', clientId: item[0] === 'note' ? `${sessionJob}:session-note:${n + 1}` : `${sessionJob}:session-fresh`,
-        words: item[0] === 'note' ? 'Quoted note from member sam:\n' + JSON.stringify(item[1]) : item[1] }
+  ? item[0] === 'note'
+    ? { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: 'Session note', cardState: 'done', kind: 'tool', clientId: `${sessionJob}:session-note:${n + 1}`,
+        words: 'Quoted note from member sam:\n' + JSON.stringify(item[1]), noteFrom: 'sam' }
     : { seq: n + 1, job: sessionJob, at: ago(item[2]), tool: item[0] === 'words' ? 'Words' : 'Reasoning', cardState: 'done', words: item[1], kind: item[0], clientId: `${sessionJob}:${item[0] === 'words' ? 'say' : 'think'}.${n + 1}` }
   : { ...stepsFrom([item])[0], seq: n + 1, kind: 'tool', clientId: `${sessionJob}:pair.${hex(item[0])}.${item[1] ? hex(item[1]) : '-'}.${n + 1}` });
 const talkSaid: (Said | Spoken | Loom)[] = [
-  ['mark', 'Started fresh: loom handed this job no session to continue.', 46],
   ['reasoning', 'The survey is the source of truth for lengths; last winter’s note settles the spacing. Read the plan first, then measure, then price.', 46],
   ['words', 'I’ll start from the current plan and the survey, then work out the posts before pricing anything.', 46],
   ...said.slice(0, 8),

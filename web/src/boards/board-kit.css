@@ -248,7 +248,7 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
    scrolls on its own and keeps the newest in view. */
 /* It is read as the thread's own pane is (pair/screen.css, .pair-chat-body): its own surface, the asker's bubbles
    filled and edged, the agent's words in the foreground colour at the chat's size, each speaker's turn apart from the
-   next, tool steps quiet between them, and loom's own lines centred. Both looks come from the page's colours. */
+   next, and tool steps quiet between them. Both looks come from the page's colours. */
 .board-session-talk { --secondary: light-dark(#dfe3e1, #3b4048); --border: light-dark(#c3c8c6, #555c66); --input: var(--border);
   display: flex; flex-direction: column; gap: var(--bk-5); font-size: var(--bk-md); line-height: 1.55; color: var(--foreground); }
 .board-session-talk[data-scroll] { max-height: 36rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent;
@@ -265,7 +265,6 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-session-talk [data-slot='trace-line'] { font-size: var(--bk-sm); }
 .board-session-talk [data-slot='trace-collapsible-content-inner'] > .board-steps { margin-top: 0; }
 .board-session-run[data-folded='false'] > .board-steps { margin-inline-start: calc(-1 * var(--bk-0)); }
-.board-session-marker { margin: 0 auto; max-width: 34rem; font-size: var(--bk-xs); }
 .board-step-code { min-width: 0; }
 .board-step-code [data-slot='code-block'] { background: var(--card); }
 .board-step-code [data-slot='code-block-content'] { font-size: var(--bk-xs); line-height: 1.5; }

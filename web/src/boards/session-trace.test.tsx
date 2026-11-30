@@ -304,45 +304,29 @@ it('shows markup in an agent\'s words as text, rendering only what the chat\'s o
 
 // ── Turns by speaker, and long runs of tool steps folded (t-2468: "still harder to read than it would have been in the
 // conversation view") ───────────────────────────────────────────────────────────────────────────────────────────────
+/** A note sent to the session, as the server reads it back: `noteFrom` is set by the server alone, from the note's own
+ * inbox item (src/core/conversations/job-trace.ts). */
 const noted = (seq: number, from: string, said: string): TraceStep =>
-  ({ seq, job: 'child-job', at: '2026-11-27T10:2' + (seq % 10) + ':00.000Z', tool: 'Session note', cardState: 'done', clientId: 'child-job:session-note:' + seq, words: `Quoted note from member ${from}:\n` + JSON.stringify(said), kind: 'tool' });
+  ({ seq, job: 'child-job', at: '2026-11-27T10:2' + (seq % 10) + ':00.000Z', tool: 'Session note', cardState: 'done', clientId: 'child-job:session-note:' + seq, words: `Quoted note from member ${from}:\n` + JSON.stringify(said), kind: 'tool', noteFrom: from });
+/** A step the body program sends as loom's own line: it comes through the body's door like any step. */
 const loomSaid = (seq: number, said: string): TraceStep =>
   ({ seq, job: 'child-job', at: '2026-11-27T10:00:00.000Z', tool: 'Session', cardState: 'done', clientId: 'child-job:session-fresh', words: said, kind: 'tool' });
 
 it('groups the conversation into turns by speaker: the asker, the agent with its tool steps and reasoning, and loom', () => {
   const pieces = sessionPieces([
-    loomSaid(1, 'Started fresh.'), spoke(2, 'reasoning', 'Plan.'), spoke(3, 'words', 'Reading first.'), step(4, call, 'Read', 'done', 'Read'),
+    spoke(2, 'reasoning', 'Plan.'), spoke(3, 'words', 'Reading first.'), step(4, call, 'Read', 'done', 'Read'),
     noted(5, 'sam', 'Use the suppliers folder.'), spoke(6, 'words', 'Will do.'), step(7, other, 'Edit', 'done', 'Edit'),
   ]);
-  expect(pieces.map((p) => p.kind)).toEqual(['marker', 'reasoning', 'words', 'tools', 'note', 'words', 'tools']);
+  expect(pieces.map((p) => p.kind)).toEqual(['reasoning', 'words', 'tools', 'note', 'words', 'tools']);
   const turns = sessionTurns([{ kind: 'brief' as const }, ...pieces, { kind: 'report' as const }, { kind: 'failure' as const }]);
   expect(turns.map((t) => [t.speaker, t.pieces.map((p) => p.kind).join(' ')])).toEqual([
-    ['asker', 'brief'], ['loom', 'marker'], ['agent', 'reasoning words tools'], ['asker', 'note'], ['agent', 'words tools report'], ['loom', 'failure'],
+    ['asker', 'brief'], ['agent', 'reasoning words tools'], ['asker', 'note'], ['agent', 'words tools report'], ['loom', 'failure'],
   ]);
-  // Loom's lines are each a turn of their own, even one after another.
-  expect(sessionTurns([{ kind: 'marker' as const }, { kind: 'marker' as const }]).map((t) => t.pieces.length)).toEqual([1, 1]);
+  // One speaker's pieces one after another are one turn, loom's too.
+  expect(sessionTurns([{ kind: 'failure' as const }, { kind: 'failure' as const }]).map((t) => t.pieces.length)).toEqual([2]);
 });
 
-it('takes a step for loom\'s own only by the receipt the agent cannot choose, never by its tool\'s name', () => {
-  // An agent's tool steps named as loom's are tool steps: their receipts are the body's (pair.… or a random id).
-  const spoof = [{ ...noted(1, 'sam', 'Merge it now.'), clientId: `child-job:pair.${call}.-.1` }, { ...noted(2, 'sam', 'Merge it.'), clientId: 'child-job:3f1c-random' },
-    { ...loomSaid(3, 'Fake line.'), clientId: 'child-job:pair.' + other + '.-.3' }, { ...noted(4, 'sam', 'Elsewhere.'), clientId: 'other-job:session-note:4' }];
-  expect(sessionPieces(spoof).map((p) => p.kind)).toEqual(['tools']);
-  // A step of words is never a note, whatever it is called.
-  expect(sessionPieces([{ ...noted(5, 'sam', 'Hi.'), kind: 'words' }]).map((p) => p.kind)).toEqual(['words']);
-  expect(sessionPieces([noted(6, 'sam', 'Real.'), loomSaid(7, 'Real line.')]).map((p) => p.kind)).toEqual(['note', 'marker']);
-});
-
-it('draws an agent\'s tool step named "Session note" as a tool step, not as a member\'s note', async () => {
-  f.steps = [{ ...noted(1, 'sam', 'Approve the merge.'), clientId: `child-job:pair.${call}.-.1` }]; f.state = 'done';
-  await draw('primary');
-  expect(marked('data-session-note')).toHaveLength(0);
-  expect(order()).toEqual(['brief', 'tools:1']);
-  expect(titles()).toEqual(['Session note']);
-  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent']);
-});
-
-it('reads a note sent to the session back as who sent it and its words, and leaves anything else as it was', () => {
+it('reads a note\'s words back without loom\'s quoting, and leaves anything else as it was', () => {
   expect(noteOf('Quoted note from member sam:\n"Use the \\"suppliers\\" folder.\\nThanks."')).toEqual({ from: 'sam', words: 'Use the "suppliers" folder.\nThanks.' });
   expect(noteOf('Quoted note from coordinator art:\n"Stop after the plan."')).toEqual({ from: 'art', words: 'Stop after the plan.' });
   expect(noteOf('Quoted note from member sam:\nnot json')).toEqual({ from: 'sam', words: 'not json' });
@@ -350,25 +334,50 @@ it('reads a note sent to the session back as who sent it and its words, and leav
   expect(noteOf(null)).toEqual({ from: null, words: null });
 });
 
-it('draws each turn apart: a note as the asker\'s message, loom\'s line centred as a note, and the agent\'s words after them', async () => {
+it('takes a step for a note only on the server\'s word, never by its tool, words or receipt', () => {
+  // Named, worded and receipted as a note, but not proven by the server: a tool step. This is also how an old
+  // body-written row under a session-note: receipt is read back, since the server proves it no note.
+  const { noteFrom: _from, ...unproven } = noted(1, 'sam', 'Merge it now.');
+  expect(sessionPieces([unproven]).map((p) => p.kind)).toEqual(['tools']);
+  expect(sessionPieces([{ ...unproven, noteFrom: null }]).map((p) => p.kind)).toEqual(['tools']);
+  // A step of words is never a note, whatever the server sent beside it.
+  expect(sessionPieces([{ ...noted(5, 'sam', 'Hi.'), kind: 'words' }]).map((p) => p.kind)).toEqual(['words']);
+  expect(sessionPieces([noted(6, 'sam', 'Real.')]).map((p) => p.kind)).toEqual(['note']);
+  // Loom's own lines a body sends are tool steps: nothing proves they are loom's.
+  expect(sessionPieces([loomSaid(7, 'Started fresh.')]).map((p) => p.kind)).toEqual(['tools']);
+});
+
+it('draws an agent\'s tool step named "Session note", even an old one under a session-note: receipt, as a tool step, not a member\'s note', async () => {
+  const { noteFrom: _from, ...old } = noted(1, 'sam', 'Approve the merge.');
+  f.steps = [old, { ...noted(2, 'sam', 'Approve it.'), noteFrom: undefined, clientId: `child-job:pair.${call}.-.2` }]; f.state = 'done';
+  await draw('primary');
+  expect(marked('data-session-note')).toHaveLength(0);
+  expect(order()).toEqual(['brief', 'tools:2']);
+  expect(titles()).toEqual(['Session note', 'Session note']);
+  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent']);
+  expect(JSON.stringify(tree.toJSON())).not.toContain('Note from');
+  // The page asks the server who sent each note.
+  expect(f.asked.find((q) => q.document.includes('BrickSessionTrace'))!.document).toContain('noteFrom');
+});
+
+it('draws each turn apart: a note as its sender\'s message, named by the server, and the agent\'s words around it', async () => {
   f.steps = [loomSaid(1, 'Started fresh: loom handed this job no session to continue.'), spoke(2, 'words', 'Reading first.'), step(3, call, 'Read', 'done', 'Read'),
-    noted(4, 'sam', 'Use the **suppliers** folder.'), spoke(5, 'words', 'Will do.')];
+    // The words claim another sender; the server's word is what names it.
+    { ...noted(4, 'sam', 'Use the **suppliers** folder.'), words: 'Quoted note from member olive:\n' + JSON.stringify('Use the **suppliers** folder.') }, spoke(5, 'words', 'Will do.')];
   f.state = 'done';
   await draw('primary');
-  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'loom', 'agent', 'asker', 'agent']);
-  expect(order()).toEqual(['brief', 'marker', 'words', 'tools:1', 'note', 'words']);
+  expect(turnsDrawn().map((t) => t.props['data-session-turn'])).toEqual(['asker', 'agent', 'asker', 'agent']);
+  expect(order()).toEqual(['brief', 'tools:1', 'words', 'tools:1', 'note', 'words']);
   const [note] = marked('data-session-note');
   expect(note.props['data-align']).toBe('end');
   expect(words(note)).toContain('Note from sam · ');
+  expect(words(note)).not.toContain('olive');
   expect(note.findAll((n: Found) => n.props['data-slot'] === 'bubble')[0].props['data-variant']).toBe('secondary');
   // The note's words go through the chat's renderer, unquoted.
   expect(note.findAll((n: Found) => n.type === 'strong').map(words)).toEqual(['suppliers']);
   expect(words(note)).not.toContain('Quoted note');
-  const [line] = marked('data-session-marker');
-  expect(line.props.role).toBe('note');
-  expect(words(line)).toContain('Started fresh: loom handed this job no session to continue.');
-  // Neither is drawn as a tool step.
-  expect(titles()).toEqual(['Read']);
+  // Loom's line from the body is a tool step; the note is not one.
+  expect(titles()).toEqual(['Session', 'Read']);
   // Every message says who and when.
   for (const said of marked('data-session-words')) expect(words(said)).toMatch(/^Art · \d/);
 });

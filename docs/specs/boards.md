@@ -1400,15 +1400,17 @@ did; the compact form is unchanged.
 still harder to read than it would have been in the conversation view"). The log is drawn as the thread's own pane
 is: on a surface of its own, in the chat's size, the agent's words in the foreground colour, the asker's bubbles
 filled and edged. It is drawn in turns, one speaker's each (`sessionTurns`): the asker (the brief, and a note sent to
-the session while it worked), the agent (its words, reasoning, tool steps and report), and loom (its own line, and
-why the session failed), each turn set apart from the next. Every message says who and when. A step loom itself
-writes is no tool step: a note (`conversation.sessionNote`, tool `Session note`) is the asker's message, headed
-"Note from" its sender and holding the note's own words without loom's quoting; loom's line (tool `Session`: that the
-job started fresh, that its words were cut off) is a quiet centred marker as the thread draws a wake
-(`pair/wake-marker.tsx`). Either ends a run of tool steps. A step is taken for one of loom's only by its receipt, which the agent
-cannot choose, never by its tool's name: a note's is the server's `session-note:…` (the body's door refuses a step
-under such a receipt), loom's line's is one of the body program's fixed `session-fresh`, `session-unkept` and
-`session-text-full`. An agent's tool step with either name is drawn as the tool step it is. A run of fewer than three tool steps (`FOLD_AT`) is drawn as
+the session while it worked), the agent (its words, reasoning, tool steps and report), and loom (why the session
+failed), each turn set apart from the next. Every message says who and when. A note (`conversation.sessionNote`) is
+the asker's message, headed "Note from" its sender and holding the note's own words without loom's quoting, and ends a
+run of tool steps. Who sent a note, and that a step is one at all, is the server's word alone: `sessionTrace` gives
+`noteFrom` (and `noteFromKind`, `person` or `agent`) for a step only where the note's own inbox item proves it (an item
+of the session from that operation, source `handoff`, under the step's `session-note:` receipt, and the step the
+first of the session kept under that receipt), and null for every other step. Nothing a body can write proves one: a
+step's tool, words and receipt do not, and the body's door refuses a `session-note:` receipt (a step a body stored
+under one before 2026-11-30 is read as the tool step it is). The body program's own lines (tool `Session`: that the job
+started fresh, that its session was not kept, that its words were cut off) come through the body's door like any step,
+so nothing proves them loom's; they are drawn as tool steps. A run of fewer than three tool steps (`FOLD_AT`) is drawn as
 its steps; a longer one is one "N tool steps" line with the chat's tool icon, how many failed and when the first was,
 that opens in place. Each step carries the chat's icon for its kind (terminal, subagent, tool) in the colour of where
 it stands, and a command or an output opens in the chat's code block (`pair/ui/code-block.tsx`) with its copy button,
