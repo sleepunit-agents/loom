@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {hostTimeouts} from './install-host-command.mjs';
 import {installEntry} from './install-entry.mjs';
 import {spawn} from 'node:child_process';
 import {createReadStream} from 'node:fs';
@@ -124,23 +125,23 @@ export async function installHost([action, host, target = '', checkout], env = p
   const ids = ['DATABASE','PROGRAM','HOME'].map(key=>local ? required(env,'LOOM_INSTALL_'+key+'_ID') : '');
   if (local && ids.some(id=>!/^\d+:\d+$/.test(id))) throw Error('Invalid service file identity');
   if (new Set(units).size !== units.length) throw Error('Duplicate service unit');
-  const seconds = action === 'stage' ? 900 : 120;
+  const limits = hostTimeouts(action);
   const args = ['-c',hostScript,'loom-install-host',action,root,target,page,probe,...ids,...units];
   const alias = env.LOOM_INSTALL_ONE_SSH || 'one-wsl';
   if (!local && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(alias)) throw Error('Invalid worker SSH alias');
-  const bounded = ['timeout','-k','5s',seconds+'s','bash',...args];
+  const bounded = ['timeout','-k',limits.grace+'s',limits.destination+'s','bash',...args];
   const file = 'timeout';
-  const argv = local ? ['--foreground',...bounded.slice(1)] : ['--foreground','-k','5s',(seconds+15)+'s','ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=5','-o','ServerAliveCountMax=2',alias,bounded.map(shellQuote).join(' ')];
+  const argv = local ? ['--foreground',...bounded.slice(1)] : ['--foreground','-k',limits.grace+'s',limits.transport+'s','ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=5','-o','ServerAliveCountMax=2',alias,bounded.map(shellQuote).join(' ')];
   if (action !== 'stage') return (await exec(file,argv,{env})).stdout.trim();
 
   if (!checkout || !isAbsolute(checkout)) throw Error('Expected a prepared checkout');
-  if ((await exec('timeout',['--foreground','-k','5s','30s','git','rev-parse','HEAD'],{cwd:checkout,env})).stdout.trim() !== target) throw Error('Prepared checkout differs from target');
+  if ((await exec('timeout',['--foreground','-k',limits.grace+'s',limits.checkout+'s','git','rev-parse','HEAD'],{cwd:checkout,env})).stdout.trim() !== target) throw Error('Prepared checkout differs from target');
   const stage = await mkdtemp(join(tmpdir(),'loom-release-'));
   try {
     await writeFile(join(stage,'deploy-commit'),target+'\n');
     await writeFile(join(stage,'deploy-protocol'),'loom-daemon-v2\n');
     const archive = join(stage,'release.tar');
-    await exec('timeout',['--foreground','-k','5s','900s','tar','-cf',archive,'-C',checkout,'dist','assets','house','scripts','src/core/data/shipped-shapes','package.json','package-lock.json','node_modules','-C',stage,'deploy-commit','deploy-protocol'], {env});
+    await exec('timeout',['--foreground','-k',limits.grace+'s',limits.archive+'s','tar','-cf',archive,'-C',checkout,'dist','assets','house','scripts','src/core/data/shipped-shapes','package.json','package-lock.json','node_modules','-C',stage,'deploy-commit','deploy-protocol'], {env});
     const receiver = spawn(file,argv,{env,stdio:['pipe','inherit','inherit']});
     const finished = proc => new Promise((resolve,reject) => {
       proc.once('error',reject);

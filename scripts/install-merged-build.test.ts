@@ -13,6 +13,7 @@ function example(schema=1) {
   const lease={checkDeadline:vi.fn(),beginMutation:vi.fn(),verified:vi.fn()};
   const host={
     quiesce:vi.fn(),
+    observe:vi.fn(async():Promise<{household:string;one:string}>=>({household:state.household,one:state.one})),
     inspect:vi.fn(async()=>({...state})),
     backup:vi.fn(async()=>{events.push('backup');}),
     stage:vi.fn(async(name:Host)=>{expect(gated).toBe(false);events.push('stage '+name);}),
@@ -149,5 +150,14 @@ it.each(['activation','rollback'])('restores the household independently of an u
   expect(result).toMatchObject({status:'owner-required',recovery:{household:'rollback completed',one:phase+' uncertain'}});
   expect(x.host.rollback.mock.calls.map(([name])=>name)).toEqual(phase==='rollback'?['one','household']:['household']);
   expect(x.state.household).toBe(old);expect(x.state.one).toBe(target);
+  expect(x.lease.verified).not.toHaveBeenCalled();
+});
+
+it('reports independent host observations when verification of the completed code rollback fails',async()=>{
+  const x=example();
+  x.host.activate.mockRejectedValueOnce(Error('bad release'));
+  x.host.inspect.mockResolvedValueOnce(x.before).mockResolvedValueOnce(x.before).mockRejectedValueOnce(Error('household health unavailable'));
+  x.host.observe.mockResolvedValueOnce({household:'unverified',one:old});
+  expect(await x.run()).toMatchObject({status:'owner-required',after:{household:'unverified',one:old},recovery:{household:'rollback completed, verification failed'}});
   expect(x.lease.verified).not.toHaveBeenCalled();
 });

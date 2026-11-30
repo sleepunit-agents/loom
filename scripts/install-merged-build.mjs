@@ -1,5 +1,6 @@
 // Run outside both services. Only the merge SHA comes from the request; executable,
 // repository, program home and evidence directory are host service configuration.
+import {hostTimeouts,observeInstallHosts} from './install-host-command.mjs';
 import {installCommand} from './install-command.mjs';
 import {closeSync,fsyncSync,openSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {isAbsolute, join} from 'node:path';
@@ -100,9 +101,10 @@ export async function runHouseholdBackup(run=installCommand,env=process.env){
 
 function hostPorts(adapter,databasePath,ids){
   const call=(action,...args)=>installCommand(adapter,[action,...args],{
-    env:{...process.env,...ids},timeoutMs:action==='stage'?900_000:120_000,
+    env:{...process.env,...ids},timeoutMs:hostTimeouts(action).engineMs,
   });
   return {
+    observe:()=>observeInstallHosts(adapter,ids),
     backup:()=>runHouseholdBackup(),
     async inspect(verify){
       const state={schema:databaseSchema(databasePath,verify)};
@@ -197,7 +199,7 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
     }catch(error){
       if(migrating && error.code==='INSTALL_UNCERTAIN'){
         await migration.failed({target,before,evidence});
-        return finish('owner-required',await host.inspect(false).catch(()=>null));
+        return finish('owner-required',await host.observe());
       }
       if(migrating){
         // If the live transaction never committed and neither pointer moved, the
@@ -207,7 +209,7 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
           try{await host.rollback('household',before.household);await host.inspect(true);}catch{/* Recovery card covers an unavailable service. */}
         }
         await migration.failed({target,before,evidence});
-        return finish('owner-required',await host.inspect(false).catch(()=>null));
+        return finish('owner-required',await host.observe());
       }
       // A timed-out mutation may still be running on its destination. It bars
       // a second switch there, while the other host can restore its prior code.
@@ -228,7 +230,13 @@ export async function performInstall({target,checkout,host,prepare,validate,migr
         }
       }
       const after=await host.inspect(true).catch(()=>null);
-      if(incomplete || !after || !matches(before,after))return {...finish('owner-required',after),recovery};
+      if(incomplete || !after || !matches(before,after)){
+        for(const name of attempted){
+          const verified=after && after[name]===before[name] && (name==='one' || after.schema===before.schema);
+          if(!verified && recovery[name]==='rollback completed')recovery[name]='rollback completed, verification failed';
+        }
+        return {...finish('owner-required',await host.observe()),recovery};
+      }
       lease.verified();
       return finish('rolled-back',after);
     }

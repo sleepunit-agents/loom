@@ -1,4 +1,6 @@
 // A user timer runs this process outside the two services that an install restarts.
+import {observeInstallHosts} from './install-host-command.mjs';
+export {observeInstallHosts};
 import {installEntry} from './install-entry.mjs';
 import {openInstallStore} from './install-store.mjs';
 import {installCommand} from './install-command.mjs';
@@ -13,20 +15,6 @@ import {installFileIdentities,installMergedBuild} from './install-merged-build.m
 async function readPull(number) {
   const stdout=await installCommand('gh',['pr','view',String(number),'--repo','sleepunit-agents/loom','--json','state,headRefOid,baseRefName,mergeCommit,mergedAt'],{timeoutMs:30000});
   return JSON.parse(stdout);
-}
-/** Probe each host even when its peer or the household database is unavailable. */
-export async function observeInstallHosts(adapter,ids={}) {
-  const observed = await Promise.all(['household','one'].map(async host=>{
-    try {
-      const stdout=await installCommand(adapter,['inspect',host],{timeoutMs:30000,env:{...process.env,...ids}});
-      const state=JSON.parse(stdout);
-      if (typeof state.build==='string' && COMMIT.test(state.build)) {
-        return [host,state.servicesActive===true ? state.build : state.build+' selected (running build unverified)'];
-      }
-    } catch { /* The other host still has an independent observation. */ }
-    return [host,'unverified'];
-  }));
-  return Object.fromEntries(observed);
 }
 function builds(state) {
   return `household ${state?.household??'unverified'}, one ${state?.one??'unverified'}`+
@@ -130,7 +118,7 @@ export async function processInstall(db,r,settings,pull=readPull,install=install
   try {
     result=await install({...settings,...r,target,evidenceDirectory,stillAuthorized});
     if(result.status==='pending')return;
-    if(result.status==='owner-required')result={...result,after:await observe()};
+    if(result.status==='owner-required' && !result.after)result={...result,after:await observe()};
   }catch(error){
     console.error('Install failed for',r.id,error.name);
     if(await deferPreparation(evidenceDirectory))return;
