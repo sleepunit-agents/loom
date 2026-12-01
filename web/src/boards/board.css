@@ -128,6 +128,10 @@
 /* The command menu (./command-menu.tsx) is shadcn's CommandDialog (./ui/command.tsx) at the middle of the page. Under
    cmdk's list: its notes, then this conversation and notifications, each above a hairline. */
 .boards-command { gap: 0; }
+/* Never taller than the room under its top: what stands under the list (an open Notifications) scrolls into reach. */
+.boards-command { max-height: calc(100dvh - max(14dvh, 4rem) - 1rem); overflow: hidden auto; scrollbar-width: thin; }
+/* A conversation's link covers its whole option, so a modified click anywhere on the row is the browser's. */
+.boards-command-link { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: var(--bk-0) var(--bk-2); margin: calc(-1 * var(--bk-15)) calc(-1 * var(--bk-2)); padding: var(--bk-15) var(--bk-2); color: inherit; }
 .boards-command > :is(.board-note, .board-problem) { padding: .45rem .9rem; }
 .boards-command > :is(.boards-thread, .boards-notify-part) { padding: .55rem .9rem .5rem; border-top: 1px solid var(--surface-edge); }
 .boards-command .board-line { margin-top: 0; gap: var(--bk-1) var(--bk-2); }

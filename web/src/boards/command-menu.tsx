@@ -120,7 +120,9 @@ export function CommandMenu(props: CommandMenuProps) {
       </button>
       <CommandDialog open={open} onOpenChange={setOpen} container={page} className="boards-command top-[max(14dvh,4rem)] translate-y-0 sm:max-w-xl"
         contentProps={{
-          onEscapeKeyDown: (e) => { if (escape.current()) e.preventDefault(); },
+          // A part of the panel with its own Escape (Notifications, `data-own-escape`) closes itself first; in the
+          // second step Escape goes back a step. Otherwise it closes the menu.
+          onEscapeKeyDown: (e) => { if ((e.target as Element | null)?.closest?.('[data-own-escape]') || escape.current()) e.preventDefault(); },
           // Closing gives the keyboard back to where it was when the menu opened (the dots are not the dialog's own
           // trigger, so Radix alone would leave it on the page's body).
           onOpenAutoFocus: () => { before.current = document.activeElement as HTMLElement | null; },
@@ -260,7 +262,9 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
       <Command shouldFilter={false} loop vimBindings={false} label={label}>
         <CommandInput ref={input} aria-label={label} placeholder={asking ? label + '…' : 'Bricks, actions, conversations…'} value={typed} onValueChange={retype}
           maxLength={200} spellCheck={false} aria-busy={busy || undefined} onKeyDown={keys}
-          before={asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={() => back()}>‹</button>} />
+          before={asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={() => back()}
+            // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
         <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions and conversations'}>
           {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
           {groups.map((g, i) => (
@@ -270,7 +274,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
                 {g.options.map((o) => (
                   <CommandItem key={o.key} value={o.key} onSelect={() => choose(o)}>
                     {o.href
-                      ? <a href={o.href} tabIndex={-1} aria-current={o.href === threadPath(thread) ? 'page' : undefined} onClick={follow} className="contents">{o.draw}</a>
+                      ? <a href={o.href} tabIndex={-1} aria-current={o.href === threadPath(thread) ? 'page' : undefined} onClick={follow} className="boards-command-link">{o.draw}</a>
                       : o.draw}
                   </CommandItem>
                 ))}

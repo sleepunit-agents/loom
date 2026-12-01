@@ -403,6 +403,30 @@ describe('the menu', () => {
     await keyOn(field, 'Escape');
     expect(dialog()).toBeUndefined();
   });
+  it('lets a part of the panel with its own Escape close itself first, and the menu stays open', async () => {
+    f.answers = listed();
+    const own = vi.fn();
+    await mount(h(CommandMenu, { thread: 'th:old', visit, place },
+      h('div', { 'data-own-escape': '', onKeyDown: (e: { key: string }) => { if (e.key === 'Escape') own(); } }, h('button', { type: 'button' }, 'Turn on'))));
+    await press('Command menu');
+    const inner = dialog().findAll((n) => n.type === 'button' && text(n) === 'Turn on')[0].element;
+    await keyOn(inner, 'Escape');
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(dialog()).toBeDefined();
+  });
+  it('Enter on Back goes back, and never chooses the option under the keys', async () => {
+    await open();
+    await typed('tempo'); await key('Enter');
+    expect(drawn()).toEqual([['Tempo', 'Art art', 'Mira mira']]);
+    const back = dialog().findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Back to everything')[0].element;
+    await keyOn(back, 'Enter');
+    expect(place).not.toHaveBeenCalled();
+  });
+  it('a conversation\'s link covers its whole option', async () => {
+    await open();
+    const link = dialog().findAllByType('a')[0];
+    expect(link.props.className).toBe('boards-command-link');
+  });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });
     expect(text(dialog())).toContain('Loading…');
