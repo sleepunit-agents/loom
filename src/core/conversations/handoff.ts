@@ -429,8 +429,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   // The step is the one after every step there is, those asked for whose job is not formed yet included (review-loop.ts,
   // reservedSteps): two requests never share one, and this request's conversation reserves it in the same write.
   const step=Math.max(0,...steps.map(one=>one.step))+1;
-  // Filing findings as tickets is asked once and holds for the change's later rounds and its referee.
-  const fileFindings=input.fileFindings===true||findingsFiledFor(db,change);
+  // Filing findings as tickets is asked once and holds for the same asker's later rounds of the change and its referee;
+  // another asker's request files only if it asks itself (its contract and notes are its own).
+  const fileFindings=input.fileFindings===true||findingsFiledFor(db,change,work.cv.id);
   const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family,steps),sibling:null,...(fileFindings?{fileFindings:true as const}:{})};
   return {loop,steps,why:next.kind==='referee'?next.why:''};
  };

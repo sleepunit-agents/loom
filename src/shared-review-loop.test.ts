@@ -1,3 +1,4 @@
+import {findingsFiledFor} from './core/conversations/review-tickets.js';
 import {approvalWatchId,cappedNoticeKey,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,verdictWatchId,wakeHeld,wakesInHour,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {CITED_FILES,loopMergeAllowance,loopSteps,nextStep} from './core/conversations/review-loop.js';
 import {QUOTA_WAIT_REASON} from './runtime/placement.js';
@@ -1591,6 +1592,12 @@ it('files a ticket for each MINOR and NIT finding of a CLEAR round, once a findi
  expect(filed[0].description).toContain('> - MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.');
  expect(filed[0].description).toContain('introduced by this change');
  expect(filed[1].description).toContain('already there before this change');
+ // Only the asker that opted in carries it over: another conversation asking of the same pull request does not.
+ const askers=f.db.select({place:s.conversations.place}).from(s.conversations).where(eq(s.conversations.venue,'handoff')).all()
+  .map(cv=>JSON.parse(cv.place)[1] as string).map(job=>f.db.select({conversation:s.jobs.conversation}).from(s.jobs).where(eq(s.jobs.id,job)).get()?.conversation);
+ const builder=askers.find(Boolean)!;
+ expect(findingsFiledFor(f.db,change,builder)).toBe(true);
+ expect(findingsFiledFor(f.db,change,'cv-someone-else')).toBe(false);
  // A later round repeating a finding, at moved lines, files nothing new: it says the ticket it already has.
  f.push();
  const three=await round(f,{tickets:[first,ticket]},'- MINOR src/pump.ts:9 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r3');

@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changes, changeTasks, conversations, conversationTasks, tasks } from '../data/schema.js';
+import { changes, changeTasks, conversations, conversationTasks, jobs, tasks } from '../data/schema.js';
 import { taskService } from '../../apps/tasks.js';
 import { reviewRequest } from './review-place.js';
 
@@ -160,10 +160,16 @@ export function findingTicketsWords(tickets: FindingTickets): string {
 
 /** Whether a review request of this change asked that its findings become tickets (`fileFindings`): later rounds of the
  * change and its referee inherit it (handoff.ts, loopFor). */
-export function findingsFiledFor(db: DataDatabase, change: string): boolean {
+export function findingsFiledFor(db: DataDatabase, change: string, asker: string): boolean {
+  // Only the asker's own consent carries over: a request made from the same conversation (its job's conversation) that
+  // asked for filing. Another asker of the same pull request, whose contract and notes are theirs, asks for itself.
   const asked = db.select({ venue: conversations.venue, place: conversations.place }).from(conversations)
     .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), sql`instr(${conversations.place}, ${change}) > 0`)).all();
-  return asked.some(cv => { const request = reviewRequest(cv); return request?.target?.change === change && request.loop?.fileFindings === true; });
+  return asked.some(cv => {
+    const request = reviewRequest(cv);
+    if (request?.target?.change !== change || request.loop?.fileFindings !== true) return false;
+    return db.select({ conversation: jobs.conversation }).from(jobs).where(eq(jobs.id, request.parent)).get()?.conversation === asker;
+  });
 }
 
 export interface GivenFinding { n: number; step: number; family: string | null; line: string }
