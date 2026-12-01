@@ -288,6 +288,31 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('gives schema 65\'s boards a parent, a purpose and a visit, every board kept before a line of work, and keeps every change row', () => {
+    const old = household(64);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO members(id,role,joined_at) VALUES ('sam','member','${at}');
+      INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','','','pebble','dot');
+      INSERT INTO conversations(id,agent,member,venue,place,label,direct,started_at,last_at,turn_count) VALUES ('cv','art','sam','loom','p','',0,'${at}','${at}',0);
+      INSERT INTO threads(id,conversation,title,titled_by,pinned,opened_at,last_at,read_seq,working,stop_requested) VALUES ('th','cv','T','member',0,'${at}','${at}',0,0,0);
+      INSERT INTO boards(id,thread,title,opened_at,trail_at,changed_at) VALUES ('bd-1','th','Pond','${at}','${at}','${at}'),('bd-2','th','Gate','${at}','${at}','${at}');
+      INSERT INTO board_changes(board,revision,seq,at,actor_kind,change) VALUES ('bd-1',1,0,'${at}','agent','open'),('bd-2',1,0,'${at}','member','open');`);
+    const changes = old.prepare('SELECT * FROM board_changes ORDER BY board').all();
+    applyUpgrades(old, 64, () => at, 65);
+    // Every board kept before is a line of work with no purpose and no visit; no change row is lost or altered.
+    expect(old.prepare('SELECT id, parent, purpose_kind, purpose_ref, visited_at, closed_at FROM boards ORDER BY id').all()).toEqual([
+      { id: 'bd-1', parent: null, purpose_kind: null, purpose_ref: null, visited_at: null, closed_at: null },
+      { id: 'bd-2', parent: null, purpose_kind: null, purpose_ref: null, visited_at: null, closed_at: null }]);
+    expect(old.prepare('SELECT * FROM board_changes ORDER BY board').all()).toEqual(changes);
+    // loom may now close a board; anyone else still may not act as it.
+    old.exec(`INSERT INTO board_changes(board,revision,seq,at,actor_kind,change) VALUES ('bd-1',2,0,'${at}','loom','close')`);
+    expect(() => old.exec(`INSERT INTO board_changes(board,revision,seq,at,actor_kind,change) VALUES ('bd-1',3,0,'${at}','nobody','close')`)).toThrow();
+    expect(() => old.exec(`UPDATE boards SET purpose_kind = 'review' WHERE id = 'bd-2'`)).toThrow();
+    const pinned = open(); pinned.exec(shipped(65));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('gives every job that ended before schema 54 no reason for its failure, and keeps the rest of its row', () => {
     const old = household(53);
     old.function('loom_now', () => at);

@@ -1,12 +1,13 @@
 /** Boards in the household database (docs/specs/boards.md, "Records"). The rules are in model.ts; this file
  * only loads a board, stores what the rules returned, and marks what the agent has been handed. */
 import { randomUUID } from 'node:crypto';
-import { and, asc, count, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { blueprints, boardChanges, boardPlacements, boards, boardThreads, threads } from '../data/schema.js';
+import { blueprints, boardChanges, boardPlacements, boards, boardThreads, conversations, threads } from '../data/schema.js';
 import { cleanLineOf } from '../line-name.js';
 import { boardBrief, changeSentences, described, moreChanges, titleSaid } from './brief.js';
-import { BLUEPRINTS_MAX, BOARDS_MAX, BOARDS_OPEN_MAX, TOLD_CHANGES_MAX } from './limits.js';
+import { BLUEPRINTS_MAX, BOARDS_MAX, BOARDS_OPEN_MAX, FLOORS_MAX, TOLD_CHANGES_MAX } from './limits.js';
+import { purposeEnd, purposeReadable, type Purpose } from './map.js';
 import type { BoardLayout } from './layouts.js';
 import { live, Refused, type Board, type ChangeRow, type Placement } from './model.js';
 
@@ -45,19 +46,109 @@ export class BoardStore {
     return this.db.select({ id: threads.id }).from(threads).where(eq(threads.conversation, conversation)).get()?.id;
   }
 
-  /** Refuses a board that would join a full trail. Nothing is closed or deleted to make room. */
+  /** Refuses a line of work that would pass the map's ground floor. Nothing is closed or deleted to make room. */
   roomOnTrail(thread: string): void {
-    const open = this.db.select({ n: count() }).from(boards).where(and(eq(boards.thread, thread), isNull(boards.closedAt))).get()!.n;
-    if (open >= BOARDS_OPEN_MAX) throw new Refused(`This thread has ${BOARDS_OPEN_MAX} open boards, the most it may have. Close one, or change one that is open.`);
+    const open = this.db.select({ n: count() }).from(boards).where(and(eq(boards.thread, thread), isNull(boards.closedAt), isNull(boards.parent))).get()!.n;
+    if (open >= BOARDS_OPEN_MAX) throw new Refused(`This thread has ${BOARDS_OPEN_MAX} open lines of work, the most it may have. Close one, or dig from one that is open.`);
   }
-  open(input: { thread: string; title: string; blueprint?: string; layout: BoardLayout; at: string }): string {
-    this.roomOnTrail(input.thread);
+  /** The board's floor: how many parents it has (a line of work is on floor 0). */
+  floor(id: string): number {
+    let n = 0, row = this.row(id);
+    while (row?.parent && n <= FLOORS_MAX + 1) { n++; row = this.row(row.parent); }
+    return n;
+  }
+  /** The open board dug from this one, if any: at most one (one stack a column). */
+  openDig(id: string) {
+    return this.db.select().from(boards).where(and(eq(boards.parent, id), isNull(boards.closedAt))).get();
+  }
+  /** The member a thread's conversation is with, or null. */
+  memberOf(thread: string): string | null {
+    return this.db.select({ member: conversations.member }).from(threads).innerJoin(conversations, eq(conversations.id, threads.conversation))
+      .where(eq(threads.id, thread)).get()?.member ?? null;
+  }
+  /** A board's purpose, as stored; null for one that shows something. */
+  purposeOf(row: { purposeKind: string | null; purposeRef: string | null }): Purpose | null {
+    return row.purposeKind && row.purposeRef ? { kind: row.purposeKind as Purpose['kind'], ref: row.purposeRef } : null;
+  }
+  open(input: { thread: string; title: string; blueprint?: string; layout: BoardLayout; at: string; parent?: string; purpose?: Purpose }): string {
+    if (!input.parent) this.roomOnTrail(input.thread);
+    else if (this.floor(input.parent) + 1 > FLOORS_MAX) throw new Refused(`A dig may be at most ${FLOORS_MAX} floors above its line of work. Close one, or open a line of work.`);
     const all = this.db.select({ n: count() }).from(boards).where(eq(boards.thread, input.thread)).get()!.n;
     if (all >= BOARDS_MAX) throw new Refused(`This thread has had ${BOARDS_MAX} boards, the most it may have. Reopen a closed one (boards.list has them) or change one that is open.`);
     const id = newBoardId();
     this.db.insert(boards).values({ id, thread: input.thread, title: input.title, blueprint: input.blueprint ?? null, layout: input.layout,
-      revision: 1, agentSeen: 0, openedAt: input.at, trailAt: input.at, changedAt: input.at }).run();
+      revision: 1, agentSeen: 0, openedAt: input.at, trailAt: input.at, changedAt: input.at,
+      parent: input.parent ?? null, purposeKind: input.purpose?.kind ?? null, purposeRef: input.purpose?.ref ?? null }).run();
     return id;
+  }
+  /** Closes a board and every open board above it, each with its own close row, the highest first. Returns their ids,
+   * the board asked for first (the lowest closed). */
+  closeUp(id: string, actorKind: 'agent' | 'member' | 'loom', at: string): string[] {
+    const up: string[] = [id];
+    for (let i = 0; i < up.length; i++) { const dig = this.openDig(up[i]); if (dig) up.push(dig.id); }
+    for (const board of [...up].reverse()) {
+      const found = this.board(board)!;
+      if (!found.closed) this.stamp(found, { revision: found.revision + 1, seq: 0, actorKind, change: 'close' }, at, { closedAt: at });
+    }
+    return up;
+  }
+  /** Reopens a board with its whole stack: every closed board between it and its nearest open ancestor, lowest
+   * first, after closing whatever that ancestor has dug since. A line of work reopened takes the ground floor's room. */
+  reopenUp(id: string, actorKind: 'agent' | 'member', at: string): string[] {
+    const chain: (typeof boards.$inferSelect)[] = [];
+    let row = this.row(id);
+    while (row && row.closedAt !== null) { chain.unshift(row); row = row.parent ? this.row(row.parent) : undefined; }
+    const anchor = row && row.closedAt === null ? row : undefined;
+    if (!anchor) this.roomOnTrail(chain[0].thread);
+    else { const dig = this.openDig(anchor.id); if (dig) this.closeUp(dig.id, actorKind, at); }
+    for (const link of chain) {
+      const found = this.board(link.id)!;
+      this.stamp(found, { revision: found.revision + 1, seq: 0, actorKind, change: 'reopen' }, at, { closedAt: null, trailAt: at });
+    }
+    return chain.map((c) => c.id);
+  }
+  /** Where a page lands when boards close (the map's Landing): the open parent of the lowest board closed; a line of
+   * work with none goes to the line of work left of it, else right of it, else nowhere (the conversation alone). */
+  landing(lowest: string): string | null {
+    const row = this.row(lowest);
+    if (!row) return null;
+    if (row.parent) { const parent = this.row(row.parent); if (parent && parent.closedAt === null) return parent.id; }
+    let base = row;
+    while (base.parent) { const up = this.row(base.parent); if (!up) break; base = up; }
+    const lines = this.db.select().from(boards).where(and(eq(boards.thread, row.thread), isNull(boards.parent)))
+      .orderBy(asc(boards.trailAt), asc(boards.id)).all();
+    const at = lines.findIndex((l) => l.id === base.id);
+    const open = (l: (typeof lines)[number]) => l.closedAt === null;
+    return lines.slice(0, at).reverse().find(open)?.id ?? lines.slice(at + 1).find(open)?.id ?? null;
+  }
+  /** The board a thread's address opens on: the open board the member last had on screen, else the newest opened. */
+  entry(thread: string): string | null {
+    const open = this.trail(thread);
+    const visited = open.filter((b) => b.visitedAt).sort((a, b) => a.visitedAt!.localeCompare(b.visitedAt!) || a.id.localeCompare(b.id)).at(-1);
+    if (visited) return visited.id;
+    return open.sort((a, b) => a.openedAt.localeCompare(b.openedAt) || a.id.localeCompare(b.id)).at(-1)?.id ?? null;
+  }
+  /** The member had this board on screen. Not a change to the board: no row, no revision. */
+  visit(board: string, at: string): boolean {
+    return this.db.update(boards).set({ visitedAt: at }).where(eq(boards.id, board)).run().changes > 0;
+  }
+  /** Closes, as loom, every open board whose purpose ended after it last joined the map, with every board above it,
+   * when the thread's member may still read the record; a reopened board whose purpose was already over stays open.
+   * Returns the boards closed. */
+  closeFinished(at: string): string[] {
+    const closed: string[] = [];
+    const rows = this.db.select().from(boards).where(and(isNull(boards.closedAt), sql`${boards.purposeKind} is not null`)).all();
+    for (const row of rows) {
+      const purpose = this.purposeOf(row);
+      if (!purpose || closed.includes(row.id)) continue;
+      const ended = purposeEnd(this.db, purpose);
+      if (!ended || ended <= row.trailAt) continue;
+      const member = this.memberOf(row.thread);
+      if (!member || !purposeReadable(this.db, member, purpose)) continue;
+      if (this.row(row.id)?.closedAt !== null) continue;
+      closed.push(...this.closeUp(row.id, 'loom', at));
+    }
+    return closed;
   }
   /** Stores one revision: the board as the rules left it, and the rows that say what changed. */
   save(before: Board, after: Board, rows: readonly ChangeRow[], at: string, flagged: readonly string[] = []): void {
