@@ -6,7 +6,7 @@ import definition from './question.js';
 
 it('question: whether it can be big, what it flags itself for, how it is named, and each action with its operation', () => {
   expect(pins(definition)).toEqual({
-    big: false,
+    big: true,
     flags: [],
     linkKey: 'item',
     references: { item: 'inbox item' },

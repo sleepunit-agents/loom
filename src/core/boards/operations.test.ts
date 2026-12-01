@@ -231,14 +231,14 @@ it('lists every brick for a body and for a member', async () => {
 it('lets either party maximize, tells the agent, and keeps flags to the agent (checks 24, 27, 28)', async () => {
   const f = fixture(), { board, placements } = await pulse(f);
   const ticket = (await f.agent('boards.change', { board, changes: [place('ticket', { ticket: 't-1' })] })).value.placements[2].placement as string;
-  const person = (await f.agent('boards.change', { board, changes: [place('question', { item: 'i-9' })] })).value.placements[3].placement as string;
+  const person = (await f.agent('boards.change', { board, changes: [place('agents', {})] })).value.placements[3].placement as string;
   expect((await f.member('boards.change', { board, changes: [{ change: 'maximize', placement: person }] })).ok).toBe(false);
   expect((await f.member('boards.change', { board, changes: [{ change: 'maximize', placement: ticket }] })).ok).toBe(true);
   const woken = f.woken();
   expect((await f.member('boards.change', { board, changes: [{ change: 'flag', placement: ticket }] })).ok).toBe(false);
   const flagged = await f.agent('boards.change', { board, changes: [{ change: 'flag', placement: placements[1].placement }] });
   expect(flagged.value.meanwhile).toEqual([`The member made ticket(ticket=t-1) the big one on board ${board}.`]);
-  expect(flagged.value.placements).toMatchObject([{ brick: 'ticket', rank: 0, flagged: false }, { brick: 'lanes', rank: 1 }, { brick: 'trend', rank: 2, flagged: true }, { brick: 'question', rank: 3 }]);
+  expect(flagged.value.placements).toMatchObject([{ brick: 'ticket', rank: 0, flagged: false }, { brick: 'lanes', rank: 1 }, { brick: 'trend', rank: 2, flagged: true }, { brick: 'agents', rank: 3 }]);
   const revision = f.store.row(board)!.revision;
   expect((await f.stranger('boards.seen', { board, placement: placements[1].placement })).ok).toBe(false);
   expect((await f.agent('boards.seen', { board, placement: placements[1].placement })).ok).toBe(false);
@@ -500,10 +500,10 @@ it('holds a compare board to two or three bricks that can be big, and refuses it
   expect((await f.member('boards.change', { board, changes: [place('ticket', { ticket: 't-1' })] })).message).toMatch(/A comparison holds two or three/);
   // A brick that cannot be big cannot be compared, even with room.
   const two = (await f.agent('boards.open', { title: 'Two', layout: 'compare', place: { brick: 'lanes', params: { project: 'loom' } } })).value.board as string;
-  const small = await f.agent('boards.change', { board: two, changes: [place('question', { item: 'in-1' })] });
+  const small = await f.agent('boards.change', { board: two, changes: [place('agents', {})] });
   expect(small).toMatchObject({ ok: false, code: 'invalid' });
-  expect(small.message).toMatch(/^question has no big form, so it cannot be compared/);
-  expect((await f.agent('boards.open', { title: 'x', layout: 'compare', place: { brick: 'question', params: { item: 'in-1' } } })).message).toMatch(/cannot be compared/);
+  expect(small.message).toMatch(/^agents has no big form, so it cannot be compared/);
+  expect((await f.agent('boards.open', { title: 'x', layout: 'compare', place: { brick: 'agents', params: {} } })).message).toMatch(/cannot be compared/);
   // Maximize: refused for either party, with words, and nothing moves.
   const placements = (await f.agent('boards.read', { board })).value.placements as { placement: string }[];
   for (const who of [f.agent, f.member]) {

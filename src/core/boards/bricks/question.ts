@@ -9,7 +9,7 @@ export const questionAnswers = ['yes', 'no', 'words', 'done', 'dismiss'] as cons
 /** What runtime.workerJoinDecide takes as its `decision` (src/core/signin/worker-join.ts). */
 export const joinDecisions = ['allow', 'block'] as const;
 
-export default brick({ name: 'question', shows: 'A question waiting on the member, answered from the board.',
+export default brick({ name: 'question', big: true, shows: 'A question waiting on the member, answered from the board.',
   params: z.object({ item: ref }).strict(), references: { item: 'inbox item' }, linkKey: 'item',
   actions: { answer: { operation: 'inbox.answer', detail: z.object({ answer: z.enum(questionAnswers) }).strict() },
     // How loudly the item is shown, where the member may set it: the column's own choices.

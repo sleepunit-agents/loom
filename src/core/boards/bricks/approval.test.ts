@@ -6,7 +6,7 @@ import definition from './approval.js';
 
 it('approval: whether it can be big, what it flags itself for, how it is named, and each action with its operation', () => {
   expect(pins(definition)).toEqual({
-    big: false,
+    big: true,
     flags: [],
     linkKey: 'approval',
     references: { approval: 'approval' },
