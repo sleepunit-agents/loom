@@ -47,6 +47,11 @@ function fixture(fields?: Parameters<typeof nextData>[4]) {
   });
   return { client, clock, now, db, data, post, statements };
 }
+/** A sign-in of the account on the fixture's machine, as a worker would report it. */
+function signIn(f: ReturnType<typeof fixture>, account: string, over: Partial<typeof modelAccountLogins.$inferInsert> = {}) {
+  f.data.writes.run(() => f.db.insert(modelAccountLogins).values({ account, box: 'private-box-id', harness: 'claude-code', place: 'host', state: 'signed-in',
+    expiresAt: null, since: f.now(), checkedAt: f.now(), learnedFrom: 'check', ...over }).run());
+}
 const coarse = [{ label: 'Main subscription', level: 'plenty' }, { label: 'Other subscription', level: 'getting full' }];
 it('projects only label and coarse level for unrelated members and agents, even agents owned by household owners', async () => {
   const f = fixture();
@@ -88,11 +93,35 @@ it('uses current shared capacity for coarse levels without fabricating a fresh r
   const f = fixture();
   f.data.writes.run(() => f.db.update(modelAccountWindows).set({ usage: 0.9 }).where(eq(modelAccountWindows.account, 'private-a')).run());
   expect((await (await f.post('guest')).json()).data.modelAccounts[0].level).toBe('almost full');
+  for (const account of ['private-a', 'private-b']) signIn(f, account);
   f.data.writes.run(() => f.db.update(modelAccounts).set({ hasRoom: false }).where(eq(modelAccounts.id, 'private-b')).run());
-  expect((await (await f.post('guest')).json()).data.modelAccounts[1].level).toBe('almost full');
+  // A failed provider read closes the account; the windows it last read do not make it full.
+  expect((await (await f.post('guest')).json()).data.modelAccounts[1].level).toBe('no reading');
   const readAt = f.now(), resetAt = new Date(f.clock.now() + 3.5 * 86400_000).toISOString(); f.clock.advance(3.5 * 86400_000);
   const detail = (await (await f.post('alice')).json()).data.modelAccounts[0];
-  expect(detail).toMatchObject({ level: 'almost full', usage: 0.2, usageReadAt: readAt, resetsAt: resetAt, hasRoom: false });
+  expect(detail).toMatchObject({ level: 'no reading', usage: 0.2, usageReadAt: readAt, resetsAt: resetAt, hasRoom: false });
+});
+it('says a subscription signed in nowhere is "not signed in", to every reader, with placement as before', async () => {
+  const f = fixture();
+  // A new subscription: no windows, no sign-ins. It has no room, and is not full.
+  f.db.insert(modelAccounts).values({ id: 'private-new', owner: 'alice', label: 'New subscription', provider: 'private-provider', hasRoom: false }).run();
+  const level = async (who: keyof typeof keys) => (await (await f.post(who)).json()).data.modelAccounts.find((row: { label: string }) => row.label === 'New subscription');
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'not signed in' });
+  expect(await level('alice')).toMatchObject({ level: 'not signed in', hasRoom: false });
+  // Signed out everywhere, or signed in only until a time already passed: still not signed in.
+  signIn(f, 'private-new', { state: 'signed-out' });
+  signIn(f, 'private-new', { place: 'containers', expiresAt: new Date(f.clock.now() - 1).toISOString() });
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'not signed in' });
+  // Signed in somewhere but never read: "no reading", still without room.
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: null }).where(eq(modelAccountLogins.place, 'containers')).run());
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'no reading' });
+  expect(await level('alice')).toMatchObject({ level: 'no reading', hasRoom: false });
+  // Once a current reading is high, it is "almost full".
+  const reset = new Date(f.clock.now() + 3.5 * 86400_000).toISOString();
+  f.data.writes.run(() => {
+    f.db.insert(modelAccountWindows).values({ account: 'private-new', window: 'week', usage: 0.97, usageReadAt: f.now(), resetsAt: reset, durationMs: 7 * 86400_000 }).run();
+  });
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'almost full' });
 });
 it('reports an account\'s level from its own windows only, never from one model\'s scoped limit', async () => {
   const f = fixture();
@@ -101,6 +130,7 @@ it('reports an account\'s level from its own windows only, never from one model\
     resetsAt: new Date(f.clock.now() + 3.5 * 86400_000).toISOString(), durationMs: 7 * 86400_000, scope: 'opus' }).run();
   expect((await (await f.post('guest')).json()).data.modelAccounts).toEqual(coarse);
   // The same window counted as the account's own closes it.
+  signIn(f, 'private-a');
   f.data.writes.run(() => f.db.update(modelAccountWindows).set({ scope: null }).where(eq(modelAccountWindows.window, 'week-opus')).run());
   expect((await (await f.post('guest')).json()).data.modelAccounts[0].level).toBe('almost full');
 });

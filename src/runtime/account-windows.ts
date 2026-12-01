@@ -127,7 +127,9 @@ export function currentAccountCapacity(db: DataDatabase, account: string, now: s
 export function reportedAccountCapacity(hasRoom: boolean, readings: readonly WindowReading[], now: string, model?: { model: string; series?: string }) {
   try {
     const capacity = accountCapacity(windowsFor(readings, model).map(quotaWindow), now);
-    return { ...capacity, hasRoom: hasRoom && capacity.hasRoom };
+    // Windows with room on an account closed by a failed provider read (accountUsageUnavailable): what they
+    // last said is not current, so the account has no reading rather than the old level.
+    return { ...capacity, hasRoom: hasRoom && capacity.hasRoom, level: !hasRoom && capacity.hasRoom ? 'no reading' as const : capacity.level };
   } catch { return accountCapacity([], now); }
 }
 

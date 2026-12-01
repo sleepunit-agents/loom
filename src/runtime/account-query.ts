@@ -4,11 +4,11 @@ import {householdTimezone} from '../core/data/household-settings.js';
 import { GraphQLInt, GraphQLBoolean, GraphQLFloat, GraphQLInterfaceType, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString, GraphQLUnionType, type GraphQLFieldConfigMap, type GraphQLOutputType } from 'graphql/index.js';
 import { sharedSharing } from '../shared-sharing.js';
 import { SILENCE_MS } from './silence.js';
-import { LOGIN_ENDING_MS, loginMachineReporting } from './account-logins.js';
+import { LOGIN_ENDING_MS, loginMachineReporting, signedInAnywhere } from './account-logins.js';
 import { holds, rules, type Viewer } from '../policy.js';
 import type { DataDatabase } from '../core/data/database.js';
 import { reportedAccountCapacity } from './account-windows.js';
-import { windowsFor } from './quota.js';
+import { accountLevel, windowsFor } from './quota.js';
 import { allowedModelAccounts, modelAccountAuthority, readAccountCapacityRows, readModelAccounts } from '../core/data/model-account-read.js';
 
 import {weeklyWindowEstimates} from './account-weekly-usage.js';
@@ -64,7 +64,10 @@ const view = new GraphQLUnionType({ name: 'RuntimeAccountView', types: [summary,
 
 function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string) {
   const capacity = reportedAccountCapacity(row.hasRoom, row.modelAccountWindowsByAccount, at);
-  return { label: row.label, level: capacity.hasRoom ? capacity.level : 'almost full', hasRoom: capacity.hasRoom };
+  // The level is the one word a summary reader gets: no room is "not signed in", "no reading" or "almost full",
+  // never more than that (quota.ts, accountLevel). Room itself is unchanged.
+  const level = accountLevel(capacity, signedInAnywhere(row.modelAccountLoginsByAccount, Date.parse(at)));
+  return { label: row.label, level, hasRoom: capacity.hasRoom };
 }
 
 type AccountWindows = ReturnType<typeof readAccountCapacityRows>[number]['modelAccountWindowsByAccount'];

@@ -9,7 +9,7 @@ import { useDataQuery } from '../data/graphql';
 import { newId } from '../data/id';
 import { memberOperation } from '../data/operation';
 import { useDeadline } from '../pieces/comms/use-deadline';
-import { accountServices, loginCounts, loginLine, loginState, modelGroups, runtimeAccountsQuery, serviceLevel, serviceNeedsSignIn, subscriptionSetupQuery, subscriptionWords, usagePercent, usageReadStale, weeklyNote, weeklyUsageQuery, windowName,
+import { accountServices, levels, loginCounts, loginLine, loginState, modelGroups, runtimeAccountsQuery, serviceLevel, serviceNeedsSignIn, subscriptionSetupQuery, subscriptionWords, usagePercent, usageReadStale, weeklyNote, weeklyUsageQuery, windowName,
   type AccountLogin, type RuntimeAccountDetail, type RuntimeAccountsData, type SubscriptionSetup, type WeeklyAccount, type WeeklyDimension } from '../pieces/runtime/model-query';
 import { ModelRankings } from './model-rankings';
 import { isMember, isRef } from './admin-data';
@@ -17,7 +17,8 @@ import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, Meter, More, No
 
 const share = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
 const dimensions: { value: WeeklyDimension; label: string }[] = [{ value: 'agents', label: 'Agent' }, { value: 'triggers', label: 'Trigger' }, { value: 'conversations', label: 'Conversation' }];
-const levelTone = (level: string): Tone => (level === 'almost full' ? 'bad' : level === 'getting full' ? 'waiting' : level === 'plenty' ? 'good' : 'neutral');
+/** Only a high, current reading is "bad". Not signed in waits on someone; no reading is neutral (model-query.ts, levels). */
+const levelTone = (level: string): Tone => (level === levels.full ? 'bad' : level === levels.getting || level === levels.notSignedIn ? 'waiting' : level === levels.plenty ? 'good' : 'neutral');
 const loginTone = (login: AccountLogin): Tone => (!login.reporting ? 'muted' : login.expired || login.state !== 'signed-in' ? 'waiting' : 'good');
 
 function Weekly({ account }: { account: string }) {
@@ -94,6 +95,8 @@ function Account({ account, act }: { account: RuntimeAccountDetail; act: Act }) 
   const logins = account.logins ?? [];
   return (
     <Opened>
+      {account.level === levels.notSignedIn && <Note>{subscriptionWords.notSignedIn}</Note>}
+      {account.level === levels.noReading && <Note>{subscriptionWords.noReading}</Note>}
       <Facts>
         <Fact label="Has room">{account.hasRoom ? 'Yes' : 'No'}</Fact>
         <Fact label="Owner">{isMember(account.owner) ? <Chip place={{ brick: 'person', params: { person: 'member:' + account.owner } }}>{account.owner}</Chip> : account.owner}</Fact>
@@ -171,8 +174,8 @@ export function Subscriptions({ form, act, raise }: BodyProps) {
   if (feed.status === 'loading') return <Loading />;
   if (!rows) return <Unavailable what="list of subscriptions" />;
   const now = Date.now();
-  const full = rows.filter((row) => row.level === 'almost full').length;
-  const summary = `${count(rows.length, 'subscription')}${full ? ` · ${full} almost full` : ''}${need ? ` · ${count(need, 'sign-in')} needed` : ''}`;
+  const full = rows.filter((row) => row.level === levels.full).length, out = rows.filter((row) => row.level === levels.notSignedIn).length;
+  const summary = `${count(rows.length, 'subscription')}${full ? ` · ${full} almost full` : ''}${out ? ` · ${out} not signed in` : ''}${need ? ` · ${count(need, 'sign-in')} needed` : ''}`;
   if (form === 'compact') return <p className="board-brief">{summary}</p>;
   const services = accountServices(rows, primary ? search : '', primary && attentionOnly);
   const setup = creation.status === 'live' ? creation.data?.subscriptionSetup : null;

@@ -20,7 +20,11 @@ export interface WindowCapacity {
   hasRoom: boolean;
   reserveLent: boolean;
 }
-export type AccountLevel = 'plenty' | 'getting full' | 'almost full';
+/** The one coarse word every reader of an account gets. "almost full" is said only of a real, current reading
+ * that is high. "no reading": no current, usable reading says how full it is (never read, a day old, past its
+ * reset, or the last provider read failed). "not signed in": no sign-in of it anywhere (accountLevel). The last
+ * two never have room, as before: the word changes, the placement does not. */
+export type AccountLevel = 'plenty' | 'getting full' | 'almost full' | 'no reading' | 'not signed in';
 export interface AccountCapacity {
   hasRoom: boolean;
   level: AccountLevel;
@@ -72,9 +76,21 @@ export function accountCapacity(windows: readonly QuotaWindow[], now: string): A
     return { name: window.name, estimatedUsage, forecast, hasRoom: normalRoom || reserveLent, reserveLent };
   });
   const hasRoom = results.length > 0 && results.every(window => window.hasRoom);
-  const usage = results.reduce((maximum, window) => Math.max(maximum, window.estimatedUsage ?? 1), 0);
-  const level: AccountLevel = !results.length || usage >= 0.85 ? 'almost full' : usage >= 0.5 ? 'getting full' : 'plenty';
+  const usage = results.reduce((maximum, window) => Math.max(maximum, window.estimatedUsage ?? 0), 0);
+  // A high current reading is "almost full" whatever else is unknown; otherwise one window without a usable
+  // estimate (or none at all) leaves the account unknown, not full.
+  const unread = !results.length || results.some(window => window.estimatedUsage === null);
+  const level: AccountLevel = usage >= 0.85 ? 'almost full' : unread ? 'no reading' : usage >= 0.5 ? 'getting full' : 'plenty';
   return { hasRoom, level, windows: results };
+}
+
+/** The word said of an account, given whether it is signed in anywhere. Room is not changed here: an account
+ * with room is said as its reading; one without is "not signed in" if signed in nowhere, then "no reading" if
+ * nothing current was read, and otherwise "almost full" (a high reading, or a low one inside a large reserve). */
+export function accountLevel(capacity: Pick<AccountCapacity, 'hasRoom' | 'level'>, signedIn: boolean): AccountLevel {
+  if (capacity.hasRoom) return capacity.level;
+  if (!signedIn) return 'not signed in';
+  return capacity.level === 'no reading' ? 'no reading' : 'almost full';
 }
 
 /** The windows that bind work on one model: the account's own, and those scoped to that model or its series.

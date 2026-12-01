@@ -144,9 +144,13 @@ const account = (id: string, label: string, provider: string, level: string, usa
 const accounts = [
   account('acct-main', 'Household Max', 'anthropic', 'getting full', 0.64, { signedInOn: [{ id: shed[0], name: shed[1] }, { id: studio[0], name: studio[1] }], logins: [login(shed), login(shed, { place: 'containers' }), login(studio, { state: 'signed-out', needsSignIn: true, canRequest: true, expiresAt: null })] }),
   account('acct-spare', 'Alex\'s second subscription, kept for the long overnight runs', 'anthropic', 'almost full', 0.97, { logins: [login(shed, { expired: true, needsSignIn: true, canRequest: true, expiresAt: ago(60 * 5) })], pendingSignIns: [{ id: studio[0], name: studio[1] }] }),
-  account('acct-codex', 'Sam\'s Codex', 'openai', 'plenty', 0.12, { owner: 'sam', logins: [login(['box-sam', 'sams-laptop'], { harness: 'codex', reporting: false, checkedAt: ago(60 * 30) })], signedInOn: [{ id: 'box-sam', name: 'sams-laptop' }],
+  // Its session window was never read, so loom has no current reading of the whole subscription: no room, not full.
+  account('acct-codex', 'Sam\'s Codex', 'openai', 'no reading', 0.12, { owner: 'sam', hasRoom: false, logins: [login(['box-sam', 'sams-laptop'], { harness: 'codex', reporting: false, checkedAt: ago(60 * 30) })], signedInOn: [{ id: 'box-sam', name: 'sams-laptop' }],
     windows: [{ window: 'week', usage: 0.12, usageReadAt: ago(95), resetsAt: ahead(60 * 24 * 2), reserve: null }, { window: 'session', usage: null, usageReadAt: null, resetsAt: null, reserve: null }] }),
   { __typename: 'RuntimeAccountSummary', label: 'Robin\'s subscription', level: 'plenty' },
+  // Just added and asked to sign in on the studio machine: signed in nowhere and never read, which is not "almost full".
+  account('acct-gemini', 'Household Gemini', 'google', 'not signed in', 0, { usage: null, usageReadAt: null, resetsAt: null, hasRoom: false,
+    signedInOn: [], logins: [], pendingSignIns: [{ id: studio[0], name: studio[1] }], windows: [] }),
 ];
 const runtimeAccounts = (modelAccounts: unknown[] = accounts) => ({
   deskTime: { timezone: 'Europe/Amsterdam' }, agents: agentRows,
@@ -171,7 +175,7 @@ const subscriptions: Scene[] = [
   subsScene('default'),
   subsScene('flagged', {}, { flag: 'Sign-in needed', only: ['side', 'compact'] }),
   subsScene('one', { RuntimeModelAccounts: runtimeAccounts([account('acct-main', 'Household Max', 'anthropic', 'plenty', 0.12)]), WeeklySubscriptions: { modelAccounts: [] } }),
-  subsScene('summaries-only', { RuntimeModelAccounts: { ...runtimeAccounts([accounts[3], { __typename: 'RuntimeAccountSummary', label: 'Household Max', level: 'almost full' }]), agentModels: [] }, '': { subscriptionSetup: null } }, { only: ['primary', 'side'] }),
+  subsScene('summaries-only', { RuntimeModelAccounts: { ...runtimeAccounts([accounts[3], { __typename: 'RuntimeAccountSummary', label: 'Household Max', level: 'almost full' }, { __typename: 'RuntimeAccountSummary', label: 'Household Gemini', level: 'not signed in' }]), agentModels: [] }, '': { subscriptionSetup: null } }, { only: ['primary', 'side'] }),
   subsScene('empty', { RuntimeModelAccounts: { ...runtimeAccounts([]), agentModels: [] } }),
   subsScene('unavailable', { RuntimeModelAccounts: 'offline' }, { only: ['side'] }),
 ];

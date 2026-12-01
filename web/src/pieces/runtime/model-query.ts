@@ -53,7 +53,7 @@ export function accountServices(rows:readonly RuntimeAccount[],search:string,att
     ...(account.logins??[]).map(login=>login.box.name),...(account.pendingSignIns??[]).map(box=>box.name));
   }
   if(!searchable.some(value=>value.toLowerCase().includes(needle)))continue;
-  if(attentionOnly && account.level!=='almost full' &&
+  if(attentionOnly && account.level!==levels.full && account.level!==levels.notSignedIn &&
     !(account.__typename==='RuntimeAccountDetail' && account.logins?.some(login=>login.needsSignIn)))continue;
   const group=services.get(provider)??[];
   group.push(account);
@@ -61,9 +61,17 @@ export function accountServices(rows:readonly RuntimeAccount[],search:string,att
  }
  return services;
 }
-/** The fullest level among a service's accounts, and whether any of them needs a sign-in. */
-export const serviceLevel=(accounts:readonly RuntimeAccount[])=>accounts.some(a=>a.level==='almost full')?'almost full':accounts.some(a=>a.level==='getting full')?'getting full':accounts[0].level;
-export const serviceNeedsSignIn=(accounts:readonly RuntimeAccount[])=>accounts.some(a=>a.__typename==='RuntimeAccountDetail'&&a.logins?.some(l=>l.needsSignIn));
+/** The levels loom says of an account (src/runtime/quota.ts, AccountLevel). "almost full" is only a real, current
+ * reading that is high; "no reading" and "not signed in" are other states, neither of them full. */
+export const levels={plenty:'plenty',getting:'getting full',full:'almost full',noReading:'no reading',notSignedIn:'not signed in'} as const;
+/** Fullest first, then the states with no reading; a service's level is the first of these any account has. */
+const levelOrder:readonly string[]=[levels.full,levels.getting,levels.plenty,levels.noReading,levels.notSignedIn];
+/** The fullest level among a service's accounts, and whether any of them needs a sign-in. A service is said full
+ * only if a reading says so: one subscription not yet signed in does not hide another's reading. */
+export const serviceLevel=(accounts:readonly RuntimeAccount[])=>levelOrder.find(level=>accounts.some(a=>a.level===level))??accounts[0].level;
+/** A sign-in that needs attention, or a subscription signed in nowhere, unless the level already says so. */
+export const serviceNeedsSignIn=(accounts:readonly RuntimeAccount[])=>serviceLevel(accounts)!==levels.notSignedIn&&
+ accounts.some(a=>a.level===levels.notSignedIn||a.__typename==='RuntimeAccountDetail'&&a.logins?.some(l=>l.needsSignIn));
 export const serviceLine=(provider:string|null,accounts:readonly RuntimeAccount[])=>
  `${provider??'Shared summaries'} · ${accounts.length} · ${serviceLevel(accounts)}`+(serviceNeedsSignIn(accounts)?' · Sign-in needed':'');
 /** Each agent's models in preference order, for agents in use; a removed agent keeps its rows for a restore. */
@@ -97,6 +105,9 @@ export const subscriptionWords={
  signInSent:'Sign-in requested. The subscription owner will receive the provider’s instructions in Inbox.',
  signInFailed:'Could not confirm the request. Check Inbox or retry.',
  stale:' · Stale reading (over an hour old)',
+ /** Said in an opened subscription whose level is not a reading. Neither is full: it has no room until it is read. */
+ notSignedIn:'Not signed in on any machine. Loom places no work on it, and cannot read its usage, until it is.',
+ noReading:'Loom has no current usage reading for it, so it places no work on it until the next reading.',
 };
 /** A usage reading over an hour old is said to be stale. */
 export const usageReadStale=(read:number,now:number)=>now-read>3_600_000;

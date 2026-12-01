@@ -60,8 +60,15 @@ contains only label and level. An agent does not inherit the privileges of the
 member who owns it. The existing outside door refuses service and runner general
 queries. Both concrete views implement the common `RuntimeAccount` interface.
 
-Level is exactly `plenty`, `getting full` or `almost full`, based on the current
-shared quota windows. Unavailable capacity is conservatively `almost full`.
+Level is exactly `plenty`, `getting full`, `almost full`, `no reading` or
+`not signed in`, based on the current shared quota windows and the account's
+sign-ins. `almost full` means only that a real, current reading is high.
+`no reading` means no current, usable reading says how full the account is: it
+was never read, its reading is a day old or past its window's reset, or the
+last provider read failed. `not signed in` means no sign-in of the account in
+`model_account_logins` is signed in and unended, on any machine. Neither of the
+last two has room, exactly as before; only the word differs. An account with
+room is always said as its reading. A summary reader learns only this one word.
 Private usage and timestamps remain the stored provider observation; an expired
 window does not manufacture a new reading. `hasRoom` reflects current admission
 capacity, including stale observations or a failed-reader latch.

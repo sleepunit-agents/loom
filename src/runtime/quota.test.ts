@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accountCapacity, type QuotaWindow } from './quota.js';
+import { accountCapacity, accountLevel, type QuotaWindow } from './quota.js';
 
 const start = Date.parse('2026-11-14T00:00:00.000Z');
 const hour = 3_600_000;
@@ -34,10 +34,40 @@ it('accounts for time since observation, without inventing a fresh allowance at 
   expect(accountCapacity([window(0.9, 9)], at(9.8))).toMatchObject({
     hasRoom: false, windows: [{ estimatedUsage: expect.closeTo(0.98), forecast: 1 }],
   });
-  expect(accountCapacity([window(0.96, 9.8)], at(10))).toMatchObject({ hasRoom: false, level: 'almost full' });
+  expect(accountCapacity([window(0.96, 9.8)], at(10))).toMatchObject({ hasRoom: false, level: 'no reading' });
   expect(accountCapacity([window(0.1, 6)], at(5)).hasRoom).toBe(false);
-  expect(accountCapacity([], at(5))).toMatchObject({ hasRoom: false, level: 'almost full' });
+  expect(accountCapacity([], at(5))).toMatchObject({ hasRoom: false, level: 'no reading' });
   expect(accountCapacity([{ ...window(0.1), usage: null, readAt: null }], at(5)).hasRoom).toBe(false);
+});
+
+it('says "no reading", never "almost full", when no current reading says how full the account is', () => {
+  // Never read: no windows at all, or a window the provider has not filled in.
+  expect(accountCapacity([], at(5))).toMatchObject({ hasRoom: false, level: 'no reading' });
+  expect(accountCapacity([{ ...window(0.1), usage: null, readAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'no reading' });
+  expect(accountCapacity([{ ...window(0.1), resetsAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'no reading' });
+  // Read once, but the reading is no longer current: a day old, or its window has reset.
+  const weekly = window(0.1, 12, 168);
+  expect(accountCapacity([weekly], at(36))).toMatchObject({ hasRoom: false, level: 'no reading' });
+  expect(accountCapacity([window(0.1, 9)], at(10))).toMatchObject({ hasRoom: false, level: 'no reading' });
+  // One window low and current, another without a reading: still not known.
+  expect(accountCapacity([window(0.2), { ...window(0.1), name: 'week', usage: null, readAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'no reading' });
+  // A real, current reading that is high is still "almost full", whatever the other windows say.
+  expect(accountCapacity([window(0.9), { ...window(0.1), name: 'week', usage: null, readAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'almost full' });
+});
+
+it('tells a subscription signed in nowhere from a full one, and leaves room exactly as the windows say', () => {
+  const full = accountCapacity([window(0.97)], at(5)), unread = accountCapacity([], at(5)), roomy = accountCapacity([window(0.2)], at(5));
+  // Signed in nowhere: neither "almost full" nor "no reading" says what to do about it.
+  expect(accountLevel(unread, false)).toBe('not signed in');
+  expect(accountLevel(full, false)).toBe('not signed in');
+  // Signed in somewhere, the reading speaks.
+  expect(accountLevel(unread, true)).toBe('no reading');
+  expect(accountLevel(full, true)).toBe('almost full');
+  // A current reading with room is said as it is: the sign-ins do not decide room.
+  expect(accountLevel(roomy, false)).toBe('plenty');
+  expect(accountLevel(roomy, true)).toBe('plenty');
+  // No room with a low reading (a large reserve) is still no room, said as "almost full".
+  expect(accountLevel(accountCapacity([{ ...window(0.45), reserve: 0.6 }], at(5)), true)).toBe('almost full');
 });
 
 it('requires a fresh reading for every window once a day has elapsed', () => {

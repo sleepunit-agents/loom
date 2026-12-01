@@ -66,6 +66,30 @@ it('lists accounts by service in the desktop\'s words: a full account with its s
   expect(sent).not.toHaveBeenCalled();
 });
 
+it('says a subscription signed in nowhere or not yet read in its own words and tone, never as almost full', async () => {
+  const unsigned = detail({ id: 'account-2', label: 'New Gemini', provider: 'gemini', level: 'not signed in', usage: null, usageReadAt: null, resetsAt: null, hasRoom: false, windows: [], logins: [], signedInOn: [] });
+  const unread = detail({ id: 'account-3', label: 'Unread Gemini', provider: 'gemini', level: 'no reading', usage: null, usageReadAt: null, resetsAt: null, hasRoom: false, windows: [], logins: [login()] });
+  const hidden = { __typename: 'RuntimeAccountSummary', label: 'Their Gemini', level: 'not signed in' };
+  answer({ accounts: [unsigned, unread, hidden] });
+  await draw('compact');
+  expect(shown()).toBe('3 subscriptions · 2 not signed in');
+  await draw('primary');
+  for (const words of ['gemini', '2 · no reading · Sign-in needed', 'Shared summaries', '1 · not signed in', 'New Gemini', 'Unread Gemini', 'Their Gemini']) expect(shown(), words).toContain(words);
+  expect(shown()).not.toContain('almost full');
+  // Neither is the "bad" tint of a full one: not signed in waits on someone, no reading is neutral.
+  const tones = Object.fromEntries(tree!.root.findAll((node) => typeof node.props['data-tone'] === 'string').map((node) => [said(node), node.props['data-tone']]));
+  expect(tones).toMatchObject({ 'not signed in': 'waiting', 'no reading': 'neutral' });
+  await press('Needs attention');
+  expect(shown()).toContain('New Gemini'); expect(shown()).toContain('Their Gemini'); expect(shown()).not.toContain('Unread Gemini');
+  // Opened, each says why it has no room. (The fake serves the weekly card of account-1 alone.)
+  for (const [opened, words] of [[unsigned, 'Not signed in on any machine.'], [unread, 'Loom has no current usage reading for it']] as const) {
+    answer({ accounts: [{ ...opened, id: 'account-1' }] });
+    await draw('primary');
+    await press(opened.label);
+    expect(shown()).toContain(words);
+  }
+});
+
 it('opens an account: usage windows with a stale reading said, room, weekly usage by a chosen grouping, sign-ins and settings', async () => {
   answer();
   await draw('primary');
