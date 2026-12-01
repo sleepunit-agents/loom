@@ -470,24 +470,57 @@ describe('the menu', () => {
     await open({ ...listed(),
       MenuTickets: answer('MenuTickets', [{ id: 't-12', title: 'Mend the pond liner', status: 'in_progress', type: 'task', project: 'garden' }, { id: 't-9', title: 'The pond, end to end', status: 'open', type: 'epic', project: 'garden' }]),
       MenuProjects: answer('MenuProjects', [{ id: 'pond', name: 'Pond', lifecycle: 'active' }]),
-      MenuPages: answer('MenuPages', [{ slug: 'pond-pump-manual', title: 'Pond pump manual', domain: 'ours/garden' }, { slug: 'digitone-midi', title: 'Digitone MIDI', domain: 'music' }]) });
+      MenuPages: answer('MenuPages', [{ slug: 'pond-pump-manual', title: 'Pond pump manual', domain: 'ours/garden' }]) });
     await typed('pond');
     // Not while the member is still typing.
     expect(f.asked.filter((n) => n.startsWith('Menu'))).toEqual([]);
     await act(async () => { await new Promise((done) => setTimeout(done, 260)); });
     expect(sent.MenuTickets).toEqual({ where: { OR: [{ id: { like: '%pond%' } }, { title: { like: '%pond%' } }] } });
     expect(sent.MenuProjects).toEqual({ where: { OR: [{ id: { like: '%pond%' } }, { name: { like: '%pond%' } }] } });
-    expect(sent.MenuPages).toEqual({ query: 'pond', first: 20 });
+    expect(sent.MenuPages).toEqual({ query: 'pond', first: 6 });
+    expect(f.asked).toContain('MenuPages');
     const groups = drawn();
     // Equal matches keep loom's order, the most recently changed first.
     expect(groups.find((g) => g[0] === 'Tickets')).toEqual(['Tickets', 'Mend the pond liner t-12 · in progress · garden', 'The pond, end to end t-9 · epic · open · garden']);
     expect(groups.find((g) => g[0] === 'Projects')).toEqual(['Projects', 'Pond project']);
-    // The knowledge search ranks every page: one that does not hold the words is left out.
     expect(groups.find((g) => g[0] === 'Knowledge')).toEqual(['Knowledge', 'Pond pump manual ours/garden']);
     const ticket = options().findIndex((o) => text(o).startsWith('Mend the pond liner'));
     for (let i = 0; i < ticket; i++) await key('ArrowDown');
     await key('Enter');
     expect(place.mock.calls).toEqual([[{ brick: 'ticket', params: { ticket: 't-12' } }]]);
+  });
+  it('asks knowledge pages by their names, so a page is found by its address before loom limits the answer', async () => {
+    const { pageSearchQuery } = await import('./command-search');
+    expect(pageSearchQuery).toContain('names:true');
+  });
+  it('keeps the option the member moved to while what loom found arrives above it, and Enter chooses it', async () => {
+    let tickets: Answer = { status: 'loading' };
+    await open({ ...listed(), MenuTickets: () => tickets, MenuProjects: { status: 'live', data: { rows: [] } }, MenuPages: { status: 'live', data: { rows: [] } } });
+    await typed('pond');
+    expect(active()).toEqual(['The pond MiraWorkingUnread']);
+    await key('ArrowDown');
+    const moved = active();
+    expect(moved).toEqual(['Search all conversations for “pond”']);
+    await act(async () => { await new Promise((done) => setTimeout(done, 260)); });
+    tickets = { status: 'live', data: { rows: [{ id: 't-12', title: 'Pond liner', status: 'open', type: 'task', project: null }] } };
+    await feed({});
+    expect(options()[0] && text(options()[0])).toContain('Pond liner');
+    expect(active()).toEqual(moved);
+    expect(box().element.getAttribute('aria-activedescendant')).toBe(options().find((o) => o.props['aria-selected'] === true)!.element.id);
+    await key('Enter');
+    expect(place).not.toHaveBeenCalled();
+  });
+  it('does not say nothing matches while the directory or a newer answer is still coming', async () => {
+    const empty = { status: 'live', data: { rows: [] } };
+    // With conversations unreadable there is no "Search all conversations" option, so an empty list can be said.
+    await open({ BoardsThreads: { status: 'offline' }, MemoryPeople: { status: 'loading' }, MenuTickets: empty, MenuProjects: empty, MenuPages: empty });
+    await typed('zq');
+    await act(async () => { await new Promise((done) => setTimeout(done, 260)); });
+    expect(text(dialog())).not.toContain('Nothing matches');
+    await feed({ MemoryPeople: { status: 'live', data: { memoryPeople: [] } }, MenuTickets: { ...empty, settling: true } });
+    expect(text(dialog())).not.toContain('Nothing matches');
+    await feed({ MenuTickets: empty });
+    expect(text(dialog())).toContain('Nothing matches');
   });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });

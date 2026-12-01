@@ -1,5 +1,5 @@
 /** What the command menu (./command-menu.tsx) finds beyond what it holds: tickets (epics among them), projects and
- * knowledge pages, each asked of loom by the read its own brick already makes, once the member has stopped typing for
+ * knowledge pages, each asked of loom by the read its own brick already makes (knowledge by names only), once the member has stopped typing for
  * a moment, and only in the first step. The words typed go to loom as a LIKE pattern (tickets, projects) or as the
  * knowledge search's query; loom answers only with what the member may read. Nothing is kept: a new opening asks
  * again. */
@@ -27,9 +27,8 @@ export const likePattern = (typed: string) => `%${typed.trim().split(/\s+/).filt
 
 export const ticketSearchQuery = `query MenuTickets($where:TasksFilters!){rows:tasks(where:$where,orderBy:{changedAt:{direction:desc,priority:1},id:{direction:asc,priority:0}},limit:${FOUND}){id title status type project}}`;
 export const projectSearchQuery = `query MenuProjects($where:ProjectsFilters!){rows:projects(where:$where,limit:${FOUND}){id name lifecycle}}`;
-// The knowledge search ranks rather than filters: more are asked for, and the menu keeps those whose words hold
-// what was typed.
-export const pageSearchQuery = 'query MenuPages($query:String!,$first:Int){rows:memoryKnowledgeSearch(query:$query,first:$first){slug title domain}}';
+// Pages by what they are called: every word in the title, slug or domain (`names`), matched before loom's limit.
+export const pageSearchQuery = 'query MenuPages($query:String!,$first:Int){rows:memoryKnowledgeSearch(query:$query,first:$first,names:true){slug title domain}}';
 
 export interface FoundTicket { id: string; title: string; status: string; type: string; project: string | null }
 export interface FoundProject { id: string; name: string; lifecycle: string }
@@ -40,7 +39,8 @@ function useFound<T>(query: string, variables: Record<string, unknown>, pause: b
   // Kept while new words load, so the menu does not empty and refill as the member types on.
   const read = useDataQuery<{ rows?: T[] | null }>(query, variables, { pause, keep: true });
   if (pause) return { status: 'idle', rows: [] };
-  if (read.status === 'live') return { status: 'live', rows: Array.isArray(read.data?.rows) ? read.data.rows : [] };
+  // An answer kept from earlier words while the new one comes (`settling`) is still shown, but is not yet the answer.
+  if (read.status === 'live') return { status: read.settling ? 'loading' : 'live', rows: Array.isArray(read.data?.rows) ? read.data.rows : [] };
   return { status: read.status === 'loading' ? 'loading' : 'unavailable', rows: [] };
 }
 
@@ -49,6 +49,6 @@ export function useMenuSearch(words: string) {
   const pause = !words, like = { like: likePattern(words) };
   const tickets = useFound<FoundTicket>(ticketSearchQuery, { where: { OR: [{ id: like }, { title: like }] } }, pause);
   const projects = useFound<FoundProject>(projectSearchQuery, { where: { OR: [{ id: like }, { name: like }] } }, pause);
-  const pages = useFound<FoundPage>(pageSearchQuery, { query: words, first: 20 }, pause);
+  const pages = useFound<FoundPage>(pageSearchQuery, { query: words, first: FOUND }, pause);
   return { tickets, projects, pages };
 }

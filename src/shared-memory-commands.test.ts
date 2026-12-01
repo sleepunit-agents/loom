@@ -517,6 +517,9 @@ it('checks a Knowledge page without changing its words unless a note is given, a
   memoryKnowledgePage:{slug:'fictional-pump',freshness_anchor:'Pump OS 1.21',sla_class:'software'},plain:{slug:'plain-fact',freshness_anchor:null,sla_class:'default'},
   memoryKnowledge:{pages:expect.arrayContaining([{slug:'fictional-pump',freshness_anchor:'Pump OS 1.21',sla_class:'software'},{slug:'plain-fact',freshness_anchor:null,sla_class:'default'}])},
   memoryKnowledgeSearch:expect.arrayContaining([{slug:'fictional-pump',freshness_anchor:'Pump OS 1.21',sla_class:'software'},{slug:'plain-fact',freshness_anchor:null,sla_class:'default'}])});
+ // By names: the title, slug or domain hold the words, not the body; a slug alone finds its page.
+ expect(await f.query('{body:memoryKnowledgeSearch(query:"pump"){slug} names:memoryKnowledgeSearch(query:"pump",names:true){slug} slug:memoryKnowledgeSearch(query:"plain-fact",names:true){slug} unnamed:memoryKnowledgeSearch(query:"plain-fact"){slug}}',raw.agent)).toEqual({
+  body:expect.arrayContaining([{slug:'fictional-pump'},{slug:'plain-fact'}]),names:[{slug:'fictional-pump'}],slug:[{slug:'plain-fact'}],unnamed:[]});
  const state=()=>knowledge.prepare(`SELECT p.body,p.updated,p.verified_at,p.freshness_anchor,p.sla_class,(SELECT count(*) FROM page_revisions r WHERE r.page_id=p.id) AS revisions,(SELECT count(*) FROM verifications v WHERE v.page_id=p.id) AS checks FROM pages p WHERE p.slug='plain-fact'`).get() as {body:string;updated:string;verified_at:string;freshness_anchor:string|null;sla_class:string;revisions:number;checks:number};
  const made=state();expect(made).toMatchObject({body:page.body,revisions:0,checks:0,freshness_anchor:null});
  const move=(at:string)=>{const now=Date.parse(at);vi.setSystemTime(now);vi.spyOn(f.clock,'now').mockReturnValue(now);};

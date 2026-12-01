@@ -8,7 +8,7 @@ import { memberOperation } from '../data/operation';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { contacts, type Person } from '../pieces/people/model';
-import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Segmented, State, Unavailable, count, words, type Act, type Params, type Place, Input, Textarea } from './brick-kit';
+import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Segmented, State, Unavailable, count, words, type Act, type Params, Input, Textarea } from './brick-kit';
 import type { Form } from './layout';
 import { personPlace } from './people-place';
 

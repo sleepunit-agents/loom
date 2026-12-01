@@ -680,11 +680,13 @@ ids, making it with `comms.open` if it does not exist.
   - **Tickets, Projects, Knowledge** (2026-12-01, the owner: "I was thinking... anything. epic, ticket, yada yada").
     Once the typing has rested for 220 ms, the menu asks loom for up to six tickets (epics among them) whose id or
     title holds the words (`tasks`, the tickets brick's LIKE pattern, most recently changed first), up to six
-    projects by id or name (`projects`), and knowledge pages (`memoryKnowledgeSearch`, which ranks every page: only
-    those whose title, address or topic hold the words stand, up to six). Each is placed as its brick: `ticket`,
+    projects by id or name (`projects`), and up to six knowledge pages whose title, address or topic hold every word
+    (`memoryKnowledgeSearch` with `names`, matched by loom before its limit, so a page is found by its address). Each is placed as its brick: `ticket`,
     `project`, `knowledge-page`. A ticket says its id, its type when it is not a task, its status and its project.
-    Nothing is asked in the second step or with nothing typed; while an answer is coming the menu does not say that
-    nothing matches, and the last answer stands until the next arrives.
+    Nothing is asked in the second step or with nothing typed; while an answer is coming (People's directory, or a
+    search whose last answer stands until the next arrives) the menu does not say that nothing matches. The option
+    under the keys is the first until the member moves it (a key or the pointer); then it stays theirs for as long as
+    it is drawn, whatever arrives above it, until what is typed changes.
   - **Conversations.** "Threads" above.
   An option matches when its words (a brick's id too: "subs" finds Subscriptions) hold what was typed, case aside:
   one whose name begins with it first, then one with a word that begins with it, then any. The groups stand in the

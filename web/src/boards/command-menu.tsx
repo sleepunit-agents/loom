@@ -18,7 +18,7 @@ import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { contacts } from '../pieces/people/model';
 import { personPlace } from './people-place';
-import { FOUND, useMenuSearch, useQuiet } from './command-search';
+import { useMenuSearch, useQuiet } from './command-search';
 import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command';
 
@@ -152,7 +152,10 @@ interface Asking { brick: string; title: string; asks: Ask[]; at: number; values
 
 function Menu({ thread, visit, place, closeBoard, close, escape, children }: CommandMenuProps & { close(): void; escape: { current: () => boolean } }) {
   const threads = useThreads(), name = useAgentNames(), catalogue = useCatalogue();
-  const [typed, setTyped] = useState(''), [moved, setMoved] = useState({ first: '', key: '' });
+  const [typed, setTyped] = useState(''), [chosen, setChosen] = useState('');
+  // Whether the option cmdk moves to now is the member's doing (a key that moves, or the pointer), not cmdk's own pick.
+  const steering = useRef(false);
+  const steer = () => { steering.current = true; queueMicrotask(() => { steering.current = false; }); };
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   // Comms' search, asked only when its option is chosen, for exactly what was typed then.
@@ -198,7 +201,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     const title = brickView(brick).title(params);
     void run(() => place({ brick, params }), (error) => refusal(title, error));
   };
-  const retype = (value: string) => { setTyped(value); setMoved({ first: '', key: '' }); setProblem(''); };
+  const retype = (value: string) => { setTyped(value); setChosen(''); setProblem(''); };
   const pick = (brick: string, title: string, asks: Ask[]) => {
     if (!asks.length) return put(brick, {});
     setAsking({ brick, title, asks, at: 0, values: {}, typedBefore: typed }); retype('');
@@ -262,9 +265,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
       for (const p of sought.projects.rows) if (projectId.test(p.id)) options.push({ key: 'project:' + p.id, group: 'projects', score: at([p.name, p.id]),
         choose: () => put('project', { project: p.id }),
         draw: <><span>{p.name}</span><small> project{p.lifecycle && p.lifecycle !== 'active' ? ` · ${p.lifecycle}` : ''}</small></> });
-      // The knowledge search ranks every page; only those whose words hold what was typed stand here.
-      for (const g of sought.pages.rows.filter((g) => knowledgePageRef.test(g.slug) && score(typed, g.title, g.slug, g.domain ?? '')).slice(0, FOUND))
-        options.push({ key: 'page:' + g.slug, group: 'knowledge', score: score(typed, g.title, g.slug, g.domain ?? ''),
+      for (const g of sought.pages.rows) if (knowledgePageRef.test(g.slug)) options.push({ key: 'page:' + g.slug, group: 'knowledge', score: at([g.title, g.slug, g.domain ?? '']),
           choose: () => put('knowledge-page', { page: g.slug }),
           draw: <><span>{g.title}</span>{g.domain && <small> {g.domain}</small>}</> });
     }
@@ -286,11 +287,11 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   })();
 
   const flat = groups.flatMap((g) => g.options), count = flat.length;
-  // The option under the keys. It is the first option until the member moves, and the first again whenever what was
-  // typed changes or a different option comes first (conversations arriving after the menu opened stand above the
-  // actions): cmdk on its own would keep an option it had chosen while it is still drawn, wherever it moved.
+  // The option under the keys: the first until the member moves, then the one they moved to for as long as it is
+  // drawn, whatever arrives above it (conversations or what loom found coming in after the menu opened). What was
+  // typed changing starts again from the first. cmdk's own picks are not the member's and are not kept.
   const first = flat[0]?.key ?? '';
-  const current = moved.first === first && flat.some((o) => o.key === moved.key) ? moved.key : first;
+  const current = chosen && flat.some((o) => o.key === chosen) ? chosen : first;
   const choose = (o: Option) => { if (!busy) o.choose(); };
   // The box keeps two keys of the second step: Enter with nothing listed gives what was typed (and hears why it does
   // not fit), and Backspace in an empty box goes back.
@@ -304,14 +305,15 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   const label = asking && ask ? askWords(asking.title, ask) : 'Search bricks, actions and conversations';
   return (
     <>
-      <Command shouldFilter={false} loop vimBindings={false} label={label} value={current} onValueChange={(key) => setMoved({ first, key })}>
+      <Command shouldFilter={false} loop vimBindings={false} label={label} value={current} onValueChange={(key) => { if (steering.current) setChosen(key); }}
+        onKeyDownCapture={(e) => { if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(e.key)) steer(); }} onPointerMoveCapture={steer}>
         <CommandInput ref={input} aria-label={label} placeholder={asking ? label + '…' : 'Bricks, actions, conversations…'} value={typed} onValueChange={retype}
           maxLength={200} spellCheck={false} aria-busy={busy || undefined} onKeyDown={keys}
           before={asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={() => back()}
             // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
         <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions and conversations'}>
-          {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
+          {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && directory.status !== 'loading' && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
           {groups.map((g, i) => (
             <Fragment key={g.group + g.label}>
               {i > 0 && <CommandSeparator />}
