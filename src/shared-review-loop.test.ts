@@ -1619,6 +1619,9 @@ it('files a ticket for each finding a referee ruled POLISH when it rules SHIP, a
  expect(filed[0].why).toContain('A referee ruled it POLISH');
  expect(filed[0].description).toContain('ruled POLISH by a referee');
  expect(filed[0].description).toContain('step 1, by codex reviewer');
+ // The head of the round that found it, not the referee's.
+ expect(filed[0].description).toContain('- Reviewed head: '+heads[0]);
+ expect(filed[1].description).toContain('- Reviewed head: '+heads[1]);
  expect(ref.words).toContain(`Loom filed tickets for the findings that do not block: ${filed.map(t=>t.id).join(', ')}.`);
 });
 
@@ -1651,4 +1654,51 @@ it('gives a finding\'s ticket to the change\'s agent, not the agent that asked f
   findings:[{line:'- MINOR src/pump.ts:4 — The log line says the rate twice.',severity:'minor',step:1,family:'codex'}]});
  expect(filed.failed).toBe(0);
  expect(f.db.select().from(s.tasks).where(eq(s.tasks.id,filed.filed[0])).get()).toMatchObject({ownerKind:'agent',owner:'mark',createdBy:'art'});
+});
+
+it('files on a SHIP only findings whose own round asked: a referee asking first publishes none of the rounds before it (t-2505)',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(2),'r1');
+ f.push();
+ await round(f,{},elsewhere(2,0,' again'),'r2');
+ const ref=await round(f,{fileFindings:true},'- F1: POLISH, the rounding is invisible.\n- F2: WRONG, fixed in this commit.\n- F3, F4: POLISH, the same rounding.\nVERDICT: SHIP','r3');
+ expect(findingTickets(f)).toEqual([]);
+ expect(ref.words).toContain('3 findings that do not block were not filed: the round that found them did not ask for tickets.');
+});
+
+/** A high tier's two seats, each with its own answer, ended one after the other; the words told of each. */
+async function twoSeats(f:F,first:string,second:string,id:string){
+ const receipt=(await (await f.ownerAsk({tier:'high',fileFindings:true},id)).json()).value as {conversation:string;second:{conversation:string}};
+ f.clock.advance(60_000);f.alive();
+ const one=await f.next(id+'-first'),two=await f.next(id+'-second');
+ await runBody(f,one,first);await runBody(f,two,second);
+ const finish=async(job:string,conversation:string,key:string)=>{
+  await f.runtime('finish',{job,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},key);
+  await vi.waitFor(()=>expect(mailed(f,conversation,f.thread.conversation)).toHaveLength(1));
+  return opened(f,conversation,f.thread.conversation);
+ };
+ const firstWords=await finish(one.id,receipt.conversation,id+'-end-first');
+ const ticketsBetween=findingTickets(f).length;
+ const secondWords=await finish(two.id,receipt.second.conversation,id+'-end-second');
+ return {firstWords,secondWords,ticketsBetween};
+}
+
+it('files a two-seat step only once both seats are in and both said CLEAR, with both seats\' findings once each (t-2505)',async()=>{
+ const f=await fixture();
+ const ended=await twoSeats(f,'- MINOR src/pump.ts:4 — The log line says the rate twice.\nVERDICT: CLEAR',
+  '- MINOR src/pump.ts:6 — The log line says the rate twice.\n- NIT src/valve.ts:1 — A comment spells valve as vlave.\nVERDICT: CLEAR','both-clear');
+ // Nothing while the other seat runs.
+ expect(ended.ticketsBetween).toBe(0);
+ expect(ended.firstWords).not.toContain('Loom filed');
+ expect(findingTickets(f).map(t=>t.title)).toEqual(['The log line says the rate twice.','A comment spells valve as vlave.']);
+ expect(ended.secondWords).toContain('Loom filed tickets for the findings that do not block');
+});
+
+it('files nothing for a two-seat step when one seat is BLOCKING, whatever the other\'s CLEAR held (t-2505)',async()=>{
+ const f=await fixture();
+ const ended=await twoSeats(f,'- MINOR src/pump.ts:4 — The log line says the rate twice.\nVERDICT: CLEAR',
+  '- MAJOR src/pump.ts:10 the rate is wrong.\nVERDICT: BLOCKING','one-blocking');
+ expect(ended.ticketsBetween).toBe(0);
+ expect(findingTickets(f)).toEqual([]);
+ expect(ended.secondWords).not.toContain('Loom filed');
 });

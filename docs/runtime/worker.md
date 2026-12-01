@@ -2337,12 +2337,19 @@ session may merge. Each rule, and why it is so:
   request inherit it (the loop record carries `fileFindings`). The findings' words
   then become tickets readable by the change's project members, so a request whose
   contract or notes hold anything they may not read leaves it out; the house
-  practice is to ask for it. When such a pull request's round is filed CLEAR, loom
-  files a ticket for each MINOR and NIT finding of that round; when a referee rules
-  SHIP, for each finding it ruled POLISH and each MINOR or NIT it did not rule WRONG
-  or MUST-FIX, numbered as in the findings file the referee was given (read from its
-  sealed handoff, never rebuilt: when loom can no longer read it, nothing is filed
-  and the round says to file them by hand). A ruling naming a finding outside that
+  practice is to ask for it. Whether a finding may be filed is its own round's:
+  only a finding produced by a step whose request asked is filed, and the round's
+  words count those left unfiled because their round did not ask (a referee asking
+  first publishes nothing of the rounds before it). A review step files once its
+  outcome is known: when its last seat is filed and every seat said CLEAR, a ticket
+  for each MINOR and NIT finding of all its seats, once each; a step with a BLOCKING
+  seat files none. When a referee rules SHIP, a ticket for each finding it ruled
+  POLISH and each MINOR or NIT it did not rule WRONG or MUST-FIX, numbered as in the
+  findings file the referee was given (read from its sealed handoff, never rebuilt:
+  when loom can no longer read it, nothing is filed and the round says to file them
+  by hand); MINOR or NIT findings that file left out for its byte bound are named in
+  the round's words to be filed by hand. Each ticket gives the head of the round
+  that found it. A ruling naming a finding outside that
   list, or a run past its end, names no more than the list
   (`src/core/conversations/review-tickets.ts`).
   A BLOCKING round files none: its findings are the author's to fix in the loop.

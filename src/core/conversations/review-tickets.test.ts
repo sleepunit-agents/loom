@@ -1,6 +1,6 @@
 /** The words of a finding's ticket and the key that files it once (review-tickets.ts, t-2505). */
 import { expect, it } from 'vitest';
-import { findingKey, findingOrigin, findingTitle, givenFindings, refereeRulings, FINDING_TITLE_MAX } from './review-tickets.js';
+import { cutFindings, findingKey, findingOrigin, findingTicketsWords, findingTitle, givenFindings, refereeRulings, FINDING_TITLE_MAX } from './review-tickets.js';
 import { FINDING_LINE_MAX } from './review-loop.js';
 
 it('titles a ticket by the finding\'s words, without its marks, severity, citation or origin label', () => {
@@ -48,4 +48,13 @@ it('reads the numbered findings of a referee\'s file as it was given, without no
   const file = ['| [loom: step 2\'s findings expired.]', '| F1 (step 1, codex): - MAJOR src/a.ts:3 the rate is wrong.', '|   The session\'s note on F1: fixed',
     '| F2 (step 3): - MINOR src/b.ts:1 a nit.', '[loom: the CRITICAL or MAJOR findings not in this file: F3.]'].join('\n');
   expect(givenFindings(file)).toEqual([{ n: 1, step: 1, family: 'codex', line: '- MAJOR src/a.ts:3 the rate is wrong.' }, { n: 2, step: 3, family: null, line: '- MINOR src/b.ts:1 a nit.' }]);
+});
+
+it('names the MINOR and NIT findings a referee\'s cut file left out, so they are filed by hand', () => {
+  const file = '| F1 (step 1, codex): - MINOR a.ts:1 x.\n[loom: this file is cut at 655360 bytes. 3 findings are not in it, all MINOR or NIT: F7 to F9. Loom still holds them.]';
+  expect(cutFindings(file)).toBe('F7 to F9');
+  expect(cutFindings('[loom: this file is cut at 655360 bytes. 2 findings are not in it, 1 of them CRITICAL or MAJOR: F7, F8. Loom still holds them.]')).toBeUndefined();
+  expect(findingTicketsWords({ filed: ['t-1'], known: [], failed: 0 }, { cut: 'F7 to F9' }))
+    .toBe("Loom filed a ticket for the findings that do not block: t-1. The referee's findings file left out F7 to F9, all MINOR or NIT: loom did not file them; file tickets for them by hand.");
+  expect(findingTicketsWords({ filed: [], known: [], failed: 0 }, { unasked: 1 })).toBe('One finding that does not block was not filed: the round that found it did not ask for tickets.');
 });

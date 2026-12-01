@@ -32,6 +32,8 @@ export interface FindingToFile {
   model?: string | null;
   /** A referee ruled it POLISH. */
   polish?: boolean;
+  /** The head the round that found it reviewed; the round being filed's when left out. */
+  head?: string;
 }
 
 const SEVERITY_WORD = /^(?:critical|major|minor|nit)\b/i;
@@ -133,7 +135,7 @@ export function fileFindingTickets(db: DataDatabase, now: () => string, input: {
         description: [
           'The review finding, as the reviewer wrote it:', '', ...finding.line.split('\n').map(l => '> ' + l), '',
           `- Pull request: ${pull} (${input.change})`,
-          `- Reviewed head: ${input.head}`,
+          `- Reviewed head: ${finding.head ?? input.head}`,
           `- Round: ${finding.step !== null ? `step ${finding.step}` : 'unknown'}, by ${who}`,
           `- Rated: ${severity}${finding.polish ? ', ruled POLISH by a referee' : ''}; ${origin === 'unsaid' ? 'the reviewer did not say whether this change introduced it' : origin === 'introduced' ? 'introduced by this change' : 'already there before this change'}`,
         ].join('\n'),
@@ -148,14 +150,38 @@ export function fileFindingTickets(db: DataDatabase, now: () => string, input: {
   return result;
 }
 
-/** What the round's words say of the tickets: which were filed, which already were, and what could not be. */
-export function findingTicketsWords(tickets: FindingTickets): string {
+/** What the round's words say of the tickets: which were filed, which already were, and what could not be; with `unasked`,
+ * how many findings were not filed because the round that found them did not ask; with `cut`, the findings a referee's
+ * file left out (all MINOR or NIT), named, which loom cannot file and asks to be filed by hand. */
+export function findingTicketsWords(tickets: FindingTickets, more: { unasked?: number; cut?: string } = {}): string {
   const parts: string[] = [];
   if (tickets.filed.length) parts.push(`Loom filed ${tickets.filed.length === 1 ? 'a ticket' : 'tickets'} for the findings that do not block: ${tickets.filed.join(', ')}.`);
   if (tickets.known.length) parts.push(`Already filed for this change: ${tickets.known.join(', ')}.`);
   if (tickets.failed) parts.push(tickets.failed === 1 ? 'Loom could not file a ticket for one finding that does not block; file it by hand.'
     : `Loom could not file tickets for ${tickets.failed} findings that do not block; file them by hand.`);
+  if (more.unasked) parts.push(`${more.unasked === 1 ? 'One finding that does not block was' : `${more.unasked} findings that do not block were`} not filed: the round that found ${more.unasked === 1 ? 'it' : 'them'} did not ask for tickets.`);
+  if (more.cut) parts.push(`The referee's findings file left out ${more.cut}, all MINOR or NIT: loom did not file ${/ to | and |, /.test(more.cut) ? 'them' : 'it'}; file tickets for ${/ to | and |, /.test(more.cut) ? 'them' : 'it'} by hand.`);
   return parts.join(' ');
+}
+
+/** For each step of a change's loop, whether its request asked that its findings become tickets (`fileFindings`), and
+ * so whether a finding it produced may be filed. */
+export function stepsAsked(db: DataDatabase, change: string): Map<number, boolean> {
+  const asked = new Map<number, boolean>();
+  const rows = db.select({ venue: conversations.venue, place: conversations.place }).from(conversations)
+    .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), sql`instr(${conversations.place}, ${change}) > 0`)).all();
+  for (const cv of rows) {
+    const request = reviewRequest(cv);
+    if (request?.target?.change !== change || !request.loop) continue;
+    asked.set(request.loop.step, asked.get(request.loop.step) === true || request.loop.fileFindings === true);
+  }
+  return asked;
+}
+
+/** The findings a referee's file names as left out for its byte bound when none of them blocks (review-brief.ts,
+ * refereeFindings): loom's own line, `… all MINOR or NIT: F7 to F9. Loom still holds them.]`. */
+export function cutFindings(file: string): string | undefined {
+  return /\[loom: this file is cut at \d+ bytes\. \d+ findings? (?:is|are) not in it, all MINOR or NIT: (.+?)\. Loom still holds them\.\]/.exec(file)?.[1];
 }
 
 /** Whether a review request of this change asked that its findings become tickets (`fileFindings`): later rounds of the

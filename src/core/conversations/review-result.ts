@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { firedOutside, recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
-import { fileFindingTickets, findingTicketsWords, FINDINGS_UNFILED, givenFindings, refereeRulings, type FindingToFile } from './review-tickets.js';
+import { cutFindings, fileFindingTickets, findingTicketsWords, FINDINGS_UNFILED, givenFindings, refereeRulings, stepsAsked, type FindingToFile } from './review-tickets.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, like, sql } from 'drizzle-orm';
@@ -534,27 +534,46 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     // POLISH ones and the MINOR and NIT it did not rule WRONG. Filed before the round, once a finding a change (a retry
     // finds them filed), and never in the way of the round: what fails is said in its words.
     let ticketWords:string|undefined;
-    // Only when the round's request asked for it (`fileFindings`): the findings' words become tickets the change's project
-    // members read.
-    if(target.change&&loop?.fileFindings&&answer!==undefined&&(ending.verdict==='CLEAR'&&!referee||ending.verdict==='SHIP'&&referee&&unseen===undefined)){
+    // Only findings whose own round's request asked for it (`fileFindings`): their words become tickets the change's
+    // project members read. A review step files once its outcome is known: when its last seat files and every seat said
+    // CLEAR, with every seat's findings. A referee's SHIP files the findings of the file it was given.
+    const stepNow=loop&&steps?steps.find(one=>one.step===loop.step):undefined;
+    const clearStep=!referee&&ending.verdict==='CLEAR'&&stepNow?.outcome==='CLEAR'&&!stepNow.pending;
+    // Nothing at all when no request of the change asked: its findings stay sealed, and nothing is said of them.
+    const asked=target.change&&loop&&(clearStep||ending.verdict==='SHIP'&&referee&&unseen===undefined)?stepsAsked(db,target.change):undefined;
+    if(target.change&&loop&&answer!==undefined&&asked&&[...asked.values()].includes(true)){
       try{
-        let findings:FindingToFile[]|undefined;
+        const headOf=new Map((steps??[]).map(one=>[one.step,one.head] as const));
+        let findings:FindingToFile[]|undefined,unasked=0,cut:string|undefined;
+        const eligible=(line:string,step:number,family:string|null,polish:boolean):FindingToFile[]=>{
+          const severity=findingLines(line)[0]?.severity;
+          if(!severity)return [];
+          if(asked.get(step)!==true){unasked++;return [];}
+          return [{line,severity,step,family,...(polish?{polish:true}:{}),...(headOf.has(step)?{head:headOf.get(step)}:{})}];
+        };
         if(referee){
           // The numbered list the referee ruled on, as it was given: never rebuilt from what loom holds now, which can
           // have lost a round to its keep time and so be numbered otherwise.
           const file=await refereeGiven(service,cv);
           const held=typeof file==='string'?givenFindings(file):undefined;
           const ruled=held?refereeRulings(refereeLines(answer),Math.max(0,...held.map(h=>h.n))):undefined;
+          if(typeof file==='string')cut=cutFindings(file);
           findings=held&&ruled?held.flatMap(h=>{
             const severity=findingLines(h.line)[0]?.severity,ruling=ruled.get(h.n);
             const files=ruling==='POLISH'||(severity==='minor'||severity==='nit')&&ruling!=='WRONG'&&ruling!=='MUST-FIX';
-            return files&&severity?[{line:h.line,severity,step:h.step,family:h.family,...(ruling==='POLISH'?{polish:true}:{})}]:[];
+            return files?eligible(h.line,h.step,h.family,ruling==='POLISH'):[];
           }):undefined;
         }
-        else findings=(lines??[]).filter(one=>one.severity==='minor'||one.severity==='nit')
-          .map(one=>({line:one.full??one.line,severity:one.severity,step:loop?.step??null,family:kept.family,model:before?.model??null}));
+        else{
+          // Every seat of the step: the others as loom holds them, this one as it files now.
+          const held=(await heldFindings(db,service.key,target.change,service.now(),undefined,{job:job.id,family:kept.family,lines:(lines??[]).map(one=>one.line)})).findings;
+          findings=held.filter(h=>h.step===loop.step).flatMap(h=>{
+            const severity=findingLines(h.line)[0]?.severity;
+            return severity==='minor'||severity==='nit'?eligible(h.line,h.step,h.family,false):[];
+          });
+        }
         ticketWords=findings===undefined?FINDINGS_UNFILED
-          :findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,asker:cv.agent,conversation:cv.id,findings}))||undefined;
+          :findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,asker:cv.agent,conversation:cv.id,findings}),{unasked,...(cut?{cut}:{})})||undefined;
       }catch{ticketWords=FINDINGS_UNFILED;}
     }
     const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined,ticketWords),model=before?.model??undefined;
