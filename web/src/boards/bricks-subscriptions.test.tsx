@@ -89,7 +89,7 @@ it('asks for a sign-in with runtime.accountSignIn only where loom says the membe
   await press('Sign in on this machine');
   expect(sent.mock.calls[0].slice(0, 2)).toEqual(['/api/runtime/accountSignIn', { account: 'account-1', box: 'box-2' }]);
   expect(reported).toHaveBeenCalledWith('signIn', {});
-  expect(shown()).toContain('Sign-in requested. The subscription owner will receive the provider’s instructions in Inbox.');
+  expect(shown()).toContain('Sign-in requested. A new Inbox item for the subscription’s owner links to the provider’s page; the code that page shows is the answer to that item.');
   expect(buttons().find((b) => said(b) === 'Sign in on this machine')!.props.disabled).toBe(true);
 });
 

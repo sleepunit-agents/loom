@@ -1173,7 +1173,7 @@ it in the desktop's words.
     `approve` or `refuse`, and after `approvals.always` succeeds `always`, each with an empty detail.
 - `question` also shows what the desktop's opened item shows around the answer: the approval of a household change
   by its plain title in place of the words stored with the item, "Open linked page" for a web address or a path of
-  this site, everything the item is about (a chip for a ticket or an approval, the id for anything else), and
+  this site (in the side form too, since a sign-in's instructions are a link the member must open), everything the item is about (a chip for a ticket or an approval, the id for anything else), and
   "Notify" (Normal, Quiet, Hidden, by `inbox.volume`) for an item the member may set it on, with what the chosen
   one means and when it ends. Not on the brick: marking the item read when it is opened (the `inbox` brick has
   Mark read), "Discuss with <agent>" (`inbox.discuss` opens a Comms thread, which this page has no brick for), the

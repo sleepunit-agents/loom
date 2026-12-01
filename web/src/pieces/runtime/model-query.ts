@@ -94,7 +94,7 @@ export const subscriptionWords={
  noLabel:'Give the subscription a label.',
  added:(machines:number)=>machines?'Subscription added. Each selected machine has a sign-in request. Watch Inbox for the provider’s instructions.':'Subscription added.',
  notConfirmed:'Could not confirm creation. Check the list or retry with the same settings.',
- signInSent:'Sign-in requested. The subscription owner will receive the provider’s instructions in Inbox.',
+ signInSent:'Sign-in requested. A new Inbox item for the subscription’s owner links to the provider’s page; the code that page shows is the answer to that item.',
  signInFailed:'Could not confirm the request. Check Inbox or retry.',
  stale:' · Stale reading (over an hour old)',
 };

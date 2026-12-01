@@ -47,7 +47,7 @@ const group = () => tree!.root.findAll((node) => node.props.role === 'group' && 
 const notify = () => group().flatMap((node) => node.findAllByType('button')).map((b) => [said(b), b.props['aria-checked'], b.element.disabled]);
 const press = (label: string) => act(async () => { await tree!.root.findAllByType('button').find((b) => said(b) === label)!.props.onClick(); });
 
-it('offers the linked page only for a web address or a path of this site, and in no compact form', async () => {
+it('offers the linked page only for a web address or a path of this site, in the side form as in the big one, and in no compact form', async () => {
   for (const [link, shown] of [['https://example.test/pump', true], ['/p/tasks/t-12', true], ['javascript:alert(1)', false], ['//evil.test/x', false], ['mailto:a@example.test', false]] as const) {
     world.item = { ...item, body: { ...item.body, link } };
     await draw();
@@ -55,6 +55,9 @@ it('offers the linked page only for a web address or a path of this site, and in
     expect(links.map((a) => [a.props.href, a.props.target, a.props.rel, said(a)]), link).toEqual(shown ? [[link, '_blank', 'noreferrer', 'Open linked page']] : []);
   }
   world.item = { ...item, body: { ...item.body, link: 'https://example.test/pump' } };
+  // A sign-in's instructions are a link the member must open: a side brick hid it once, and the Inbox said only "Open the page".
+  await draw('side');
+  expect(tree!.root.findAllByType('a').map((a) => [a.props.href, said(a)])).toEqual([['https://example.test/pump', 'Open linked page']]);
   await draw('compact');
   expect(tree!.root.findAllByType('a')).toEqual([]);
 });

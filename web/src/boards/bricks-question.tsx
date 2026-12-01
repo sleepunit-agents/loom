@@ -179,7 +179,7 @@ export function Question({ params, form, act }: { params: Params; form: Form; ac
         </Facts>
       )}
       {big && item.resolution && <Note>{item.resolution}</Note>}
-      {big && link && <Note><a href={link} target="_blank" rel="noreferrer">Open linked page</a></Note>}
+      {link && <Note><a href={link} target="_blank" rel="noreferrer">Open linked page</a></Note>}
       {big && item.discussionAgent && <Discuss key={item.id + ' ' + item.discussionAgent} item={item.id} agent={item.discussionAgent} act={act} />}
       {item.canSetVolume && big && (
         <>
