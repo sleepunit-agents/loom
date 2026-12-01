@@ -66,10 +66,10 @@ it('uses a fresh report and fails empty/failed suites in the actual proof step',
  // It names no suite file: every file it ran (src/ui/rebuild-walkthrough, account-next, programme-home) is gone.
  expect(browser).not.toMatch(/src\/ui\/[\w-]+\.integration\.test\.ts/);
 });
-it('lets a manual walkthrough run whatever the switch says, and gates only CI\'s call on it',()=>{
- // A dispatch is a person's explicit choice; LOOM_BROWSER_TESTS is the switch for CI's required call alone.
+it('gates the walkthrough on LOOM_BROWSER_TESTS from both entry points: a manual run and CI\'s call',()=>{
+ // Off means off: the owner's switch holds for a dispatch too (review of #2432, round 2).
  expect(browser).toMatch(/^  workflow_dispatch:$/m);
- expect(browser).not.toContain('vars.LOOM_BROWSER_TESTS');
+ expect(block(browser,'  walkthrough:')).toContain("if: vars.LOOM_BROWSER_TESTS == 'on'");
  expect(block(ci,'  walkthrough:')).toContain("if: vars.LOOM_BROWSER_TESTS == 'on'");
 });
 it('fails the nightly browser run unless its report shows passes and no failure',()=>{

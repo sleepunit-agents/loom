@@ -1,6 +1,7 @@
 name: Rebuild walkthrough
 on:
-  # A manual run is a person's explicit choice, so it runs whatever LOOM_BROWSER_TESTS says; that switch gates CI's call only.
+  # LOOM_BROWSER_TESTS gates this walkthrough from both entry points, a manual run and CI's call. The advisory
+  # nightly (browser-nightly.yml) is separate: it never blocks a merge.
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -8,6 +9,7 @@ permissions:
 # The caller owns cancellation; the reusable job takes no second concurrency lock.
 jobs:
   walkthrough:
+    if: vars.LOOM_BROWSER_TESTS == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
