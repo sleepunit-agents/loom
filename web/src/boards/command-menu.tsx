@@ -18,6 +18,8 @@ import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { contacts } from '../pieces/people/model';
 import { personPlace } from './people-place';
+import { FOUND, useMenuSearch, useQuiet } from './command-search';
+import { knowledgePageRef } from '../../../src/core/boards/refs';
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command';
 
 /** One entry of `bricks.catalogue`, as much of it as the menu reads. `params` is the brick's JSON Schema (input). */
@@ -138,8 +140,9 @@ export function CommandMenu(props: CommandMenuProps) {
   );
 }
 
-type Group = 'bricks' | 'actions' | 'people' | 'conversations';
-const GROUPS: Record<Group, string> = { bricks: 'Bricks', actions: 'Actions', people: 'People', conversations: 'Conversations' };
+type Group = 'bricks' | 'actions' | 'people' | 'tickets' | 'projects' | 'knowledge' | 'conversations';
+const GROUPS: Record<Group, string> = { bricks: 'Bricks', actions: 'Actions', people: 'People', tickets: 'Tickets', projects: 'Projects', knowledge: 'Knowledge', conversations: 'Conversations' };
+const ticketId = /^t-[1-9][0-9]*$/, projectId = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 /** At most this many people stand in the menu at once; the rest are in the People brick. */
 const PEOPLE = 8;
 /** One option: its words for matching, how it is drawn, and what choosing it does. A conversation is a link. */
@@ -157,6 +160,8 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   // People's directory (memoryPeople), asked only once something is typed in the first step, and matched here by
   // name: the same one read the People brick makes, and nothing about what was typed is sent.
   const directory = useMemoryQuery(typed.trim() && !asking ? memoryQueries.people() : undefined);
+  // Tickets, projects and knowledge pages, asked of loom once the typing rests (./command-search.ts).
+  const quiet = useQuiet(asking ? '' : typed), sought = useMenuSearch(quiet);
   const searching = !asking && !!searched && searched === searchWords(typed);
   const fresh = useRef<Record<string, string>>({});
   // cmdk 1.1.1 works out the box's active descendant before it draws the option it has just moved to, so after the
@@ -248,6 +253,21 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
       }
       options.push(...people.sort((a, b) => b.score - a.score).slice(0, PEOPLE));
     }
+    // What loom found for the words: it matched them already, so each stands at least as a match anywhere.
+    if (typed.trim()) {
+      const at = (words: string[]) => Math.max(1, score(typed, ...words));
+      for (const t of sought.tickets.rows) if (ticketId.test(t.id)) options.push({ key: 'ticket:' + t.id, group: 'tickets', score: at([t.id, t.title]),
+        choose: () => put('ticket', { ticket: t.id }),
+        draw: <><span>{t.title}</span><small> {t.id} · {t.type === 'task' ? '' : t.type + ' · '}{t.status.replace('_', ' ')}{t.project ? ` · ${t.project}` : ''}</small></> });
+      for (const p of sought.projects.rows) if (projectId.test(p.id)) options.push({ key: 'project:' + p.id, group: 'projects', score: at([p.name, p.id]),
+        choose: () => put('project', { project: p.id }),
+        draw: <><span>{p.name}</span><small> project{p.lifecycle && p.lifecycle !== 'active' ? ` · ${p.lifecycle}` : ''}</small></> });
+      // The knowledge search ranks every page; only those whose words hold what was typed stand here.
+      for (const g of sought.pages.rows.filter((g) => knowledgePageRef.test(g.slug) && score(typed, g.title, g.slug, g.domain ?? '')).slice(0, FOUND))
+        options.push({ key: 'page:' + g.slug, group: 'knowledge', score: score(typed, g.title, g.slug, g.domain ?? ''),
+          choose: () => put('knowledge-page', { page: g.slug }),
+          draw: <><span>{g.title}</span>{g.domain && <small> {g.domain}</small>}</> });
+    }
     const rows = searching ? (found.status === 'live' ? found.rows : []) : threads.rows;
     for (const t of rows) {
       // What Comms found is its answer to the words: it stands first, in Comms' order.
@@ -258,7 +278,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     const words = searchWords(typed);
     if (words && !searching && threads.status === 'live')
       options.push({ key: 'search', group: 'conversations', score: 0.5, draw: <span>Search all conversations for “{words}”</span>, choose: () => setSearched(words) });
-    const order: Group[] = typed.trim() ? ['bricks', 'actions', 'people', 'conversations'] : ['conversations', 'actions', 'bricks'];
+    const order: Group[] = typed.trim() ? ['bricks', 'actions', 'people', 'tickets', 'projects', 'knowledge', 'conversations'] : ['conversations', 'actions', 'bricks'];
     const best = (g: Group) => Math.max(0, ...options.filter((o) => o.group === g).map((o) => o.score));
     return [...order].sort((a, b) => best(b) - best(a)).map((g) => ({ group: g, label: GROUPS[g],
       options: options.filter((o) => o.group === g).sort((a, b) => b.score - a.score) }))
@@ -291,7 +311,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
             // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
         <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions and conversations'}>
-          {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
+          {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
           {groups.map((g, i) => (
             <Fragment key={g.group + g.label}>
               {i > 0 && <CommandSeparator />}

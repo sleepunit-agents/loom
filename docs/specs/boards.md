@@ -677,10 +677,18 @@ ids, making it with `comms.open` if it does not exist.
     (member, person or agent) and the start of their summary. Choosing one places their `person` brick (`member:` or
     `contact:`), or an agent's `agent` brick, as the `people` brick's rows do. A member who may not read the
     directory sees no group.
+  - **Tickets, Projects, Knowledge** (2026-12-01, the owner: "I was thinking... anything. epic, ticket, yada yada").
+    Once the typing has rested for 220 ms, the menu asks loom for up to six tickets (epics among them) whose id or
+    title holds the words (`tasks`, the tickets brick's LIKE pattern, most recently changed first), up to six
+    projects by id or name (`projects`), and knowledge pages (`memoryKnowledgeSearch`, which ranks every page: only
+    those whose title, address or topic hold the words stand, up to six). Each is placed as its brick: `ticket`,
+    `project`, `knowledge-page`. A ticket says its id, its type when it is not a task, its status and its project.
+    Nothing is asked in the second step or with nothing typed; while an answer is coming the menu does not say that
+    nothing matches, and the last answer stands until the next arrives.
   - **Conversations.** "Threads" above.
   An option matches when its words (a brick's id too: "subs" finds Subscriptions) hold what was typed, case aside:
   one whose name begins with it first, then one with a word that begins with it, then any. The groups stand in the
-  order of their best match, Bricks, Actions, People, Conversations on a tie; with nothing typed, Conversations, Actions,
+  order of their best match, Bricks, Actions, People, Tickets, Projects, Knowledge, Conversations on a tie; with nothing typed, Conversations, Actions,
   Bricks, as the keys opened the conversations before. The first option is the one under the keys, so Ctrl+K,
   "subs", Enter puts Subscriptions on the board. Arrow keys move and wrap, Home and End go to the ends, Enter
   chooses, Escape closes, the pointer chooses by click (a modified click on a conversation is the browser's), and
