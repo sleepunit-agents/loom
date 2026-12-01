@@ -3,6 +3,7 @@
  * raw answers of the reads those bricks make (memory/queries.ts, pieces/account/query.ts, shell/member-preferences.ts). */
 import type { BrickScenes } from '../scenes';
 import { ago, day } from './time';
+import { proseSample } from './prose';
 
 const zone = { deskTime: { at: Date.now(), timezone: 'UTC' } };
 const idle = { MemoryIdle: {}, DeskTime: zone };
@@ -226,6 +227,8 @@ const prefs = (over: object = {}) => ({ memberPreferences: [
 export const scenes: BrickScenes[] = [
   { brick: 'knowledge-page', scenes: [
     { name: 'default', params: { page: 'pond-pump' }, data: { ...idle, MemoryKnowledgePage: knowledgePage(), MemoryKnowledgeAccess: access(true) } },
+    // A page in markdown: the same sample the chat and the session brick draw (./prose.ts).
+    { name: 'prose', params: { page: 'pond-pump' }, only: ['primary', 'side'], data: { ...idle, MemoryKnowledgePage: knowledgePage({ body: proseSample, annotations: [], checks: [] }), MemoryKnowledgeAccess: access(true) } },
     { name: 'stale', params: { page: 'water-butts' }, data: { ...idle, MemoryKnowledgePage: stalePage, MemoryKnowledgeAccess: access(true) } },
     { name: 'read-only', params: { page: 'pond-pump' }, only: ['primary', 'side'], data: { ...idle, MemoryKnowledgePage: knowledgePage({ annotations: [], checks: [], checked: null }), MemoryKnowledgeAccess: access(false) } },
     { name: 'unavailable', params: { page: 'gone-page' }, data: { ...idle, MemoryKnowledgePage: { memoryKnowledgePage: null }, MemoryKnowledgeAccess: access(true) } },
