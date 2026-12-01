@@ -679,7 +679,7 @@ ids, making it with `comms.open` if it does not exist.
   chooses, Escape closes, the pointer chooses by click (a modified click on a conversation is the browser's), and
   closing gives the keyboard back to where it was. For assistive technology the box is a combobox that controls one
   listbox of options in named groups, the option under the keys is its active descendant, and how many match is
-  said politely ("3 results"). A choice that loom refuses keeps the menu open and says why in its words
+  said politely ("3 results"), in the second step too. A choice that loom refuses keeps the menu open and says why in its words
   ("Subscriptions is already on this board."; "You can’t place bricks in this conversation." for a denial); a
   failure says "That did not work. Try again."; a success closes it. Its asking of the catalogue is not one of the
   member's writes: it asks no brick for its data. What was typed is the menu's own: never a detail, the address or

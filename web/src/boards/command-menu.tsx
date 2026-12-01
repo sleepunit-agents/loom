@@ -296,7 +296,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
       {searching && found.status === 'live' && !found.rows.length && <p className="board-note">{searchNone}</p>}
       {searching && found.more && <p className="board-note">More match than these; the rest are in Comms.</p>}
       {!searching && !typed.trim() && threads.more && !asking && <p className="board-note">Older conversations are in Comms.</p>}
-      <p role="status" className="sr-only">{asking ? '' : count === 1 ? '1 result' : `${count} results`}</p>
+      <p role="status" className="sr-only">{count === 1 ? '1 result' : `${count} results`}</p>
       {problem && <p role="alert" className="board-problem">{problem}</p>}
       {/* What the panel held before, under the menu and outside cmdk's keys: this conversation's own controls, notifications. */}
       {children}
