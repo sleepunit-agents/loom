@@ -1,4 +1,4 @@
-import {approvalWatchId,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {approvalWatchId,cappedNoticeKey,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,verdictWatchId,wakeHeld,wakesInHour,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {CITED_FILES,loopMergeAllowance,loopSteps,nextStep} from './core/conversations/review-loop.js';
 import {QUOTA_WAIT_REASON} from './runtime/placement.js';
 import {roleRevision} from './runtime/work-roles.js';
@@ -957,6 +957,33 @@ it.each(mergeCallers)('rechecks cached standing allowances after the first loop 
 });
 
 /** Stop just before the worker reports the frozen review ended, to exercise a push or a storage failure at that boundary. */
+it('holds a verdict\'s mail while the wake cap holds the build session: no job runs there, and the member is told (t-2459)',async()=>{
+ const f=await fixture();
+ f.put(fixtureChange({files}));
+ const {receipt,finish}=await finalReview(f,'No findings.\nVERDICT: CLEAR','capped-verdict');
+ // The build session has had its hourly cap of wakes: another watch's ends, each of which sent it mail.
+ const build=f.root.services.conversations.conversation(f.build);
+ setHandoffWatch(f.db,f.now(),build,{id:'cv-earlier',label:'Earlier'},undefined);
+ for(let i=0;i<WAKES_PER_HOUR;i++)logWoke(f.db,f.now(),handoffWatchId('cv-earlier'),'earlier-'+i);
+ expect((await finish()).status).toBe(200);
+ const mail='review:'+receipt.conversation,watch=verdictWatchId(f.build,mail);
+ const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.source,'notice'),eq(s.inbox.sourceId,cappedNoticeKey(watch,mail)))).all();
+ await vi.waitFor(()=>expect(notices()).toHaveLength(1));
+ expect(notices()[0]!.words).toContain('nothing runs there until you write there again');
+ // No mail in the build session, so nothing starts its next job; the verdict is filed on the loop all the same.
+ expect(mailed(f,receipt.conversation)).toHaveLength(0);
+ expect(loopSteps(f.db,change).at(-1)).toMatchObject({head:f.head(),outcome:'CLEAR'});
+ // The verdict was the first wake the cap held, and its hold is logged on the session: past the hour, with the count
+ // empty again, a wake into the session is still held until the member writes there.
+ expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,watch)).get()).toMatchObject({conversation:f.build,state:'fired',enabled:false});
+ f.clock.advance(61*60_000);
+ const later=f.now(),chain={chain:[f.build],startedAt:later};
+ expect(wakesInHour(f.db,f.build,later)).toBe(0);
+ expect(wakeHeld(f.db,f.build,later,chain)).toBe('capped');
+ f.root.writes.run(()=>f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',source:'answer',sourceId:'alice-carry-on',fromKind:'person',fromId:'alice',words:'Carry on.'}));
+ expect(wakeHeld(f.db,f.build,f.now(),chain)).toBeUndefined();
+});
+
 async function finalReview(f:F,reply:string,id:string){
  const head=f.head(),asked=await f.ask({},id);
  expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);
@@ -1189,6 +1216,28 @@ it('continues a loop once when its build session ends after a push with no round
  expect(stallMail(f)).toHaveLength(1);
  expect(stallNotices(f)).toHaveLength(1);
  expect(stallNotices(f)[0].words).toContain('woke the build session once at this head already');
+});
+
+it('never tells the member a held continuation woke the session when the same stall is reported again (t-2459)',async()=>{
+ const f=await fixture();await briefed(f);
+ const one=await round(f,{},blocking(1),'stall-capped-r1');
+ f.push();
+ // The build session has had its hourly cap of wakes.
+ const build=f.root.services.conversations.conversation(f.build);
+ setHandoffWatch(f.db,f.now(),build,{id:'cv-earlier',label:'Earlier'},undefined);
+ for(let i=0;i<WAKES_PER_HOUR;i++)logWoke(f.db,f.now(),handoffWatchId('cv-earlier'),'earlier-'+i);
+ endBuild(f,'build-job',[mailed(f,one.receipt.conversation)[0].id]);
+ await reportAgain(f,'build-job');
+ expect(stallMail(f)).toHaveLength(0);
+ expect(stallNotices(f).map(n=>n.words)).toEqual([expect.stringContaining('did not wake it')]);
+ // Another job of the session ends at the same head: the continuation is spent, and the member hears it was held.
+ endBuild(f,'build-job-again');
+ await reportAgain(f,'build-job-again');await reportAgain(f,'build-job-again');
+ expect(stallMail(f)).toHaveLength(0);
+ const words=stallNotices(f).map(n=>n.words!);
+ expect(words).toHaveLength(2);
+ expect(words.join('\n')).not.toContain('woke the build session');
+ expect(words[1]).toContain('held its one wake of the build session at this head');
 });
 
 it('continues nothing when the build session ends with a round pending at its head (t-2456)',async()=>{

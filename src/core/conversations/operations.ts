@@ -11,11 +11,13 @@ import { sqlRule } from '../../policy-sql.js';
 import { actionResults, deletedThreads, inbox, threads, type conversations } from '../data/schema.js';
 import { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
+import { stuckMail as leftUndelivered } from '../../runtime/delivery-trouble.js';
 
 type Conversation = typeof conversations.$inferSelect;
 type Thread = typeof threads.$inferSelect;
 type Item = typeof inbox.$inferSelect;
-type ThreadChange = 'rename' | 'pin' | 'archive' | 'read' | 'stop' | 'delete';
+/** `resend` is a Resend of the thread's stuck mail (comms.resend); `dismiss` settles one piece of it (inbox.dismissResult). */
+type ThreadChange = 'rename' | 'pin' | 'archive' | 'read' | 'stop' | 'delete' | 'resend' | 'dismiss';
 export type ConversationAccess =
   | { action: 'open'; id: string; member: string; agent: string; project?: string; existing?: { thread: Thread; conversation: Conversation } }
   | { action: 'send'; conversation: Conversation; thread: Thread }
@@ -27,10 +29,19 @@ export interface ConversationOperationOptions {
   authorize(viewer: Viewer, access: ConversationAccess): boolean;
   /** The member sent from the page that shows boards, with this board on screen or none. Throws to refuse the send. */
   sentFromBoards?(thread: string, board: string | null, at: string): void;
+  /** Admit the conversation's stuck mail again, as it is, for the failure `failed` names (runtime/jobs.ts, Jobs.resend).
+   * Without it there is no Resend. */
+  resend?(conversation: string, failed: string): ResendOutcome;
 }
 
 const target = z.object({ thread: z.string().min(1) }).strict();
 const acknowledgement = z.object({ saved: z.literal(true) }).strict();
+/** What Resend answers when it did something or found a turn already there: how much went again and the
+ * conversation's job now. A Resend of a failure that is no longer the latest, and one loom started no turn for, are
+ * refused (`conflict`, with why) and keep no receipt, so the same button may be pressed again once that changes. */
+const resendOutput = z.object({ resent: z.number().int().nonnegative(), job: z.string().nullable(), started: z.boolean() }).strict();
+/** What Jobs.resend says, for the composition to hand over. */
+export interface ResendOutcome extends z.infer<typeof resendOutput> { stale?: true; declined?: string }
 const answerInput = z.object({ item: z.string().min(1), answer: z.enum(inbox.answer.enumValues), words: z.string().max(MESSAGE_WORDS_MAX).optional() }).strict();
 const changeInput = z.discriminatedUnion('change', [
   target.extend({ change: z.literal('rename'), title: threadTitle }),
@@ -145,15 +156,59 @@ export function registerConversationOperations(operations: Operations, service: 
     may: (v, i) => itemAccess(v, i.item, 'read'),
     run(ctx, i) { cvs.read(i.item, member(ctx.viewer)); ctx.changed('inboxReads', i.item); return { saved: true }; },
   }));
+  /** Mail for the agent of the viewer's own conversation that waits, which its member may settle (t-2473): the
+   * thread's member alone, by the same rule as any change to the thread. Nothing else of the inbox is theirs here. */
+  const stuckMail = (viewer: Viewer, id: string): Item | undefined => {
+    if (viewer.kind !== 'member') return undefined;
+    const item = service.db.select().from(inbox).where(eq(inbox.id, id)).get();
+    // What they dismissed already stays theirs to dismiss: a press repeated after it went through says saved again.
+    const dismissed = item?.state === 'resolved' && item.answer === 'dismiss' && item.answeredBy === viewer.id;
+    if (!item?.conversation || item.toKind !== 'agent' || (item.state !== 'waiting' && !dismissed)) return undefined;
+    const conversation = cvs.conversation(item.conversation);
+    if (conversation.member !== viewer.id || item.to !== conversation.agent) return undefined;
+    // Only mail no job is left to take (delivery-trouble.ts, stuckMail): never mail a turn holds or is about to take.
+    if (!dismissed && !leftUndelivered(service.db, conversation.id, conversation.agent).items.includes(item.id)) return undefined;
+    const thread = service.db.select().from(threads).where(eq(threads.conversation, conversation.id)).get();
+    return thread && options.authorize(viewer, { action: 'change', change: 'dismiss', thread, conversation }) ? item : undefined;
+  };
   operations.register(operation({ ...common, name: 'inbox.dismissResult',
     input: z.object({ id: z.string().min(1) }).strict(), output: acknowledgement,
     may: (viewer, input) => !!service.db.select({ id: actionResults.id }).from(actionResults)
-      .where(and(eq(actionResults.id, input.id), sqlRule(rules.ownNotice, viewer, getTableColumns(actionResults)))).get(),
+      .where(and(eq(actionResults.id, input.id), sqlRule(rules.ownNotice, viewer, getTableColumns(actionResults)))).get() || !!stuckMail(viewer, input.id),
     run(ctx, input) {
-      service.db.update(actionResults).set({ readAt: sql`coalesce(${actionResults.readAt}, ${new Date(ctx.now).toISOString()})` })
-        .where(and(eq(actionResults.id, input.id), eq(actionResults.member, member(ctx.viewer)))).run();
-      ctx.changed('actionResults', input.id);
+      const notice = service.db.select({ id: actionResults.id }).from(actionResults).where(and(eq(actionResults.id, input.id), eq(actionResults.member, member(ctx.viewer)))).get();
+      if (notice) {
+        service.db.update(actionResults).set({ readAt: sql`coalesce(${actionResults.readAt}, ${new Date(ctx.now).toISOString()})` })
+          .where(eq(actionResults.id, notice.id)).run();
+        ctx.changed('actionResults', input.id);
+        return { saved: true };
+      }
+      // A stuck piece of the member's own conversation's mail: settled, recorded as dismissed by them.
+      const item = stuckMail(ctx.viewer, input.id);
+      if (!item) throw new OperationError('conflict', 'That mail no longer waits');
+      if (item.state === 'waiting' && !cvs.dismiss(item.id, member(ctx.viewer))) throw new OperationError('conflict', 'That mail no longer waits');
+      ctx.changed('inbox', item.id); ctx.changed('inbox', item.conversation!);
+      if (item.thread) changed(ctx, item.thread);
       return { saved: true };
+    },
+  }));
+
+  // Resend (t-2467) of one failure: `job` is the failed job the page showed, checked in the admission's own transaction,
+  // so an old tab's Resend never sends a newer failure's mail. The page names the command after that failure too, so a
+  // second press of the same Resend replays this receipt.
+  const resend = options.resend;
+  if (resend) operations.register(operation({ ...common, name: 'comms.resend', input: target.extend({ job: z.string().min(1).max(200) }), output: resendOutput,
+    may: (v, i) => threadAccess(v, i.thread, 'resend'),
+    run(ctx, i) {
+      member(ctx.viewer);
+      const thread = service.threads.thread(i.thread);
+      const { stale, declined, ...result } = resend(thread.conversation, i.job);
+      // Refused, not answered: the transaction rolls back and no receipt is kept for this command.
+      if (stale) throw new OperationError('conflict', 'A newer turn has failed since. Resend that one.');
+      if (declined !== undefined) throw new OperationError('conflict', `loom did not start a turn: ${declined}.`);
+      if (result.resent) { changed(ctx, i.thread); ctx.changed('inbox', thread.conversation); ctx.changed('messages', i.thread); }
+      if (result.job) ctx.changed('job', result.job);
+      return result;
     },
   }));
 
