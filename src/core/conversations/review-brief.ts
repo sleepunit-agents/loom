@@ -32,6 +32,11 @@ export function quotedData(text: string): string {
   return text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map(line => line ? '| ' + line : '|').join('\n');
 }
 
+/** What blocks a merge (Jonathan, 2026-12-01): a security hole, or functionality that is actually broken in ordinary
+ * use. Accessibility gaps and rare cases with a mild result are true and worth doing, as their own tickets: they do not
+ * stop a working change. A rare case whose result is severe still blocks. Said to reviewers and referees alike. */
+export const WHAT_BLOCKS = 'CRITICAL or MAJOR is only for a security hole, or for functionality that is actually broken in ordinary use. Everything else is MINOR or NIT and does not block: the author files it as its own ticket. That includes accessibility gaps, a rare edge case whose result is mild (a little slower, or a crash that almost never happens), performance that is fine in ordinary use, and wording, labels or tests that could be better. A rare edge case whose result is severe (a security compromise, data lost or exposed, control of the machine) is still CRITICAL or MAJOR.';
+
 export function reviewBrief(input: ReviewBriefInput): string {
   const { target, pull } = input;
   const against = pull ? `${target.base}, the merge base of the pull request with ${pull.baseBranch}` : `${target.base}, the commit's parent`;
@@ -56,6 +61,7 @@ export function reviewBrief(input: ReviewBriefInput): string {
     `CLEAR is the expected answer when nothing material is wrong with the change. You are not asked to find something: a review that finds nothing that matters and says so is a good review, and loom does not count a finding as effort.`,
     'Your answer: start each finding line with its severity (CRITICAL, MAJOR, MINOR or NIT), then the file and line, and why it matters. List marks, numbering, headings and emphasis may precede the severity; do not put a file path or a label such as Finding 1 before it. If there are no findings, say No findings.',
     `Say in each finding whether this change introduced it or it was already there before (pre-existing). A pre-existing issue is NIT or MINOR at most, whatever its weight, and never blocks: give it CRITICAL or MAJOR only when this change introduced it or made it worse.`,
+    `What blocks: ${WHAT_BLOCKS}`,
     `Cite each file by its path in the repository, with its line (\`src/x.ts:93\`, or \`src/x.ts:93-120\` for a range), never by its path in this container (not \`${REVIEW_TREE}/src/x.ts:93\`): the thread you answer reads the repository, not the copy.`,
     'End your answer with one final line, exactly `VERDICT: CLEAR` or `VERDICT: BLOCKING`. Only that last line of your final answer is read for a verdict. An answer without it is recorded as a failed review.',
   ].join('\n');
@@ -206,8 +212,9 @@ export function refereeBrief(input: RefereeBriefInput): { brief: string; finding
     ...(file.unnoted ? [`The author's notes on ${file.unnoted.map(n => 'F' + n).join(', ')} did not fit beside the findings and are not in the file; those findings are.`] : []),
     '',
     'Your answer: for each finding, by its number, check it against the commit and the contract and rule it one of:',
-    '- MUST-FIX: a real defect, introduced or made worse by this change, that a user, an attacker or an operator would hit, or a breach of the contract.',
-    '- POLISH: true, but not worth another round.',
+    '- MUST-FIX: a real defect, introduced or made worse by this change, that blocks by the rule below: a security hole, functionality actually broken in ordinary use, or a rare case whose result is severe.',
+    '- POLISH: true, but not worth another round: the author files it as its own ticket. Accessibility gaps and rare cases with a mild result are POLISH.',
+    `What blocks: ${WHAT_BLOCKS}`,
     '- WRONG: not a defect, or already fixed in this commit.',
     `Give each ruling on its own line with the finding it is about and one sentence of why, citing files by their path in the repository with the line (\`src/x.ts:93\`), never by their path in this container. Findings that share a ruling and its reason may share a line, named as a run or a list (\`F3 to F9, F12: POLISH, the same nit restated.\`), so your answer stays within its bound of ${MESSAGE_WORDS_MAX.toLocaleString('en-US')} characters however many findings there are.`,
     'Raise no new findings of your own unless one is a MUST-FIX by the definition above.',

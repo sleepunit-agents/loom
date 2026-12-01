@@ -2234,6 +2234,14 @@ finding lines to owners who may read the card.
   issue is NIT or MINOR at most and never blocks. *Why:* Jonathan's ruling
   (2026-11-30, t-2483): a reviewer that reads its job as "find something" finds
   something every round, and a loop on pre-existing issues never ends.
+  It also says what blocks (`WHAT_BLOCKS`): CRITICAL or MAJOR only for a security
+  hole or functionality actually broken in ordinary use; accessibility gaps, rare
+  edge cases with a mild result (a little slower, a crash that almost never
+  happens), fine-in-practice performance and wording are MINOR or NIT, filed by the
+  author as their own tickets; a rare case with a severe result (a security
+  compromise, data lost or exposed, control of the machine) still blocks. *Why:*
+  Jonathan (2026-12-01), after #2436's five rounds on ever-smaller findings: "show
+  stoppers should be security issues or genuine broken functionality."
 - **The copy.** Only a worker that says it gives frozen reviews their copy
   (`frozenReviews` on `runtime.next`) is offered one. Its `build` fetches both
   commits by their full ids into its own mirror, writes the head commit's files,
@@ -2622,8 +2630,10 @@ session may merge. Each rule, and why it is so:
   churn, not of a broken change, and to weigh whether each finding is real and
   introduced by this change; a pre-existing issue the change did not make worse is
   POLISH at most (t-2483). It rules each finding, by number,
-  MUST-FIX (a real defect, introduced or made worse by this change, that a user,
-  attacker or operator would hit, or a breach of the contract), POLISH (true but not worth another round) or WRONG (not a defect, or
+  MUST-FIX (a real defect, introduced or made worse by this change, that blocks by
+  `WHAT_BLOCKS`: a security hole, functionality actually broken in ordinary use, or
+  a rare case with a severe result), POLISH (true but not worth another round, its
+  own ticket; accessibility gaps and mild rare cases are POLISH) or WRONG (not a defect, or
   already fixed), and its answer's last line is exactly `VERDICT: SHIP` or
   `VERDICT: FIX`; anything else is no ruling (`replyRuling`). Its ruling comes, like
   any frozen review's verdict, only from its final answer after its job ends with
