@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { recordWatch, logTrigger } from '../tempo/triggers.js';
+import { firedOutside, recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
@@ -26,7 +26,7 @@ import { changeReviewStore, replyVerdict, NO_VERDICT, TREE_CHANGED } from '../..
 import { FROZEN_REVIEW_REPLY } from './review-confinement.js';
 import { OperationError } from '../operations/index.js';
 import { linkReviewCitations } from './review-citations.js';
-import { briefChain, briefWord, cappedWords, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, setApprovalWatch, wakeHeld, type Chain, type WakeFacts } from './wakes.js';
+import { briefChain, briefWord, capHolds, cappedNoticeKey, cappedWords, CAPPED_LOG, logCapped, triggerLogged, verdictWatchId, WOKE_LOG, chainColumns, deliverWake, handoffWatchId, memberChain, onward, sessionPulls, sessionEndWords, stopHandoffWatch, setApprovalWatch, wakeHeld, type Chain, type WakeFacts } from './wakes.js';
 
 /** Why a frozen review has no verdict, in loom's fixed words, for the round and the asking thread. */
 export const FROZEN_NO_TREE = 'The worker did not report the reviewed files at the end of the round, so loom cannot say the reviewer read the commit it was given.';
@@ -172,8 +172,8 @@ export async function prepareReviewResult(service: CommsMessages, cv: typeof con
     return item ? service.attach(row, item) : row;
   };
 }
-const tellMember = (service: CommsMessages, cv: typeof conversations.$inferSelect, parent: string) => (words: string) => {
-  service.threads.conversations.send({ toKind: 'person', to: cv.member!, member: cv.member!, source: 'notice', sourceId: `wake-capped:${cv.id}`, fromKind: 'unknown', words, refs: [parent] });
+const tellMember = (service: CommsMessages, cv: typeof conversations.$inferSelect, parent: string) => (words: string, key: string) => {
+  service.threads.conversations.send({ toKind: 'person', to: cv.member!, member: cv.member!, source: 'notice', sourceId: key, fromKind: 'unknown', words, refs: [parent] });
 };
 /** A handed-off session's end, for the thread that asked: one piece of mail, whatever way its job ended, with loom's
  * words from the record (wakes.ts, sessionEndWords) and then the session's own reply when it gave one (it is in the
@@ -275,20 +275,25 @@ export const loopStallMail = (stall: LoopStall) =>
  * continuation was spent and that is still stalled, tells the member once instead. */
 function continueStalledLoop(service: CommsMessages, session: typeof conversations.$inferSelect, stall: LoopStall, sealed: string) {
   const { db } = service, at = service.now(), id = loopStallId(stall.change, stall.head), member = session.member!;
-  const notice = (why: string) => service.threads.conversations.send({ toKind: 'person', to: member, member, project: session.project, agent: session.agent,
-    source: 'notice', fromKind: 'unknown', sourceId: JSON.stringify(['review-loop-stalled', stall.change, stall.head]),
+  const notice = (why: string, key = JSON.stringify(['review-loop-stalled', stall.change, stall.head])) => service.threads.conversations.send({ toKind: 'person', to: member, member, project: session.project, agent: session.agent,
+    source: 'notice', fromKind: 'unknown', sourceId: key,
     words: `${stallWords(stall)} ${why} Resume the build session to ask for it at the current head.`, refs: [session.id, stall.change] });
+  // A continuation already spent at this head: say what it did, never that it woke the session when the cap held it.
   if (db.select({ id: triggers.id }).from(triggers).where(eq(triggers.id, id)).get())
-    return notice('Loom woke the build session once at this head already, and it ended again without asking.');
+    return notice(triggerLogged(db, id, WOKE_LOG) ? 'Loom woke the build session once at this head already, and it ended again without asking.'
+      : triggerLogged(db, id, CAPPED_LOG) ? 'Loom held its one wake of the build session at this head at the wake limit, so it has not been woken here.'
+      : 'Loom could not wake the build session at this head: its brief carries no member\'s chain.');
   recordWatch(db, at, { id, ownerKind: 'agent', owner: session.agent, sourceKind: 'job', watches: id, lifespan: 'once', targetKind: 'inbox', toKind: 'agent',
     to: session.agent, project: session.project, note: `Wake the build when its review loop stalls at ${stall.head.slice(0, 12)}`, conversation: session.id,
     askedByKind: 'member', askedBy: member });
-  const brief = briefChain(db, session.id), held = wakeHeld(db, session.id, at, brief && onward(brief, session.id));
-  const item = deliverWake(db, at, { parent: session.id, child: session, watchId: id, event: JSON.stringify(['loop-stall', stall.change, stall.head]),
+  const brief = briefChain(db, session.id), held = wakeHeld(db, session.id, at, brief && onward(brief, session.id)), event = JSON.stringify(['loop-stall', stall.change, stall.head]);
+  const item = deliverWake(db, at, { parent: session.id, child: session, watchId: id, event,
     facts: { event: 'ended', change: stall.change, number: stall.number }, tell: () => {},
     send: columns => service.threads.conversations.send({ conversation: session.id, toKind: 'agent', to: session.agent, source: 'handoff', sourceId: id,
       fromKind: 'agent', fromId: session.agent, words: sealed, ...columns, project: session.project, member: session.member, agent: session.agent, refs: [session.id] }) });
-  if (!item) notice(held === 'capped' ? cappedWords(session.id, 'the stalled loop') : 'Loom could not wake the build session: its brief carries no member\'s chain.');
+  // A hold at the cap is its own notice (wakes.ts, cappedNoticeKey), so the later notice of a spent continuation still reaches the member.
+  if (held === 'capped') notice(cappedWords(session.id, 'the stalled loop'), cappedNoticeKey(id, event));
+  else if (!item) notice('Loom could not wake the build session: its brief carries no member\'s chain.');
 }
 
 /** A build can finish its fix after the parent's once-only watch fired on an earlier turn.
@@ -573,12 +578,28 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
 
 /** The asking build session's copy of a frozen review's end (review-place.ts, reviewSession): mail in its conversation,
  * sealed like a handoff brief, from the agent, on its member's word. It waits for the session's job to end and starts
- * its next one, so the session that asked comes back to the verdict. Once: keyed by the review's conversation. */
+ * its next one, so the session that asked comes back to the verdict. Once: keyed by the review's conversation. Held,
+ * like every wake, while the cap holds the session (wakes.ts, capHolds): no mail, so no job runs there, and the member
+ * is told once for this verdict instead; the verdict stays filed on the loop for the session to read when resumed. */
 async function prepareSessionResult(service:CommsMessages,cv:typeof conversations.$inferSelect,session:typeof conversations.$inferSelect,words:string,suffix=''){
   const {db}=service,sealed=await sealHandoff(service.key,words,service.now(),commsKeepDays(db)),sourceId='review:'+cv.id+suffix;
   return ()=>{
     const prior=db.select({id:inbox.id}).from(inbox).where(and(eq(inbox.conversation,session.id),eq(inbox.source,'handoff'),eq(inbox.sourceId,sourceId))).get();
     if(prior)return prior;
+    if(capHolds(db,session.id,service.now())){
+      // Filed as a once-only watch on the session, fired and held here, so the hold is logged on the session's conversation
+      // like any other (wakes.ts, logCapped): it stands past the hour until the member writes there.
+      const at=service.now(),watch=verdictWatchId(session.id,sourceId);
+      if(!db.select({id:triggers.id}).from(triggers).where(eq(triggers.id,watch)).get()){
+        recordWatch(db,at,{id:watch,ownerKind:'agent',owner:session.agent,sourceKind:'job',watches:watch,lifespan:'once',targetKind:'inbox',toKind:'agent',to:session.agent,
+          project:session.project,note:`Wake the build with the verdict of “${cv.label}”`,conversation:session.id,askedByKind:'member',askedBy:cv.member!});
+        firedOutside(db,at,watch,sourceId);
+        logCapped(db,at,watch);
+      }
+      service.threads.conversations.send({toKind:'person',to:cv.member!,member:cv.member!,source:'notice',sourceId:cappedNoticeKey(watch,sourceId),
+        fromKind:'unknown',words:cappedWords(session.id,'the verdict of “'+cv.label+'”'),refs:[session.id,cv.id]});
+      return undefined;
+    }
     // On the chain the review's brief came on, if any: the session that asked is on it, and its next job continues it.
     // Off a chain, it carries the word its brief carried and no other: loom never stamps a member's word it did not read.
     const chain=suffix?undefined:briefChain(db,cv.id),word=briefWord(db,cv.id);

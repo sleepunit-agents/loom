@@ -14,7 +14,7 @@
  * works on that member's word, as if they had just spoken; mail on no chain (a schedule nobody in a chain asked for,
  * a guest, a bridge message) never does. */
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, like, or } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { approvals, changeChecks, changes, conversations, inbox, inboxRefs, jobs, messages, threads, triggerLog, triggers, turns } from '../data/schema.js';
 import { frozenReview, jobMatchesConversation, reviewRequest, reviewThread } from './review-place.js';
@@ -27,7 +27,10 @@ import { firedOutside, logTrigger, recordWatch, stoppedOutside } from '../tempo/
  * rounds with two seats and a referee, beside its build session) made well under one every ten minutes. Twelve is one
  * every five minutes, on average, for a whole hour: room for real work, and a stop within the hour for two bodies that
  * keep waking each other. Past it a watch still fires (it is once-only) and its marker is drawn, saying it did not wake
- * the conversation, but no mail is sent: nothing starts a turn, on anybody's word, until the member writes there. */
+ * the conversation, but no mail is sent: nothing starts a turn, on anybody's word, until the member writes there. That
+ * holds past the hour too: a hold at the cap is logged (CAPPED_LOG), and every later wake into the conversation is held
+ * with it until a message of the member's arrives there after it, so the chain's other watches cannot pick the loop up
+ * again an hour later on the member's word (t-2459). */
 export const WAKES_PER_HOUR = 12;
 const HOUR_MS = 60 * 60_000;
 
@@ -111,6 +114,29 @@ export function briefWord(db: DataDatabase, child: string): { kind: 'member' | '
  * without waking (past the cap, or set on no chain) has none. */
 export const WOKE_LOG = 'woke';
 export const logWoke = (db: DataDatabase, at: string, trigger: string, item: string): void => logTrigger(db, at, trigger, WOKE_LOG, item);
+/** The trigger log row written where a wake is held at the cap: the stop that stands until the member writes there. Its
+ * note is the last inbox sequence number in the trigger's conversation when it was held, so what came after the hold is
+ * told by the conversation's own order, not by a clock that can give the hold and a message the same millisecond. */
+export const CAPPED_LOG = 'wake-capped';
+export function logCapped(db: DataDatabase, at: string, trigger: string): void {
+  const conversation = db.select({ conversation: triggers.conversation }).from(triggers).where(eq(triggers.id, trigger)).get()?.conversation;
+  const last = conversation ? db.select({ seq: inbox.seq }).from(inbox).where(eq(inbox.conversation, conversation)).orderBy(desc(inbox.seq)).limit(1).get()?.seq : undefined;
+  logTrigger(db, at, trigger, CAPPED_LOG, String(last ?? 0));
+}
+/** The member's notice for one held event: a watch and the event it fired on (or a mail's own key), so each held event
+ * is told once and a later one is never folded into an earlier notice. */
+export const cappedNoticeKey = (watch: string, event: string): string => 'wake-capped:' + JSON.stringify([watch, event]);
+/** Whether the conversation's loop stopped at the cap and its member has not written there since: the last hold at the
+ * cap (CAPPED_LOG on a trigger into this conversation) with no message of the member's after it in the conversation. */
+function stoppedAtCap(db: DataDatabase, conversation: string): boolean {
+  const last = db.select({ note: triggerLog.note }).from(triggerLog).innerJoin(triggers, eq(triggers.id, triggerLog.trigger))
+    .where(and(eq(triggers.conversation, conversation), eq(triggerLog.event, CAPPED_LOG))).orderBy(desc(triggerLog.seq)).limit(1).get();
+  if (!last) return false;
+  const member = db.select({ member: conversations.member }).from(conversations).where(eq(conversations.id, conversation)).get()?.member;
+  if (!member) return true;
+  return !db.select({ id: inbox.id }).from(inbox).where(and(eq(inbox.conversation, conversation), eq(inbox.fromKind, 'person'), eq(inbox.fromId, member),
+    gt(inbox.seq, Number(last.note) || 0))).limit(1).get();
+}
 /** How many wakes this conversation has had in the hour before `now`: watches whose firing put mail in its inbox. */
 export function wakesInHour(db: DataDatabase, conversation: string, now: string): number {
   const since = new Date(Date.parse(now) - HOUR_MS).toISOString();
@@ -119,14 +145,21 @@ export function wakesInHour(db: DataDatabase, conversation: string, now: string)
 }
 /** Why a watch's firing wakes nobody, or nothing when it wakes the conversation: `unchained` when it carries no member's
  * chain (a watch set on none), `capped` when the conversation has had WAKES_PER_HOUR wakes in the last hour. A wake that
- * is held sends no mail at all (deliverWake), so no turn runs on anybody's word. Asked before the wake is counted. */
+ * is held sends no mail at all (deliverWake), so no turn runs on anybody's word; once one is held at the cap (logCapped),
+ * every later one is too, until the member writes there. Asked before the wake is counted. */
 export function wakeHeld(db: DataDatabase, conversation: string, now: string, chain: Chain | undefined): 'unchained' | 'capped' | undefined {
   if (!chain) return 'unchained';
-  return wakesInHour(db, conversation, now) >= WAKES_PER_HOUR ? 'capped' : undefined;
+  return capHolds(db, conversation, now) ? 'capped' : undefined;
 }
-/** The member's notice when the cap holds a wake: the one place they hear the loop has stopped. */
+/** Whether the cap holds the conversation now: WAKES_PER_HOUR wakes in the last hour, or a hold at the cap its member
+ * has not written there since. Also asked of mail that starts a job there without a watch (a review's verdict to the
+ * build session that asked, review-result.ts). */
+export const capHolds = (db: DataDatabase, conversation: string, now: string): boolean =>
+  wakesInHour(db, conversation, now) >= WAKES_PER_HOUR || stoppedAtCap(db, conversation);
+/** The member's notice when the cap holds a wake: the one place they hear the loop has stopped. True whenever it is
+ * said, in the hour the cap was reached or after it. */
 export const cappedWords = (conversation: string, what: string): string =>
-  `Conversation ${conversation} has had ${WAKES_PER_HOUR} wakes in the last hour, so ${what} did not wake it: loom sent no mail and nothing runs there until you write there again.`;
+  `Conversation ${conversation} reached its limit of ${WAKES_PER_HOUR} wakes an hour, so ${what} did not wake it: loom sent no mail and nothing runs there until you write there again.`;
 
 /** The fixed facts a wake marker shows: ids and loom's own words, never anybody's. Kept in the marker's `tool` column
  * as JSON; the page draws "Woken · #2401 merged · 11:42", with chips to the pull request and the session, and on
@@ -197,7 +230,7 @@ export function stopHandoffWatch(db: DataDatabase, at: string, child: string, wh
  * `woke` and draws the marker on it. A held wake sends no mail, draws its marker as held, and past the cap tells the
  * member. Answers the mail, or nothing: no watch standing (stopped, fired already, never set) is no wake and no mail. */
 export function deliverWake(db: DataDatabase, at: string, input: { parent: string; child: Pick<typeof conversations.$inferSelect, 'id' | 'label' | 'member'>;
-  watchId?: string; event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string): void;
+  watchId?: string; event: string; facts: Omit<WakeFacts, 'trigger' | 'session' | 'word' | 'chainAt' | 'links' | 'held'>; tell(words: string, key: string): void;
   send(columns: ReturnType<typeof chainColumns>): typeof inbox.$inferSelect }): typeof inbox.$inferSelect | undefined {
   const watch = input.watchId ? db.select().from(triggers).where(and(eq(triggers.id,input.watchId),eq(triggers.enabled,true))).get() : handoffWatch(db, input.child.id);
   if (!watch || !input.child.member) return undefined;
@@ -206,7 +239,8 @@ export function deliverWake(db: DataDatabase, at: string, input: { parent: strin
   const held = wakeHeld(db, input.parent, at, chain);
   const item = held ? undefined : input.send(chainColumns(chain!, input.child.member));
   if (item) logWoke(db, at, watch.id, item.id);
-  if (held === 'capped') input.tell(cappedWords(input.parent, `the end of “${input.child.label}”`));
+  if (held === 'capped') logCapped(db, at, watch.id);
+  if (held === 'capped') input.tell(cappedWords(input.parent, `the end of “${input.child.label}”`), cappedNoticeKey(watch.id, input.event));
   drawWake(db, at, input.parent, { ...input.facts, session: input.child.id, trigger: watch.id,
     ...(item ? { word: input.child.member, chainAt: chain!.startedAt, links: chain!.chain.length } : { held }) }, item?.id ?? null);
   return item;
@@ -301,6 +335,14 @@ export function setHandoffWatch(db: DataDatabase, at: string, parent: Pick<typeo
     toKind: 'agent', to: parent.agent, project: parent.project, note: `Wake when “${child.label}” ends`, conversation: parent.id, askedByKind: 'member', askedBy: parent.member });
   if (chain) recordTriggerChain(db, at, id, chain);
 }
+
+/** The once-only watch a verdict's wake into the build session that asked is filed under when the cap holds it
+ * (review-result.ts, prepareSessionResult): that mail has no watch of its own, and a hold needs one to be logged on. */
+export const verdictWatchId = (session: string, mail: string): string =>
+  'wake-' + createHash('sha256').update('verdict\0' + session + '\0' + mail).digest('hex').slice(0, 32);
+/** Whether a watch's firing was held at the cap (CAPPED_LOG), or woke its conversation (WOKE_LOG). */
+export const triggerLogged = (db: DataDatabase, trigger: string, event: typeof CAPPED_LOG | typeof WOKE_LOG): boolean =>
+  !!db.select({ seq: triggerLog.seq }).from(triggerLog).where(and(eq(triggerLog.trigger, trigger), eq(triggerLog.event, event))).limit(1).get();
 
 export const approvalWatchId = (approval: string): string =>
   'wake-' + createHash('sha256').update('approval\0' + approval).digest('hex').slice(0, 32);

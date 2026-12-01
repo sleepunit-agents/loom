@@ -5,9 +5,9 @@ import {and,eq,like} from 'drizzle-orm';
 import {bodyFixture,bodyCredentials,credentialHash} from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import {bodyConversationClient} from './runtime/conversation-client.js';
-import {changeEndEvent,handoffWatchId,logWoke,memberChain,wakeHeld,wakeFacts,wakesInHour,fireHandoffWatch,drawWake,setHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {cappedNoticeKey,changeEndEvent,deliverWake,handoffWatchId,logWoke,memberChain,wakeHeld,wakeFacts,wakesInHour,fireHandoffWatch,drawWake,setHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {placeFiring} from './shared-place-triggers.js';
-import {logTrigger} from './core/tempo/triggers.js';
+import {logTrigger,recordWatch} from './core/tempo/triggers.js';
 import {lateMailJoins} from './shared-place-mail.js';
 import {mergeTargetFor} from './apps/merge-target.js';
 
@@ -211,6 +211,8 @@ const priorWakes=(f:F,n:number)=>{
  for(let i=0;i<n;i++){const child={id:'cv-prior-'+i,label:'Prior handoff'};setHandoffWatch(f.db,at,cv,child,undefined);fireHandoffWatch(f.db,at,child.id,'finished');logWoke(f.db,at,handoffWatchId(child.id),'in-prior-'+i);}
  return cv;
 };
+/** The member's notices that the cap held a wake: one per held event (wakes.ts, cappedNoticeKey). */
+const cappedNotices=(f:F)=>f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.source,'notice'),like(s.inbox.sourceId,'wake-capped:%'))).all();
 const opened=async(f:F,item:typeof s.inbox.$inferSelect)=>{const env=JSON.parse(item.words!.slice(item.words!.indexOf('{')));return f.root.services.comms.key.open(Buffer.from(env.cipher,'base64'));};
 
 it('sends no mail past the hourly cap: the session\'s end is drawn as not woken, and the member is told',async()=>{
@@ -224,10 +226,25 @@ it('sends no mail past the hourly cap: the session\'s end is drawn as not woken,
  // Nothing that could start a turn: no mail to the agent, no wake turn.
  expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,cv.id),eq(s.inbox.toKind,'agent'),eq(s.inbox.source,'handoff'))).all()).toHaveLength(0);
  expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,cv.id),eq(s.turns.kind,'wake'))).all()).toHaveLength(0);
- expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.sourceId,'wake-capped:'+child))).get()?.words).toContain('did not wake it');
+ expect(cappedNotices(f)).toHaveLength(1);
+ expect(cappedNotices(f)[0]!.sourceId).toContain(cappedNoticeKey(handoffWatchId(child),'').slice(0,-4));
+ expect(cappedNotices(f)[0]!.words).toContain('did not wake it');
  // The held wake is no wake: the count stays at the cap.
  expect(wakesInHour(f.db,cv.id,new Date(f.clock.now()).toISOString())).toBe(WAKES_PER_HOUR);
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,handoffWatchId(child))).get()).toMatchObject({state:'fired'});
+ // The hold is logged, so it stands past the hour until the member writes there (t-2459).
+ f.clock.advance(61*60_000);
+ const later=new Date(f.clock.now()).toISOString();
+ expect(wakesInHour(f.db,cv.id,later)).toBe(0);
+ expect(wakeHeld(f.db,cv.id,later,{chain:[cv.id],startedAt:later})).toBe('capped');
+ // Another watch on the same session, held too, is told as its own event: its notice is not folded into the first.
+ const second='watch-second-'+child,keys:string[]=[];
+ recordWatch(f.db,later,{id:second,ownerKind:'agent',owner:'art',sourceKind:'job',watches:second,lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',
+  project:cv.project,note:'A second watch on the session',conversation:cv.id,askedByKind:'member',askedBy:cv.member!});
+ expect(deliverWake(f.db,later,{parent:cv.id,child:{id:child,label:'Build the fictional pump page',member:cv.member},watchId:second,event:'second',facts:{event:'ended'},
+  tell:(_words,key)=>keys.push(key),send:()=>{throw new Error('a held wake sends no mail');}})).toBeUndefined();
+ expect(keys).toEqual([cappedNoticeKey(second,'second')]);
+ expect(keys[0]).not.toBe(cappedNotices(f)[0]!.sourceId);
 });
 
 it('wakes once for a session whatever its exit, with loom\'s end words and its reply, and only after its end',async()=>{
@@ -461,8 +478,52 @@ it('holds a watched pull request\'s wake past the hourly cap: no mail, no turn, 
  expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,f.thread.conversation),eq(s.turns.kind,'wake'))).all()).toHaveLength(0);
  expect(markers(f).map(wakeFacts)).toMatchObject([{event:'merged',held:'capped',trigger:id}]);
  expect(markers(f).map(wakeFacts)[0]?.word).toBeUndefined();
- expect(f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.sourceId,'wake-capped:'+id))).get()?.words).toContain('did not wake it');
+ expect(cappedNotices(f)).toHaveLength(1);
+ expect(cappedNotices(f)[0]!.words).toContain('did not wake it');
  expect(f.db.select().from(s.triggers).where(eq(s.triggers.id,id)).get()).toMatchObject({state:'fired',enabled:false});
+});
+
+it('keeps the loop stopped past the hour once the cap has held a wake, until the member writes there (t-2459)',async()=>{
+ const f=await bodyFixture(clean);
+ await f.send('Tell me when #7 and #8 end, and carry on.','start');
+ addPump7(f,{});
+ const at=()=>new Date(f.clock.now()).toISOString(),PUMP8='github:fictional/pump#8';
+ f.db.insert(s.changes).values({id:PUMP8,repository:'fictional/pump',number:8,title:'Pump docs',body:'',url:'https://example.invalid/8',state:'open',draft:false,authorLogin:'art',project:'pond',agent:'art',
+  branch:'b8',headCommit:'d'.repeat(40),baseBranch:'next',checks:'running',review:'not_required',mergeable:'yes',waitingOn:'ci',openedAt:at(),updatedAt:at()}).run();
+ const set7=await setChangeWatch(f,'watch-cap-7');
+ expect(set7.status,await set7.clone().text()).toBe(200);
+ const set8=await f.root.http.request('/api/tempo/set',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.body},body:JSON.stringify({id:'watch-cap-8',input:{
+  ownerKind:'agent',owner:'art',sourceKind:'pull-request',watches:'change-end:'+PUMP8,lifespan:'once',targetKind:'inbox',toKind:'agent',to:'art',note:'Wake when #8 ends',instructions:'',conversation:f.thread.conversation}})});
+ expect(set8.status,await set8.clone().text()).toBe(200);
+ const id8=(await set8.json()).value.id as string,tempo=f.root.services.tempo;
+ const wakeMail=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.source,'trigger'))).all();
+ priorWakes(f,WAKES_PER_HOUR);
+ // #7 merges past the cap: held, and the member is told nothing runs until they write.
+ f.db.update(s.changes).set({state:'merged',checks:'passing'}).where(eq(s.changes.id,PUMP7)).run();
+ tempo.sources.changeEnd(PUMP7);tempo.triggers.tick();
+ expect(wakeMail()).toHaveLength(0);
+ // An hour later the count has room again, but the member has not written: #8's end is held too, not mail on their word.
+ f.clock.advance(61*60_000);
+ expect(wakesInHour(f.db,f.thread.conversation,at())).toBe(0);
+ f.db.update(s.changes).set({state:'merged',checks:'passing'}).where(eq(s.changes.id,PUMP8)).run();
+ tempo.sources.changeEnd(PUMP8);tempo.triggers.tick();
+ expect(wakeMail()).toHaveLength(0);
+ expect(f.db.select().from(s.turns).where(and(eq(s.turns.conversation,f.thread.conversation),eq(s.turns.kind,'wake'))).all()).toHaveLength(0);
+ expect(markers(f).map(wakeFacts).find(facts=>facts?.trigger===id8)).toMatchObject({event:'merged',held:'capped'});
+ const chain={chain:[f.thread.conversation],startedAt:memberMessage(f).at};
+ expect(wakeHeld(f.db,f.thread.conversation,at(),chain)).toBe('capped');
+ // Each held end is its own notice to the member: #8's is not folded into #7's, and it says the stop still stands.
+ const notices=cappedNotices(f);
+ expect(notices).toHaveLength(2);
+ expect(new Set(notices.map(n=>n.sourceId)).size).toBe(2);
+ expect(notices.map(n=>n.words)).toEqual([expect.stringContaining('#7'),expect.stringContaining('#8')]);
+ for(const n of notices)expect(n.words).toContain('nothing runs there until you write there again');
+ // The member writes there, even in the same millisecond as the hold: the stop is lifted, and a wake has room again.
+ const hold=f.db.select({at:s.triggerLog.at}).from(s.triggerLog).where(and(eq(s.triggerLog.trigger,id8),eq(s.triggerLog.event,'wake-capped'))).get()!;
+ await f.send('Carry on.','again');
+ const reply=f.db.select().from(s.inbox).where(and(eq(s.inbox.conversation,f.thread.conversation),eq(s.inbox.fromKind,'person'))).all().at(-1)!;
+ f.db.update(s.inbox).set({at:hold.at}).where(eq(s.inbox.id,reply.id)).run();
+ expect(wakeHeld(f.db,f.thread.conversation,at(),chain)).toBeUndefined();
 });
 
 it('refuses a watch on a pull request that has merged or closed already',async()=>{
