@@ -15,6 +15,7 @@ import { refreshChanges, RefreshError } from '../data/work-refresh';
 import { checksWord, checkWord, mergeableWord, reviewWord, roleWord, stateWord, summary, waitingWord, type Change, type ChangeSnapshot, type ReviewRound } from '../pieces/change-view/model';
 import { Action, Chip, Fact, Facts, Fold, Lead, Loading, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, ticketChip, useOwnFlag, words, type Act, type Params, type Raise, type Tone } from './brick-kit';
 import type { Form } from './layout';
+import { Prose } from '../pair/prose';
 
 type Row = Pick<Change, 'id' | 'repository' | 'number' | 'url' | 'title' | 'state' | 'draft' | 'authorLogin' | 'project' | 'agent' | 'branch' | 'headCommit' | 'baseBranch' | 'checks' | 'review' | 'mergeable' | 'waitingOn' | 'openedAt' | 'updatedAt' | 'closedAt'>;
 type Read = {
@@ -103,7 +104,7 @@ function ReviewHistory({ change, head }: { change: string; head: string }) {
         meta={<>{r.headCommit === head ? 'Current commit' : 'Earlier commit'} <span className="font-mono">{r.headCommit.slice(0, 7)}</span>
           {r.family && <> · {r.family}</>}{countWords(r) && <> · {countWords(r)}</>}
           {r.conversation && <> <Chip place={{ brick: 'session', params: { session: r.conversation } }}>Session</Chip></>}</>}>
-        {r.findings ? <Facts><Fact wide label="Findings"><pre className="board-tail">{r.findings}</pre></Fact></Facts> : undefined}
+        {r.findings ? <Facts><Fact wide label="Findings"><Prose words={r.findings} /></Fact></Facts> : undefined}
       </Row>
     ))}</Rows>
   );

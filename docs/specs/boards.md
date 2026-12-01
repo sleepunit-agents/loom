@@ -1097,7 +1097,10 @@ it in the desktop's words.
     heading "Loom's reviews" (`Fold`), asked only while that is open and live while it is (relaxed, like every brick read), and
     forgotten, with the opened files, when the brick leaves its big form or its change or head commit moves. Each round:
     "Round N · tier", the verdict in the desktop's words (Pending, Clear, Blocking, No verdict), "Current commit" or
-    "Earlier commit" with the commit's first seven characters, and its findings as plain text. A frozen review's
+    "Earlier commit" with the commit's first seven characters, and its findings drawn as every agent's words are
+    (`web/src/pair/prose.tsx`, `Prose`): markdown, so a reviewer's list of findings reads as a list, the same as the
+    ticket's Reviews draw the same findings; markup in them is shown as text, no image is drawn and a link keeps only
+    an http(s) or ticket address (t-2494: one renderer for every agent's words). A frozen review's
     round (`conversation.review`, `docs/runtime/worker.md`, "Frozen reviews") also has a `session` chip, "Session",
     beside its commit, opening the session that reviewed it: the round's `conversation`, the child conversation id the
     review's receipt returned, read in the same query. A cold review's round has none. A round with no verdict line
@@ -1242,8 +1245,8 @@ read offered as they type; an id that is not one of them is not sent.
     is a `session` chip; any other is named by its venue. One the member may not read is not drawn.
   - *Reviews*, big only and only for a ticket with a pull request the member may read, as on the desktop: loom's
     rounds (`taskReviewHistory`) for those pull requests, each "Review N · #number · head", its verdict and its
-    findings; then GitHub's reviews (`taskGithubReviews`), who, the verdict, the body and "Open on GitHub" for a
-    `https://github.com/` link alone.
+    findings (drawn by `Prose`, as the pull request's "Loom's reviews" draws them); then GitHub's reviews
+    (`taskGithubReviews`), who, the verdict, the body and "Open on GitHub" for a `https://github.com/` link alone.
   - *Story*, big only: the agents' activity posts about it (`ticketActivityPosts`), each by its agent as an `agent`
     chip, with when and its words.
   Reviews and Story are closed until the member opens them, and nothing of either is read until then; hiding one
@@ -1435,7 +1438,7 @@ null as a session with no report yet. That rule lets the job's own body read the
 It costs three statements, each on a key: the child conversation by id, the parent job by id with its conversation's
 one thread (`threads_conversation_unique`), and the reply by `messages_client_id_unique`. Nothing is stored for it.
 The big form draws the report's words under "Report", above "Steps", with the rendering the thread uses for a
-message's words (`web/src/pair/reply.tsx`), and draws nothing for it when there is none.
+message's words (`web/src/pair/prose.tsx`), and draws nothing for it when there is none.
 
 **A session as a conversation** (Jonathan, 2026-11-28: "a session should look a lot like a conversation I just wasn't
 involved in that's 90% tool calls"). The big form draws, under "Conversation" (`web/src/boards/session-trace.tsx`),
@@ -1445,7 +1448,7 @@ reported, each of the agent's `words` as its message, each `reasoning` as a quie
 opened, and each run of tool steps between them as one "N steps" line (with "working" and how many failed) that opens
 in place to the steps; then the report (`sessionReport`) as the agent's last message, and, where the job failed, "Why
 it failed" after it. A trailing `words` step whose words are the report is drawn once, as the report. The messages and
-folds are the chat's own parts (`web/src/pair/ui/message.tsx`, `bubble.tsx`, `trace.tsx`, and `pair/reply.tsx`,
+folds are the chat's own parts (`web/src/pair/ui/message.tsx`, `bubble.tsx`, `trace.tsx`, and `pair/prose.tsx`,
 markdown with no raw HTML, so markup in an agent's words is shown as text), composed as the thread's transcript
 composes a message (`pair/transcript.tsx`). The latest run of a working session starts open, and so does a failed
 session's last run; any other run is folded until opened. A session recorded before schema 55 has tool steps only and
@@ -1768,7 +1771,7 @@ and its bytes:
   declarations, comments and a doctype (its internal subset too) by index, each end searched for once, then `<svg`.
   An unended comment or anything else first is not SVG. No backtracking pattern runs on a file's bytes or a path.
 - *Markdown* (`.md`, `.markdown`, `text/markdown`): drawn by the chat's own renderer, the one a reply uses
-  (`web/src/pair/reply.tsx`, `Reply`), with its restrictions: no raw HTML (shown as its words), no images, links
+  (`web/src/pair/prose.tsx`, `Prose`), with its restrictions: no raw HTML (shown as its words), no images, links
   only to `http:`, `https:` and tickets. A fenced code block is highlighted by highlight.js, which escapes the source
   and adds only its own `span`s: the one `dangerouslySetInnerHTML` on the path, as in the chat. At most 200 KiB of
   markdown (`MARKDOWN_DRAWN_MAX`) is drawn as markdown; past that its words are drawn as text, and it says so.
@@ -2047,7 +2050,7 @@ face made from the agent's colours.
 | `RowTools` | A row's own controls at its end: unseen until the row is pointed at or holds the keyboard, always seen where nothing can point (a phone), always in the tab order, and keeping their room so nothing moves. |
 | `Group` | A few fields of a long form under one small heading (a `fieldset`); where the placement is wide its short fields stand two to a row, and a choice stands like a field, its label over it. |
 | `Lost`, `Fetching` | A placement whose brick did not load: "Getting this brick again…", then sorry with "Try again". (`Lost` can still offer "Reload now"; since 2026-11-28 the page does not ask it to, because the header row says loom was updated.) |
-| `board-prose`, `board-foot` | Prose that is the thing itself (a session's report), in ink; and a brick's last quiet line (when it was last read, and the control that reads it again). |
+| `Prose`, `board-foot` | An agent's or a member's words wherever a brick shows them (`web/src/pair/prose.tsx`, drawn in `.loom-prose` by `web/src/pair/prose.css`, the one prose stylesheet; `compact` in a side form; a brick sets only its container); and a brick's last quiet line (when it was last read, and the control that reads it again). |
 | `Actions`, `Action` | A brick's controls, last in the form. One `primary` at most; `quiet` steps back; `danger` cannot be undone. An `Action` is shadcn's Button. |
 | `Confirm` | Asking before acting, the same everywhere: the control ("Stop…") opens the act in full ("Stop this session") beside the way back. |
 | `Field` | A field of words under its label; `board-form` stacks them. |

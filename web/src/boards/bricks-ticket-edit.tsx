@@ -7,7 +7,7 @@
 import { useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
 import { displayName } from '../kit/words';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { Action, Actions, Excerpt, Fact, Facts, Problem, Segmented, Time, ticketChip, type Act } from './brick-kit';
 import { Words, priorityWord, ticketChoicesQuery, useSummary, useTaskChoices, useTaskCommand, type Summary } from './bricks-work';
 import type { Form } from './layout';
@@ -159,8 +159,8 @@ export function useTicketMore(id: string, form: Form, act: Act) {
       <>
         {((big && t.description) || (t.status === 'closed' && t.closeReason)) && (
           <Facts>
-            {big && t.description && <Fact wide label="Description"><Reply words={t.description} /></Fact>}
-            {t.status === 'closed' && t.closeReason && <Fact wide label="Closed">{t.closedAt && <Time at={t.closedAt} />}{big ? <Reply words={t.closeReason} /> : <Excerpt lines={2}><Reply words={t.closeReason} /></Excerpt>}</Fact>}
+            {big && t.description && <Fact wide label="Description"><Prose words={t.description} /></Fact>}
+            {t.status === 'closed' && t.closeReason && <Fact wide label="Closed">{t.closedAt && <Time at={t.closedAt} />}{big ? <Prose words={t.closeReason} /> : <Excerpt lines={2}><Prose words={t.closeReason} /></Excerpt>}</Fact>}
           </Facts>
         )}
         {(linked || pulls) && !big && (

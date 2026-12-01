@@ -6,7 +6,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotIcon, TerminalIcon, WrenchIcon } from 'lucide-react';
 import { useDataQuery } from '../data/graphql';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { Bubble, BubbleContent } from '../pair/ui/bubble';
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton } from '../pair/ui/code-block';
 import { Message, MessageContent, MessageHeader } from '../pair/ui/message';
@@ -90,7 +90,7 @@ function Step({ node, latestTerminal }: { node: WorkNode; latestTerminal?: numbe
         <div className="board-step-more">
           {whole && <Code slot="trace-command" source={whole} />}
           {node.children.length > 0 && <ol className="board-steps">{node.children.map((child) => <Step key={child.events[0].seq} node={child} latestTerminal={latestTerminal} />)}</ol>}
-          {output && output !== command && (agent ? <Reply words={output} /> : <Code slot="trace-output" source={output} failed={state === 'failed'} />)}
+          {output && output !== command && (agent ? <Prose words={output} /> : <Code slot="trace-output" source={output} failed={state === 'failed'} />)}
         </div>
       )}
     </li>
@@ -109,7 +109,7 @@ const sender = (agent: string) => (agent === 'art' ? 'Art' : agent || 'Agent');
 
 /** One message of the conversation, composed as the chat composes one (pair/transcript.tsx): the asker's on the end
  * side in a filled bubble, the agent's on the start side in a bare one, its words through the chat's own renderer
- * (pair/reply.tsx: markdown with no raw HTML, so markup in an agent's words is shown as text). */
+ * (pair/prose.tsx: markdown with no raw HTML, so markup in an agent's words is shown as text). */
 function Said({ mine, head, words, tone, at, ...rest }: { mine?: boolean; head: string; words: string; tone?: 'destructive'; at?: string | null } & Record<`data-${string}`, string>) {
   const time = said(at ?? null);
   return (
@@ -117,7 +117,7 @@ function Said({ mine, head, words, tone, at, ...rest }: { mine?: boolean; head: 
       <MessageContent>
         <MessageHeader>{time ? `${head} · ${time}` : head}</MessageHeader>
         <Bubble variant={tone ?? (mine ? 'secondary' : 'ghost')} align={mine ? 'end' : 'start'}>
-          <BubbleContent className="whitespace-pre-wrap break-words"><Reply words={words} /></BubbleContent>
+          <BubbleContent className="whitespace-pre-wrap break-words"><Prose words={words} /></BubbleContent>
         </Bubble>
       </MessageContent>
     </Message>
@@ -159,7 +159,7 @@ function Reasoning({ words }: { words: string | null }) {
     <Trace data-session-reasoning="">
       <TraceCollapsible>
         <TraceCollapsibleTrigger><TraceLine><TraceTitle data-session-reasoning-title="">Reasoning</TraceTitle></TraceLine></TraceCollapsibleTrigger>
-        <TraceCollapsibleContent><div className="text-muted-foreground">{words ? <Reply words={words} /> : 'Its words are no longer kept.'}</div></TraceCollapsibleContent>
+        <TraceCollapsibleContent><div className="text-muted-foreground">{words ? <Prose words={words} /> : 'Its words are no longer kept.'}</div></TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
   );

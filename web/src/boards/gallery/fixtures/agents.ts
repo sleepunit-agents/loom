@@ -7,6 +7,7 @@ import type { TriggerRun } from '../../../pieces/tempo/runs';
 import type { TraceStep } from '../../session-trace';
 import type { Answer, BrickScenes } from '../scenes';
 import { ago, ahead } from './time';
+import { proseSample } from './prose';
 
 type Data = Record<string, Answer>;
 const zone = 'Europe/Amsterdam';
@@ -318,6 +319,8 @@ export const scenes: BrickScenes[] = [
     { name: 'default', params: { session: 'cv-fence-0001' }, data: sessionData('running') },
     // A session that said things as it worked: its words and reasoning between its folded runs of tool calls (schema 55).
     { name: 'conversation', params: { session: 'cv-fence-0001' }, flag: 'Finished', data: sessionData('done', { queued: 180, steps: talkSteps, report: fenceReport, detail: { endedAt: ago(1), endedNote: 'Finished: the plan is written and the two prices are compared.' } }) },
+    // The agent's words in markdown: the same sample the chat and the knowledge page draw (./prose.ts).
+    { name: 'prose', params: { session: 'cv-fence-0001' }, only: ['primary', 'side'], data: sessionData('done', { queued: 20, steps: talkFrom([['words', proseSample, 5]]), detail: { endedAt: ago(4) } }) },
     { name: 'conversation-working', params: { session: 'cv-fence-0001' }, only: ['primary', 'side'], data: sessionData('running', { steps: talkSteps.slice(0, -1) }) },
     // A session recorded before steps had kinds: tool steps only, read without a kind at all.
     { name: 'old-tools-only', params: { session: 'cv-fence-0001' }, only: ['primary'], data: sessionData('done', { queued: 180, steps: doneSteps.map(({ kind: _kind, ...s }) => s), report: fenceReport, detail: { endedAt: ago(1) } }) },

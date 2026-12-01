@@ -5,6 +5,7 @@ import type { Attention } from '../../board-head';
 import type { TokenNotice } from '../../token-notices';
 import { open, thread, threadsData } from './attention';
 import { ago, ahead } from './time';
+import { proseSample } from './prose';
 
 /** The board's header row as a scene draws it (../../board-head.tsx): how many chips, and which notices. */
 export interface HeadScene { /** A list the scene opens once drawn: the chips' +N or count, or the notices. */ open?: 'more' | 'notices'; chips: number; tokens?: TokenNotice[]; stale?: boolean; lost?: number; getting?: boolean; heading?: string; closed?: boolean; /** The board's width on a desktop, if not 880. */ width?: number; /** Chips of the scene's own, in place of the first `chips` of `attention`. */ items?: Attention[] }
@@ -42,6 +43,9 @@ const chat = [
 ];
 export const chatScenes: PageScene[] = [
   { name: 'chat-only', part: 'chat-only', params: { thread: id }, data: { ...threadsData(open), BoardsThreadHead: head({ working: false }), PairLog: log(chat) } },
+  // A reply in markdown: the same sample the session brick and the knowledge page draw (./prose.ts).
+  { name: 'chat-prose', part: 'chat-only', params: { thread: id }, data: { ...threadsData(open), BoardsThreadHead: head({ working: false }),
+    PairLog: log([said(1, 'message', 'How did the pump do this week?', 8), said(2, 'reply', proseSample, 7)]) } },
   { name: 'chat-only-empty', part: 'chat-only', params: { thread: id }, data: { ...threadsData(open), BoardsThreadHead: head({ working: false }), PairLog: log([]) } },
 ];
 

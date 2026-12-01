@@ -17,7 +17,7 @@ import { useDataOnce, useDataQuery } from '../data/graphql';
 import { displayName } from '../kit/words';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryRecord } from '../memory/query';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { Action, Chip, Excerpt, Fact, Facts, Few, Fold, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, plain, repositoryKey, words, type Params, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
 
@@ -59,7 +59,7 @@ function NoteWords({ id }: { id: string }) {
   if (read.status !== 'live') return <Problem>This note could not be read. Close it and open it again to try again.</Problem>;
   const n = read.data?.note;
   if (!n || n.id !== id) return <Note>This note is no longer there.</Note>;
-  return <div className="board-project-said"><Reply words={n.content} /></div>;
+  return <div className="board-project-said"><Prose words={n.content} /></div>;
 }
 
 function FoundNote({ note }: { note: Found }) {
@@ -135,7 +135,7 @@ export function Project({ params, form }: { params: Params; form: Form }) {
         <Chip place={{ brick: 'lanes', params: { project: id } }}>Lanes</Chip>
         <Chip place={{ brick: 'trend', params: { project: id, days: 30 } }}>Trend</Chip>
       </div>
-      {!p.goal ? <Note>No goal written.</Note> : big ? <div className="board-project-goal"><Reply words={p.goal} /></div> : <Excerpt><div className="board-project-goal"><Reply words={p.goal} /></div></Excerpt>}
+      {!p.goal ? <Note>No goal written.</Note> : big ? <div className="board-project-goal"><Prose words={p.goal} /></div> : <Excerpt><div className="board-project-goal"><Prose words={p.goal} /></div></Excerpt>}
       {on.length > 0 && (
         <div role="group" aria-label="On this project">
           <Facts>

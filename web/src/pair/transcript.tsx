@@ -16,7 +16,7 @@ import { Bubble, BubbleContent } from './ui/bubble';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine, TraceTitle } from './ui/trace';
 import { WorkTrace } from './work-trace';
 import { workTree, type EventMessage } from './work-tree';
-import { Reply } from './reply';
+import { Prose } from './prose';
 import { conversationText } from './conversation-text';
 import { DeliveryFailed, StuckBanner, useDeliveryTrouble } from './delivery-trouble';
 
@@ -28,7 +28,7 @@ export const historyQuery =
   '}}';
 
 function TicketLinks({ words }: { words: string }) {
-  if (/^ {0,3}(`{3,}|~{3,})/m.test(words)) return <Reply words={words} />;
+  if (/^ {0,3}(`{3,}|~{3,})/m.test(words)) return <Prose words={words} />;
   return (
     <>
       {words.split(/(\bt-\d+\b)/gi).map((v, i) =>
@@ -101,7 +101,7 @@ function Entry({ m, failure }: { m: EventMessage; failure?: ReactNode }) {
         <Bubble variant={mine ? 'secondary' : 'ghost'} align={mine ? 'end' : 'start'}>
           <BubbleContent className="whitespace-pre-wrap break-words">
             {m.kind === 'reply' && words ? (
-              <Reply words={words} />
+              <Prose words={words} />
             ) : (
               <TicketLinks
                 words={

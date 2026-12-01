@@ -11,7 +11,7 @@ import {
   TraceTitle,
 } from './ui/trace';
 import { Highlight, SourceBlock } from './highlight';
-import { Reply } from './reply';
+import { Prose } from './prose';
 import type { WorkNode } from './work-tree';
 
 // Compositions from shadcn/ui's Terminal, Tool, and Subagent examples.
@@ -59,7 +59,7 @@ export function WorkTrace({ node, latestTerminal }: { node: WorkNode; latestTerm
           ))}
           {output &&
             (agent ? (
-              <Reply words={output} />
+              <Prose words={output} />
             ) : (
               <SourceBlock
                 source={output}

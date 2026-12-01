@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { VENUES, passes, safeHref, type ActivityEntry, type ActivityLink, type Filters } from '../pieces/activity/model';
 import { Action, Actions, Chip, Fact, Facts, Few, Lead, Loading, More, Note, Row, Rows, Section, Time, Unavailable, ticketChip, type Params } from './brick-kit';
 import type { Form } from './layout';
@@ -45,7 +45,7 @@ function Opened({ id, zone }: { id: string; zone: string }) {
       <Facts>
         {e.needs && <Fact wide label="Needs you">{e.needs}</Fact>}
         {e.asked.length > 0 && <Fact wide label="What was asked">{e.asked.map((s, i) => <span key={i} className="block">{s}</span>)}</Fact>}
-        {e.story && <Fact wide label="What happened"><Reply words={e.story} /></Fact>}
+        {e.story && <Fact wide label="What happened"><Prose words={e.story} /></Fact>}
         {e.decided.length > 0 && <Fact wide label={e.id.startsWith('e~') ? 'Shipped' : 'What was decided'}>{e.decided.map((s, i) => <span key={i} className="block">{s}</span>)}</Fact>}
         {e.tasks.length + e.prs.length > 0 && (
           <Fact wide label="Tasks and pull requests">

@@ -421,8 +421,8 @@ nothing like Claude Code's own "allow this tool?" ever reaches a venue. The asks
 
 ### 6. Links in what the agent says
 
-A reply is drawn as the app's markdown (`web/src/markdown.tsx`). These become links, by the same rules as the Needs-you
-sheet (conversations.md):
+A reply is drawn as the app's markdown (`web/src/pair/prose.tsx`, `Prose`, the one renderer of an agent's or a
+member's words). These become links, by the same rules as the Needs-you sheet (conversations.md):
 
 - `t-N` opens the task in the tasks piece's page (as the sheet's, and so are the next two);
 - `owner/repo#N` opens GitHub, and so does `repo#N`, under household.json's `github`;

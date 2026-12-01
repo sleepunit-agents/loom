@@ -421,52 +421,6 @@
 }
 [data-slot='message-scroller-viewport'][data-scrollable~='start'] { --fade-start: 16px; }
 [data-slot='message-scroller-viewport'][data-scrollable~='end'] { --fade-end: 12px; }
-.pair-prose :where(ol, ul) {
-  padding-inline-start: 1.5em;
-}
-.pair-prose li + li, .pair-prose li > :is(ol, ul, p) + p, .pair-prose li > :is(ol, ul) {
-  margin-block-start: .5em;
-}
-.pair-prose > :is(ol, ul) + :is(ol, ul) {
-  margin-block-start: 1em;
-}
-/* A markdown table in a reply (a PR / commit / verdict list): ruled, padded and headed, in a framed box that scrolls
-   sideways on a narrow column instead of pushing the chat wider. Same shape as the board kit's tables (shadcn). */
-.pair-prose table {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: separate;
-  border-spacing: 0;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  font-size: .92em;
-  font-variant-numeric: tabular-nums;
-}
-.pair-prose :is(th, td) {
-  padding: .45em .8em;
-  text-align: start;
-  vertical-align: top;
-  border-bottom: 1px solid var(--border);
-}
-.pair-prose :is(th, td) + :is(th, td) {
-  border-inline-start: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-.pair-prose tr:last-child > td {
-  border-bottom: 0;
-}
-.pair-prose thead th {
-  font-weight: 600;
-  color: var(--foreground);
-  background: color-mix(in srgb, var(--muted) 70%, transparent);
-  white-space: nowrap;
-}
-.pair-prose tbody tr:hover > td {
-  background: color-mix(in srgb, var(--muted) 35%, transparent);
-}
-.pair-prose td code {
-  white-space: nowrap;
-}
 .pair-canvas [data-slot='card-header'].border-b {
   background: linear-gradient(transparent 65%, color-mix(in srgb, var(--foreground) 2%, transparent));
   box-shadow: 0 2px 4px -3px var(--contact);

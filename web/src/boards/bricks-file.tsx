@@ -5,7 +5,7 @@
  *
  * - An image is fitted to the brick and opens to its full size in place; pressing it again fits it again. It is
  *   asked for only once it is on screen, and switching sizes asks nothing again.
- * - Markdown is drawn by the chat's own renderer (../pair/reply.tsx), with a reply's restrictions: no raw HTML, no
+ * - Markdown is drawn by the chat's own renderer (../pair/prose.tsx), with a reply's restrictions: no raw HTML, no
  *   images, links only to http(s) and tickets. Past `MARKDOWN_DRAWN_MAX` it is drawn as text instead.
  * - Text and code are drawn as plain text in a `pre`, a line to a span, numbered, wrapping as a patch does, at most
  *   `LINES_DRAWN` lines.
@@ -15,7 +15,7 @@
  * first lines of the server's excerpt; compact, its name from the brick's own parameters, asking loom nothing. */
 import { useEffect, useRef, useState } from 'react';
 import { useDataOnce } from '../data/graphql';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { ActionLink, Excerpt, Fact, Facts, Lead, Loading, Note, words, type BodyProps } from './brick-kit';
 import { FILE_KEYS, fileAddress, type FileSourceParams } from './file-address';
 import { markHidden } from '../../../src/core/hidden-characters';
@@ -183,7 +183,7 @@ export function FileBrick({ params, form }: BodyProps) {
     // Markdown past its bound is drawn as text: the renderer and its highlighting are work in the page's own turn.
     const asMarkdown = file.drawing === 'markdown' && (small || utf8Bytes(file.text) <= MARKDOWN_DRAWN_MAX);
     const body = asMarkdown
-      ? <div className="board-file-markdown" data-form={form}><Reply words={small ? firstLines(file.text, 40).lines.filter((l) => l.trim()).slice(0, 8).join('\n') : file.text} /></div>
+      ? <Prose words={small ? firstLines(file.text, 40).lines.filter((l) => l.trim()).slice(0, 8).join('\n') : file.text} compact={small} />
       : <Lines name={name} text={file.text} first={small ? 12 : undefined} />;
     return (
       <>
