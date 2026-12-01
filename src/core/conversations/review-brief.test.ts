@@ -195,6 +195,8 @@ it('tells reviewers and referees alike that only security and genuinely broken f
     expect(brief).toContain('CRITICAL or MAJOR is only for a security hole, or for functionality that is actually broken in ordinary use.');
     expect(brief).toContain('accessibility gaps, a rare edge case whose result is mild');
     expect(brief).toContain('A rare edge case whose result is severe (a security compromise, data lost or exposed, control of the machine) is still CRITICAL or MAJOR.');
+    expect(brief).toContain('Exposure is weighed by what is exposed and to whom');
+    expect(brief).toContain('words someone chose to write becoming visible to others already inside the household or project, or a disclosure that needs an unusual sequence of events, is MINOR and its own ticket.');
   }
   expect(referee).toContain('Accessibility gaps and rare cases with a mild result are POLISH.');
   // The answer rule stays last in a reviewer's brief.

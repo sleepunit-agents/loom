@@ -2239,7 +2239,15 @@ finding lines to owners who may read the card.
   edge cases with a mild result (a little slower, a crash that almost never
   happens), fine-in-practice performance and wording are MINOR or NIT, filed by the
   author as their own tickets; a rare case with a severe result (a security
-  compromise, data lost or exposed, control of the machine) still blocks. *Why:*
+  compromise, data lost or exposed, control of the machine) still blocks. Exposure
+  is weighed by what and to whom: genuinely sensitive data (credentials, secrets,
+  identity numbers, financial or health details) shown broadly or outside the
+  household or project, as a likely outcome, blocks; words someone chose to write
+  seen by others already inside it, or a disclosure that needs an unusual sequence
+  of events, is MINOR and a ticket (Jonathan, 2026-12-01: "if it's going to post
+  your social security number at the top of everybody's page, uh yeah that's bad.
+  if I can write it into a chat to an agent, and the household owner can read it,
+  I mean, my fault for being stupid"). *Why:*
   Jonathan (2026-12-01), after #2436's five rounds on ever-smaller findings: "show
   stoppers should be security issues or genuine broken functionality.
 - **The copy.** Only a worker that says it gives frozen reviews their copy
