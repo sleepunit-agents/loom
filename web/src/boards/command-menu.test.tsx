@@ -1,37 +1,25 @@
+// @vitest-environment happy-dom
 /** The command menu (docs/specs/boards.md, "The command menu"): Ctrl+K and the launcher's keys open one menu that
  * places a brick from the catalogue (asking for a record first where the brick needs one), runs a few actions, and
- * goes to a conversation. No browser: the test renderer, with the data hook, the operations, the conversation and
- * the window's objects faked, as in threads.test.tsx. */
+ * goes to a conversation. In a real document (happy-dom, ./dom.test.helper.ts), because the menu is shadcn's Command
+ * (cmdk) in Radix's dialog, which draws through a portal and listens on the document; the data hook, the operations,
+ * the conversation and the storage are faked, as in threads.test.tsx. Keys are real key presses on the box. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement as h } from 'react';
-// @ts-expect-error Renderer has no bundled declarations.
-import { act, create } from 'react-test-renderer';
+import { act, create } from './dom.test.helper';
 import { bricks as served, catalogue } from '../../../src/core/boards/bricks';
 
 type Answer = { status: string; data?: unknown; settling?: boolean };
-const f = vi.hoisted(() => {
-  const f = {
-    listeners: new Set<() => void>(), version: 0,
-    answers: {} as Record<string, Answer | ((variables: Record<string, unknown>) => Answer)>, asked: [] as string[], once: [] as string[],
-    op: vi.fn(), stored: vi.fn(), went: [] as string[],
-    heard: [] as [string, (event: unknown) => void][], focused: vi.fn(),
-  };
-  const g = globalThis as Record<string, any>;
-  const store = () => ({ length: 0, getItem: () => null, key: () => null, setItem: f.stored, removeItem: f.stored, clear: f.stored });
-  g.document = { getElementById: () => null, visibilityState: 'visible' };
-  g.location = { pathname: '/app/boards', search: '', hash: '', reload() {} };
-  const go = (_state: unknown, _title: string, path: string) => { f.went.push(path); g.location.pathname = path; };
-  g.history = { pushState: go, replaceState: go };
-  g.localStorage = store(); g.sessionStorage = store();
-  g.Element = class {};
-  g.ResizeObserver = class { observe() {} disconnect() {} };
-  g.requestAnimationFrame = (frame: () => void) => { queueMicrotask(frame); return 1; };
-  g.cancelAnimationFrame = () => {};
-  g.addEventListener = (name: string, fn: (event: unknown) => void) => { f.heard.push([name, fn]); };
-  g.removeEventListener = (name: string, fn: unknown) => { f.heard = f.heard.filter(([n, one]) => n !== name || one !== fn); };
-  return f;
+const f = vi.hoisted(() => ({
+  listeners: new Set<() => void>(), version: 0,
+  answers: {} as Record<string, Answer | ((variables: Record<string, unknown>) => Answer)>, asked: [] as string[], once: [] as string[],
+  op: vi.fn(), stored: vi.fn(), went: [] as string[],
+}));
+// The page's own module draws the app into #root when it is loaded; here nothing is drawn there. Every other root is real.
+vi.mock('react-dom/client', async (original) => {
+  const real = await original<typeof import('react-dom/client')>();
+  return { ...real, createRoot: (container: Element | null, options?: object) => (container ? real.createRoot(container, options) : { render() {}, unmount() {} }) };
 });
-vi.mock('react-dom/client', () => ({ createRoot: () => ({ render() {} }) }));
 vi.mock('../access', () => ({ wearMotion() {}, motionQuery: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), reducedMotion: () => true }));
 vi.mock('../signin/use-session', () => ({ useSession: () => ({ session: null, login() {}, message: '' }) }));
 vi.mock('../contexts/portrait', async () => { const { createElement } = await import('react'); return { Portrait: () => createElement('art-sprite') }; });
@@ -76,10 +64,11 @@ import { loadBricks } from './bricks';
 await loadBricks();
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Node = { type: string; props: Record<string, any>; children: (Node | string)[]; findAll(test: (n: Node) => boolean): Node[]; findAllByType(type: string): Node[] };
-const text = (n: Node | string): string => (typeof n === 'string' ? n : n.children.map(text).join(''));
-let tree: { root: Node; unmount(): void } | undefined;
-const mount = (element: unknown) => act(async () => { tree = create(element, { createNodeMock: () => ({ clientWidth: 1200, clientHeight: 800, focus: f.focused }) }); });
+type Node = import('./dom.test.helper').DomNode;
+const text = (n: Node | string): string => (typeof n === 'string' ? n : n.element.textContent ?? '');
+let tree: import('./dom.test.helper').DomTree | undefined;
+const mount = (element: unknown) => act(async () => { tree = create(element as never); });
+const unmount = () => act(async () => { tree?.unmount(); tree = undefined; });
 const feed = (answers: typeof f.answers) => act(async () => { Object.assign(f.answers, answers); f.version++; for (const fn of [...f.listeners]) fn(); });
 const called = (name: string) => f.op.mock.calls.filter(([op]) => op === name).map(([, input]) => input);
 const buttons = () => tree!.root.findAllByType('button');
@@ -87,13 +76,16 @@ const press = (label: string) => act(async () => { await buttons().find((b) => t
 const dialog = () => tree!.root.findAll((n) => n.props.role === 'dialog')[0];
 const box = () => dialog().findAll((n) => n.type === 'input' && n.props.role === 'combobox')[0];
 const typed = (words: string) => act(async () => box().props.onChange({ target: { value: words } }));
-const key = (name: string) => act(async () => dialog().props.onKeyDown({ key: name, preventDefault() {} }));
-const options = () => dialog().findAll((n) => n.props.role === 'option' && typeof n.type === 'string');
+/** A key pressed in the box, as the browser sends it: it reaches the box, cmdk's list and Radix's dialog. */
+const keyOn = (element: Element, name: string) => act(async () => { element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })); });
+const key = (name: string) => keyOn(box().element, name);
+const options = () => dialog().findAll((n) => n.props.role === 'option');
 const active = () => options().filter((o) => o.props['aria-selected'] === true).map(text);
 /** The groups as drawn: each one's heading, then its options' words. */
-const drawn = () => dialog().findAll((n) => n.props.role === 'group' && typeof n.type === 'string').map((g) => [text(g.children[0] as Node), ...g.findAll((n) => n.props.role === 'option' && typeof n.type === 'string').map(text)]);
-const hear = (name: string, event: object = {}) => act(async () => { for (const [n, fn] of [...f.heard]) if (n === name) fn(event); });
-const chord = (code: string, k: string, mods: object = { ctrlKey: true }) => ({ code, key: k, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, repeat: false, timeStamp: 1, isComposing: false, preventDefault() {}, stopPropagation() {}, ...mods });
+const drawn = () => dialog().findAll((n) => n.props.role === 'group').map((g) => [text(dialog().findAll((n) => n.props.id === g.props['aria-labelledby'])[0]), ...g.findAll((n) => n.props.role === 'option').map(text)]);
+/** A chord of the desktop's launcher keys, pressed on the window as the browser sends it (shell/shortcuts.ts listens there). */
+const hear = (name: string, event: KeyboardEventInit = {}) => act(async () => { dispatchEvent(new KeyboardEvent(name, { bubbles: true, cancelable: true, ...event })); });
+const chord = (code: string, k: string, mods: object = { ctrlKey: true }): KeyboardEventInit => ({ code, key: k, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, repeat: false, ...mods });
 const ctrlK = async () => { await hear('keydown', chord('KeyK', 'k')); await hear('keyup', chord('KeyK', 'k', {})); };
 const plain = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false };
 
@@ -109,13 +101,19 @@ const listed = (rows = threads, agents = ['art', 'mira']) => ({ BoardsThreads: {
 const memberCatalogue = () => ({ bricks: catalogue({ owner: false }), layouts: [] });
 const answering = (over: Record<string, (input: any) => unknown> = {}) => f.op.mockImplementation(async (name: string, input: unknown) => (over[name] ? over[name](input) : name === 'bricks.catalogue' ? memberCatalogue() : undefined));
 
+const realHistory = { push: history.pushState.bind(history), replace: history.replaceState.bind(history) };
 beforeEach(() => {
-  f.answers = {}; f.asked = []; f.once = []; f.heard = []; f.went.length = 0;
-  f.op.mockReset(); answering(); f.stored.mockReset(); f.focused.mockReset();
+  f.answers = {}; f.asked = []; f.once = []; f.went.length = 0;
+  f.op.mockReset(); answering(); f.stored.mockReset();
   forgetCatalogue();
-  location.pathname = '/app/boards';
+  realHistory.replace(null, '', '/app/boards');
+  // Where the page goes, and anything stored: each is recorded, and the address still changes as a browser's would.
+  vi.spyOn(history, 'pushState').mockImplementation((state, title, path) => { f.went.push(String(path)); realHistory.push(state, title, path); });
+  vi.spyOn(history, 'replaceState').mockImplementation((state, title, path) => { f.went.push(String(path)); realHistory.replace(state, title, path); });
+  const store = () => ({ length: 0, getItem: () => null, key: () => null, setItem: f.stored, removeItem: f.stored, clear: f.stored });
+  vi.stubGlobal('localStorage', store()); vi.stubGlobal('sessionStorage', store());
 });
-afterEach(async () => { await act(async () => tree?.unmount()); tree = undefined; });
+afterEach(async () => { await unmount(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 describe('what the menu offers, worked out with no page', () => {
   const entry = (name: string) => catalogue().find((b) => b.name === name)!;
@@ -155,7 +153,8 @@ describe('Ctrl+K, "subs", Enter', () => {
     expect(dialog()).toBeUndefined();
     await ctrlK();
     expect(dialog()).toBeDefined();
-    expect(f.focused).toHaveBeenCalled();
+    // The keyboard is in the box.
+    expect(document.activeElement).toBe(box().element);
     await typed('subs');
     expect(active()).toEqual(['Subscriptions']);
     await key('Enter');
@@ -184,7 +183,7 @@ describe('Ctrl+K, "subs", Enter', () => {
     await page([board()]);
     await ctrlK(); await typed('close'); await key('Enter');
     expect(called('boards.close')).toEqual([{ board: 'b-1' }]);
-    await act(async () => tree!.unmount());
+    await unmount();
     await page([]);
     await ctrlK(); await typed('close this');
     expect(options().map(text)).not.toContain('Close this board');
@@ -239,7 +238,8 @@ describe('the menu', () => {
     expect(box().props['aria-autocomplete']).toBe('list');
     const groups = listbox.findAll((n) => n.props.role === 'group' && typeof n.type === 'string');
     expect(groups.map((g) => text(listbox.findAll((n) => n.props.id === g.props['aria-labelledby'] && typeof n.type === 'string')[0]))).toEqual(['Conversations', 'Actions', 'Bricks']);
-    const current = () => options().find((o) => o.props.id === box().props['aria-activedescendant']);
+    // What assistive technology reads: the box's attribute in the document.
+    const current = () => options().find((o) => o.element.id === box().element.getAttribute('aria-activedescendant'));
     expect(text(current()!)).toBe('Standing orders Art');
     await key('ArrowDown');
     expect(text(current()!)).toBe('The pond MiraWorkingUnread');
@@ -268,6 +268,27 @@ describe('the menu', () => {
     await key('Escape');
     expect(dialog()).toBeUndefined();
   });
+  it('is a modal dialog at the middle of the page: the rest of the page is hidden from assistive technology, and a press on the overlay closes it and gives the keyboard back', async () => {
+    f.answers = listed();
+    await mount(h(CommandMenu, { thread: 'th:old', visit, place }));
+    const dots = buttons().find((b) => b.props['aria-label'] === 'Command menu')!.element as HTMLElement;
+    dots.focus();
+    await press('Command menu');
+    expect(dialog().element.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(dots.closest('[aria-hidden="true"]')).not.toBeNull();
+    const overlay = tree!.root.findAll((n) => n.props['data-slot'] === 'dialog-overlay')[0].element;
+    // Radix starts listening for a press outside one turn after it opens.
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    // A press, as the browser sends it: down, then the click Radix waits for.
+    await act(async () => {
+      overlay.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    });
+    expect(dialog()).toBeUndefined();
+    // Radix gives the keyboard back one turn after it closes.
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(document.activeElement).toBe(dots);
+  });
   it('narrows by what is typed with no request, and orders the groups by their best match', async () => {
     await open();
     await typed('pond');
@@ -288,12 +309,14 @@ describe('the menu', () => {
     expect(dialog()).toBeUndefined();
     await press('Command menu');
     const link = () => dialog().findAllByType('a')[1];
-    const kept = { ...plain, ctrlKey: true, preventDefault: vi.fn() };
+    // A modified click is left to the browser: not prevented, and not passed on to the menu's option.
+    const kept = { ...plain, ctrlKey: true, preventDefault: vi.fn(), stopPropagation: vi.fn() };
     await act(async () => link().props.onClick(kept));
-    expect(kept.preventDefault).not.toHaveBeenCalled(); expect(visit).toHaveBeenCalledTimes(1);
-    const event = { ...plain, preventDefault: vi.fn() };
-    await act(async () => link().props.onClick(event));
-    expect(event.preventDefault).toHaveBeenCalled();
+    expect(kept.preventDefault).not.toHaveBeenCalled(); expect(kept.stopPropagation).toHaveBeenCalled(); expect(visit).toHaveBeenCalledTimes(1);
+    // A plain click, as the browser sends it: the link does not go, and the option is chosen.
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    await act(async () => { link().element.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
     expect(visit.mock.calls.at(-1)).toEqual(['/app/t/th%3Anew']);
   });
   it('asks Comms\' search only when its option is chosen, shows what it found first, and says when nothing or nothing could be found', async () => {
@@ -308,11 +331,11 @@ describe('the menu', () => {
     expect(visit.mock.calls).toEqual([['/app/t/th%3Afar']]);
     // Nothing typed went anywhere but the read.
     expect(f.stored).not.toHaveBeenCalled(); expect(f.went).toEqual([]);
-    await act(async () => tree!.unmount());
+    await unmount();
     await open({ ...listed(), BoardsThreadSearch: found([]) });
     await typed('nothing'); await key('End'); await key('ArrowUp'); await key('ArrowDown'); await key('Enter');
     expect(text(dialog())).toContain('No conversations match.');
-    await act(async () => tree!.unmount());
+    await unmount();
     await open({ ...listed(), BoardsThreadSearch: { status: 'offline' } });
     await typed('pond'); await key('ArrowDown'); await key('Enter');
     expect(text(dialog())).toContain('Search is unavailable. Try again.');
@@ -372,11 +395,48 @@ describe('the menu', () => {
     visit.mockReset(); f.answers = listed();
     await mount(h(CommandMenu, { thread: 'th:old', visit, place }, h('input', { 'aria-label': 'Conversation title' })));
     await press('Command menu');
-    const field = { closest: (selector: string) => (selector.includes('input') ? {} : null) };
-    await act(async () => dialog().props.onKeyDown({ key: 'Enter', target: field, currentTarget: {}, preventDefault() {} }));
+    const field = dialog().findAll((n) => n.props['aria-label'] === 'Conversation title')[0].element;
+    await keyOn(field, 'Enter');
     expect(visit).not.toHaveBeenCalled(); expect(dialog()).toBeDefined();
-    await act(async () => dialog().props.onKeyDown({ key: 'Escape', target: field, currentTarget: {}, preventDefault() {} }));
+    await keyOn(field, 'ArrowDown'); await keyOn(field, 'Enter');
+    expect(visit).not.toHaveBeenCalled();
+    await keyOn(field, 'Escape');
     expect(dialog()).toBeUndefined();
+  });
+  it('lets a part of the panel with its own Escape close itself first, and the menu stays open', async () => {
+    f.answers = listed();
+    const own = vi.fn();
+    await mount(h(CommandMenu, { thread: 'th:old', visit, place },
+      h('div', { 'data-own-escape': '', onKeyDown: (e: { key: string }) => { if (e.key === 'Escape') own(); } }, h('button', { type: 'button' }, 'Turn on'))));
+    await press('Command menu');
+    const inner = dialog().findAll((n) => n.type === 'button' && text(n) === 'Turn on')[0].element;
+    await keyOn(inner, 'Escape');
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(dialog()).toBeDefined();
+  });
+  it('Enter on Back goes back, and never chooses the option under the keys', async () => {
+    await open();
+    await typed('tempo'); await key('Enter');
+    expect(drawn()).toEqual([['Tempo', 'Art art', 'Mira mira']]);
+    const back = dialog().findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Back to everything')[0].element;
+    await keyOn(back, 'Enter');
+    expect(place).not.toHaveBeenCalled();
+  });
+  it('a conversation\'s link covers its whole option', async () => {
+    await open();
+    const link = dialog().findAllByType('a')[0];
+    expect(link.props.className).toBe('boards-command-link');
+  });
+  it('keeps the first option under the keys when conversations arrive after it opened, and Enter chooses that one', async () => {
+    await open({ BoardsThreads: { status: 'loading' } });
+    expect(active()).toEqual(['Show pending approvals']);
+    await feed(listed());
+    expect(active()).toEqual(['Standing orders Art']);
+    const first = options()[0];
+    expect(box().element.getAttribute('aria-activedescendant')).toBe(first.element.id);
+    await key('Enter');
+    expect(visit.mock.calls).toEqual([['/app/t/th%3Apin']]);
+    expect(place).not.toHaveBeenCalled();
   });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });

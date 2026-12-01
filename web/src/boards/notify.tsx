@@ -37,7 +37,7 @@ function NotifyPanel({ close }: { close(): void }) {
   const account = read.status === 'loading' ? undefined : read.data?.account?.notifications ?? null;
   const { state, busy, error, on, off, replies, reply } = useDeviceNotifications(account);
   return (
-    <div className="boards-notify" role="group" aria-label="Notifications" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation?.(); close(); } }}>
+    <div className="boards-notify" role="group" aria-label="Notifications" data-own-escape="" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation?.(); close(); } }}>
       <p role="status">{NOTIFICATION_WORDS[state]}</p>
       {state === 'off' && <Action disabled={busy} onClick={() => void on()}>Turn on notifications on this device</Action>}
       {state === 'on' && (

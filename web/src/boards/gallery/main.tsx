@@ -41,7 +41,11 @@ if (scheme === 'dark' || scheme === 'light') document.documentElement.style.colo
 // A brick's operations go nowhere: each is answered as saved, a moment later.
 // The sign-in door answers a made token with a fictitious bearer of the real shape, so its shown-once state can be seen.
 const galleryBearer = 'loom_' + 'gallery0'.repeat(5) + 'abc';
-window.fetch = async (url) => { await new Promise((done) => setTimeout(done, 400)); return new Response(JSON.stringify({ ok: true, value: String(url).startsWith('/api/signin/') ? { token: galleryBearer, fingerprint: '0'.repeat(64) } : {} }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+// The command menu's catalogue: a few of the registry's bricks in the shape bricks.catalogue serves them.
+const free = ['subscriptions', 'approvals', 'inbox', 'usage', 'agents', 'tickets', 'projects', 'machines', 'household', 'appearance'];
+const galleryCatalogue = [...free.map((name) => ({ name, params: { type: 'object', properties: {} }, references: {} })),
+  { name: 'ticket', params: { type: 'object', properties: { ticket: { pattern: '^t-[0-9]+$' } }, required: ['ticket'] }, references: { ticket: 'ticket' } }];
+window.fetch = async (url) => { await new Promise((done) => setTimeout(done, 400)); return new Response(JSON.stringify({ ok: true, value: String(url).startsWith('/api/signin/') ? { token: galleryBearer, fingerprint: '0'.repeat(64) } : String(url).endsWith('/api/bricks/catalogue') ? { bricks: galleryCatalogue, layouts: [] } : {} }), { status: 200, headers: { 'content-type': 'application/json' } }); };
 
 type Drawn = Form | 'phone';
 /** The room the layout gives a form on an ordinary screen (../layout.ts): a 1440 px window gives the side column
@@ -71,7 +75,8 @@ function Pressed({ labels, children }: { labels?: Scene['press']; children: Reac
           continue;
         }
         for (let tries = 0; tries < 40 && !stopped; tries++) {
-          const button = [...(box.current?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label);
+          // A dialog the scene opened is drawn in the page, outside the scene's box: its buttons are looked for there too.
+          const button = [...(box.current?.querySelectorAll('button') ?? []), ...(box.current?.closest('.boards-page')?.querySelectorAll<HTMLButtonElement>('[role=dialog] button') ?? [])].find((b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label);
           if (button) { button.click(); break; }
           await new Promise((done) => setTimeout(done, 50));
         }
@@ -232,8 +237,14 @@ function ChatOnlyShot({ scene }: { scene: PageScene }) {
   );
 }
 
+/** Whether a page scene opens the command menu, a dialog over the whole page. */
+const opensDialog = (scene: PageScene) => !!scene.press?.includes('Command menu');
+
 function Gallery() {
   const sheet = query.get('sheet') as Drawn | null, only = query.get('brick');
+  // One page scene alone, by name: for a shot of a dialog, which covers the page.
+  const one = pageScenes.find((scene) => scene.name === query.get('scene'));
+  if (one) return <PageShot scene={one} />;
   if (query.has('kit')) return <KitSheet only={(query.get('kit') ?? '').split(',').filter(Boolean)} />;
   const missing = Object.keys(bricks).filter((name) => !all.some((b) => b.brick === name));
   if (sheet) {
@@ -249,7 +260,9 @@ function Gallery() {
       {(!only || only === 'page') && (
         <section className="gallery-group">
           {!only && <h1>The page</h1>}
-          <section className="gallery-brick"><div className="gallery-scene">{pageScenes.map((scene) => <PageShot key={scene.name} scene={scene} />)}</div></section>
+          <section className="gallery-brick"><div className="gallery-scene">{pageScenes.filter((scene) => !opensDialog(scene)).map((scene) => <PageShot key={scene.name} scene={scene} />)}</div>
+            {/* A scene that opens the command menu covers the whole page with its dialog: it is shown alone, by its link. */}
+            <p className="gallery-missing">Alone, as they cover the page: {pageScenes.filter(opensDialog).map((scene, i) => <span key={scene.name}>{i > 0 && ', '}<a href={`?scene=${scene.name}`}>{scene.name}</a></span>)}</p></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{headScenes.map((scene) => <HeadShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{chatScenes.map((scene) => <ChatOnlyShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{compareScenes.map((scene) => <CompareShot key={scene.name} scene={scene} />)}</div></section>

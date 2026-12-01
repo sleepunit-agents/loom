@@ -649,8 +649,13 @@ ids, making it with `comms.open` if it does not exist.
   menu kind of thing. you know how we had ctrl-k for chat … go get a brick for me." One menu, and no second
   launcher: Ctrl+K (Control+K on a Mac, as every key of `web/src/shell/shortcuts.ts` is Control there), the keys the
   desktop's launcher had (Ctrl+Space, Ctrl+Shift+Space or Cmd+Shift+Space, a double tap of Shift) and the three dots
-  beside the presence each open it, and close it again. It is the panel the dots always opened: at its top one box,
-  under it what matches, and under that what the panel held before (this conversation's rename, pin, archive and
+  beside the presence each open it, and close it again. It is shadcn's Command (`cmdk`) in its CommandDialog (`web/src/boards/ui/command.tsx`, `ui/dialog.tsx`),
+  floating as a spotlight at the middle of the page, its top fixed near the top of the page so the box does not move
+  as what matches changes, over a dimmed overlay, at every width, whichever key or the dots opened it (the owner,
+  2026-12-01: "now it feels weird to be in what feels like the conversation picker doing other shit", and "since we're
+  using shadcn I think we should buy in rather than reinventing the wheel"). It is modal: the keyboard stays in it,
+  and a press on the overlay closes it as Escape does. The ranking below is the menu's own, so cmdk is told not to
+  filter. At its top one box, under it what matches, and under that what the panel held before (this conversation's rename, pin, archive and
   delete; notifications). What it offers, in three groups:
   - **Bricks.** Each brick of `bricks.catalogue`, asked once a page when the menu first opens, by the name its
     placement is headed with (the registry's `title`), and so only those the member may see: loom does not list a

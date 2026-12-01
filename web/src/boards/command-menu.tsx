@@ -1,11 +1,12 @@
 /** The command menu (docs/specs/boards.md, "The command menu"): the one control beside the presence and the panel it
- * opens, which Ctrl+K and the desktop's launcher keys open too. One box searches three groups: the bricks the member
+ * opens, which Ctrl+K and the desktop's launcher keys open too: shadcn's Command (cmdk) in its CommandDialog, at the
+ * middle of the page over a dimmed overlay. One box searches three groups: the bricks the member
  * may place (`bricks.catalogue`, headed as the registry heads them), a few common actions, and the member's
  * conversations (Comms' rows, and Comms' search on request). A brick that needs a record asks for its id as a second
  * step in the same box. Under the list stands whatever else the page keeps out of its header (`children`: the open
  * conversation's rename, pin, archive and delete, this device's notifications). Whether it is open, what is typed
  * and which option is under the keys are this panel's own and are kept nowhere. */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { memberOperation } from '../data/operation';
 import { newId } from '../data/id';
 import { SHORTCUTS, keysOf, onMac, shortcutEngine } from '../shell/shortcuts';
@@ -13,6 +14,7 @@ import { threadPath, useAgentNames, useThreads } from './agents-data';
 import { brickView } from './bricks';
 import { searchFailed, searchNone, searchWords, ThreadLine, useThreadSearch } from './threads';
 import type { Place } from './brick-kit';
+import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command';
 
 /** One entry of `bricks.catalogue`, as much of it as the menu reads. `params` is the brick's JSON Schema (input). */
 export interface CatalogueBrick { name: string; params: { type?: string; properties?: Record<string, { default?: unknown; pattern?: string }>; required?: string[] }; references: Record<string, string> }
@@ -103,13 +105,31 @@ export interface CommandMenuProps {
 export function CommandMenu(props: CommandMenuProps) {
   const [open, setOpen] = useState(false);
   useLauncherKeys(() => setOpen((now) => !now));
+  // The dialog is drawn inside the page, whose tokens it wears, and not in the document's body. Its top stays put
+  // near the top of the page as Spotlight's does, so the box does not move while what matches grows and shrinks.
+  const dots = useRef<HTMLButtonElement>(null), [page, setPage] = useState<Element | null>(null);
+  useEffect(() => setPage(dots.current?.closest?.('.boards-page') ?? null), []);
+  // Escape in the second step goes back a step; the dialog asks the menu first.
+  const escape = useRef<() => boolean>(() => false);
+  const before = useRef<HTMLElement | null>(null);
   return (
     <>
-      <button type="button" className="boards-threads-open" aria-haspopup="dialog" aria-expanded={open} aria-label="Command menu"
+      <button ref={dots} type="button" className="boards-threads-open" aria-haspopup="dialog" aria-expanded={open} aria-label="Command menu"
         title={'Bricks, actions and conversations · ' + keysOf(SHORTCUTS[0], onMac())} onClick={() => setOpen((now) => !now)}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.1" /><circle cx="8" cy="8" r="1.1" /><circle cx="13" cy="8" r="1.1" /></svg>
       </button>
-      {open && <Menu {...props} close={() => setOpen(false)} />}
+      <CommandDialog open={open} onOpenChange={setOpen} container={page} className="boards-command top-[max(14dvh,4rem)] translate-y-0 sm:max-w-xl"
+        contentProps={{
+          // A part of the panel with its own Escape (Notifications, `data-own-escape`) closes itself first; in the
+          // second step Escape goes back a step. Otherwise it closes the menu.
+          onEscapeKeyDown: (e) => { if ((e.target as Element | null)?.closest?.('[data-own-escape]') || escape.current()) e.preventDefault(); },
+          // Closing gives the keyboard back to where it was when the menu opened (the dots are not the dialog's own
+          // trigger, so Radix alone would leave it on the page's body).
+          onOpenAutoFocus: () => { before.current = document.activeElement as HTMLElement | null; },
+          onCloseAutoFocus: (e) => { e.preventDefault(); const was = before.current; before.current = null; if (was && was !== document.body && was.isConnected) was.focus(); },
+        }}>
+        <Menu {...props} close={() => setOpen(false)} escape={escape} />
+      </CommandDialog>
     </>
   );
 }
@@ -121,21 +141,30 @@ interface Option { key: string; group: Group; score: number; draw: ReactNode; hr
 /** The second step: the brick, its name, the records it asks for, which one now, and those already given. */
 interface Asking { brick: string; title: string; asks: Ask[]; at: number; values: Record<string, string>; typedBefore: string }
 
-function Menu({ thread, visit, place, closeBoard, close, children }: CommandMenuProps & { close(): void }) {
+function Menu({ thread, visit, place, closeBoard, close, escape, children }: CommandMenuProps & { close(): void; escape: { current: () => boolean } }) {
   const threads = useThreads(), name = useAgentNames(), catalogue = useCatalogue();
-  const [typed, setTyped] = useState(''), [at, setAt] = useState(0);
+  const [typed, setTyped] = useState(''), [moved, setMoved] = useState({ first: '', key: '' });
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   // Comms' search, asked only when its option is chosen, for exactly what was typed then.
   const [searched, setSearched] = useState(''), found = useThreadSearch(searched);
   const searching = !asking && !!searched && searched === searchWords(typed);
-  const box = useRef<HTMLInputElement>(null), fresh = useRef<Record<string, string>>({});
-  const id = useId();
-  // The keyboard goes to the box, and back where it was when the menu closes.
-  useEffect(() => {
-    const before = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null | undefined) : null;
-    box.current?.focus?.();
-    return () => { if (before && before !== document.body && before.isConnected) before.focus?.(); };
+  const fresh = useRef<Record<string, string>>({});
+  // cmdk 1.1.1 works out the box's active descendant before it draws the option it has just moved to, so after the
+  // menu opens, and after each change of what is typed, the box names no option or the one before. The menu says the
+  // option cmdk drew as selected instead, whenever that changes.
+  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const at = input.current, within = list.current;
+    if (!at || !within || typeof MutationObserver === 'undefined') return;
+    const say = () => {
+      const on = within.querySelector('[cmdk-item][aria-selected="true"]')?.id;
+      for (const el of [at, within]) if (on) el.setAttribute('aria-activedescendant', on); else el.removeAttribute('aria-activedescendant');
+    };
+    say();
+    const watch = new MutationObserver(say);
+    watch.observe(within, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-selected'] });
+    return () => watch.disconnect();
   }, []);
 
   const go = (to: string) => { visit(threadPath(to)); close(); };
@@ -155,9 +184,10 @@ function Menu({ thread, visit, place, closeBoard, close, children }: CommandMenu
     const title = brickView(brick).title(params);
     void run(() => place({ brick, params }), (error) => refusal(title, error));
   };
+  const retype = (value: string) => { setTyped(value); setMoved({ first: '', key: '' }); setProblem(''); };
   const pick = (brick: string, title: string, asks: Ask[]) => {
     if (!asks.length) return put(brick, {});
-    setAsking({ brick, title, asks, at: 0, values: {}, typedBefore: typed }); setTyped(''); setAt(0); setProblem('');
+    setAsking({ brick, title, asks, at: 0, values: {}, typedBefore: typed }); retype('');
   };
   /** The second step takes one record; the last one taken places the brick. */
   const give = (value: string) => {
@@ -165,12 +195,15 @@ function Menu({ thread, visit, place, closeBoard, close, children }: CommandMenu
     const ask = asking.asks[asking.at];
     if (!fits(ask, value)) { setProblem(`That is not a ${ask.kind} id${EXAMPLES[ask.kind] ? `: one looks like ${EXAMPLES[ask.kind]}` : ''}.`); return; }
     const values = { ...asking.values, [ask.name]: value };
-    if (asking.at + 1 < asking.asks.length) { setAsking({ ...asking, at: asking.at + 1, values }); setTyped(''); setAt(0); setProblem(''); return; }
+    if (asking.at + 1 < asking.asks.length) { setAsking({ ...asking, at: asking.at + 1, values }); retype(''); return; }
     put(asking.brick, values);
   };
-  const back = () => { if (!asking) return; setTyped(asking.typedBefore); setAsking(null); setAt(0); setProblem(''); };
+  const back = () => { if (!asking) return false; const before = asking.typedBefore; setAsking(null); retype(before); return true; };
+  escape.current = back;
 
-  // What matches, worked out on each draw: a few hundred options at most, and nothing asked of loom.
+  // What matches, worked out on each draw: a few hundred options at most, and nothing asked of loom. The ranking is
+  // the menu's own (`score`), so cmdk is told not to filter; cmdk keeps the option under the keys, and puts it on the
+  // first option whenever what is typed changes or the one it was on is gone.
   const groups = (() => {
     const options: Option[] = [];
     if (asking) {
@@ -204,7 +237,7 @@ function Menu({ thread, visit, place, closeBoard, close, children }: CommandMenu
     }
     const words = searchWords(typed);
     if (words && !searching && threads.status === 'live')
-      options.push({ key: 'search', group: 'conversations', score: 0.5, draw: <span>Search all conversations for “{words}”</span>, choose: () => { setSearched(words); setAt(0); } });
+      options.push({ key: 'search', group: 'conversations', score: 0.5, draw: <span>Search all conversations for “{words}”</span>, choose: () => setSearched(words) });
     const order: Group[] = typed.trim() ? ['bricks', 'actions', 'conversations'] : ['conversations', 'actions', 'bricks'];
     const best = (g: Group) => Math.max(0, ...options.filter((o) => o.group === g).map((o) => o.score));
     return [...order].sort((a, b) => best(b) - best(a)).map((g) => ({ group: g, label: GROUPS[g],
@@ -213,61 +246,48 @@ function Menu({ thread, visit, place, closeBoard, close, children }: CommandMenu
   })();
 
   const flat = groups.flatMap((g) => g.options), count = flat.length;
-  const active = count ? Math.min(at, count - 1) : -1;
-  const optionId = (o: Option) => `${id}-${o.key}`;
-  useEffect(() => {
-    const el = active >= 0 && typeof document !== 'undefined' ? document.getElementById?.(optionId(flat[active])) : null;
-    el?.scrollIntoView?.({ block: 'nearest' });
-  });
-
+  // The option under the keys. It is the first option until the member moves, and the first again whenever what was
+  // typed changes or a different option comes first (conversations arriving after the menu opened stand above the
+  // actions): cmdk on its own would keep an option it had chosen while it is still drawn, wherever it moved.
+  const first = flat[0]?.key ?? '';
+  const current = moved.first === first && flat.some((o) => o.key === moved.key) ? moved.key : first;
+  const choose = (o: Option) => { if (!busy) o.choose(); };
+  // The box keeps two keys of the second step: Enter with nothing listed gives what was typed (and hears why it does
+  // not fit), and Backspace in an empty box goes back.
   const keys = (e: KeyboardEvent) => {
-    // The box and the menu itself take the menu's keys. Anything else in the panel (a new title, its own buttons)
-    // keeps its keys; Escape closes from anywhere in it.
-    const target = e.target as { closest?(selector: string): unknown } | null;
-    const other = e.target !== e.currentTarget && e.target !== box.current && target?.closest?.('input, textarea, button, a, label');
-    if (e.key === 'Escape') { if (asking && !other) back(); else close(); }
-    else if (other) return;
-    else if (e.key === 'ArrowDown' && count) setAt((active + 1) % count);
-    else if (e.key === 'ArrowUp' && count) setAt((active - 1 + count) % count);
-    else if (e.key === 'Home' && count && (e.target !== box.current || !typed)) setAt(0);
-    else if (e.key === 'End' && count && (e.target !== box.current || !typed)) setAt(count - 1);
-    else if (e.key === 'Enter' && count) { if (!busy) flat[active].choose(); }
-    else if (e.key === 'Enter' && asking) give(typed.trim());
-    else if (e.key === 'Backspace' && asking && !typed) back();
-    else return;
-    e.preventDefault();
+    if (e.key === 'Enter' && asking && !count) { e.preventDefault(); give(typed.trim()); }
+    else if (e.key === 'Backspace' && asking && !typed) { e.preventDefault(); back(); }
   };
-  const follow = (e: MouseEvent, o: Option) => {
-    if (o.href && (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
-    e.preventDefault();
-    if (!busy) o.choose();
-  };
+  // A modified click on a conversation is the browser's; a plain one is the menu's, chosen by cmdk's select.
+  const follow = (e: MouseEvent) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) e.stopPropagation(); else e.preventDefault(); };
   const ask = asking?.asks[asking.at];
   const label = asking && ask ? askWords(asking.title, ask) : 'Search bricks, actions and conversations';
-  let n = 0;
   return (
-    <div className="boards-threads boards-command" role="dialog" aria-label="Command menu" tabIndex={-1} onKeyDown={keys}>
-      <div className="boards-command-box">
-        {asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={back}>‹</button>}
-        <input ref={box} className="board-input" type="text" role="combobox" aria-label={label} placeholder={asking ? label + '…' : 'Bricks, actions, conversations…'}
-          aria-expanded={count > 0} aria-controls={id + '-list'} aria-autocomplete="list" aria-activedescendant={active >= 0 ? optionId(flat[active]) : undefined}
-          autoComplete="off" spellCheck={false} maxLength={200} value={typed} aria-busy={busy || undefined}
-          onChange={(e) => { setTyped(e.target.value); setAt(0); setProblem(''); }} />
-      </div>
-      <div id={id + '-list'} role="listbox" aria-label={asking ? asking.title : 'Bricks, actions and conversations'} className="boards-command-list">
-        {groups.map((g) => (
-          <div key={g.group + g.label} role="group" aria-labelledby={`${id}-${g.group}`}>
-            <div id={`${id}-${g.group}`} className="boards-command-group" aria-hidden="true">{g.label}</div>
-            {g.options.map((o) => {
-              const here = n++ === active;
-              const shared = { id: optionId(o), role: 'option', 'aria-selected': here, 'data-active': here, onPointerEnter: () => setAt(flat.indexOf(o)), onClick: (e: MouseEvent) => follow(e, o) };
-              return o.href
-                ? <a key={o.key} href={o.href} tabIndex={-1} aria-current={o.href === threadPath(thread) ? 'page' : undefined} {...shared}>{o.draw}</a>
-                : <div key={o.key} {...shared}>{o.draw}</div>;
-            })}
-          </div>
-        ))}
-      </div>
+    <>
+      <Command shouldFilter={false} loop vimBindings={false} label={label} value={current} onValueChange={(key) => setMoved({ first, key })}>
+        <CommandInput ref={input} aria-label={label} placeholder={asking ? label + '…' : 'Bricks, actions, conversations…'} value={typed} onValueChange={retype}
+          maxLength={200} spellCheck={false} aria-busy={busy || undefined} onKeyDown={keys}
+          before={asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={() => back()}
+            // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
+        <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions and conversations'}>
+          {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
+          {groups.map((g, i) => (
+            <Fragment key={g.group + g.label}>
+              {i > 0 && <CommandSeparator />}
+              <CommandGroup heading={g.label}>
+                {g.options.map((o) => (
+                  <CommandItem key={o.key} value={o.key} onSelect={() => choose(o)}>
+                    {o.href
+                      ? <a href={o.href} tabIndex={-1} aria-current={o.href === threadPath(thread) ? 'page' : undefined} onClick={follow} className="boards-command-link">{o.draw}</a>
+                      : o.draw}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </Fragment>
+          ))}
+        </CommandList>
+      </Command>
       {!asking && (catalogue === 'loading' || threads.status === 'loading') && <p role="status" className="board-note">Loading…</p>}
       {!asking && catalogue === 'unavailable' && <p className="board-note">Bricks are unavailable.</p>}
       {!asking && threads.status === 'unavailable' && <p className="board-note">Conversations are unavailable.</p>}
@@ -278,7 +298,8 @@ function Menu({ thread, visit, place, closeBoard, close, children }: CommandMenu
       {!searching && !typed.trim() && threads.more && !asking && <p className="board-note">Older conversations are in Comms.</p>}
       <p role="status" className="sr-only">{asking ? '' : count === 1 ? '1 result' : `${count} results`}</p>
       {problem && <p role="alert" className="board-problem">{problem}</p>}
+      {/* What the panel held before, under the menu and outside cmdk's keys: this conversation's own controls, notifications. */}
       {children}
-    </div>
+    </>
   );
 }
