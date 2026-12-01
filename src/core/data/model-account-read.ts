@@ -20,7 +20,7 @@ export function readAccountCapacityRows(db: DataDatabase, viewer: Viewer, accoun
     columns: { id: true, label: true, hasRoom: true, usageReadSucceeded: true }, orderBy: f => asc(f.label),
     with: { modelAccountWindowsByAccount: { columns: { window: true, usage: true, usageReadAt: true, resetsAt: true, durationMs: true, reserve: true, scope: true } },
       // Only whether it is signed in anywhere reaches a reader, as the coarse level (account-query.ts).
-      modelAccountLoginsByAccount: { columns: { state: true, expiresAt: true, checkedAt: true } } },
+      modelAccountLoginsByAccount: { columns: { state: true, expiresAt: true, checkedAt: true }, with: { boxRow: { columns: { revokedAt: true } } } } },
   }).sync();
 }
 export function readModelAccounts(db: DataDatabase, viewer: Viewer, detailId?: string) {

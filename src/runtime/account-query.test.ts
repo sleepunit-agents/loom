@@ -122,6 +122,22 @@ it('says an account whose sign-ins are no longer valid is "not signed in", even 
   expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
   f.clock.advance(60_000);
   expect((await read()).level).toBe('plenty');
+  // A sign-in on a machine that has been revoked is not one: placement never uses that machine.
+  f.data.writes.run(() => f.db.update(boxes).set({ revokedAt: f.now() }).run());
+  expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
+});
+it('turns a live summary\'s level to "plenty" when a sign-in checked ahead of loom\'s clock comes due, with no write', async () => {
+  const f = fixture();
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ checkedAt: new Date(f.clock.now() + 1000).toISOString() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  const query = '{modelAccounts{... on RuntimeAccount{label level}}}';
+  const ws = await openSocket(f, 'guest');
+  const first = nextPayload(ws, 'due');
+  ws.send(JSON.stringify({ type: 'subscribe', id: 'due', payload: { query:
+    `subscription { observe(query:${JSON.stringify(query)}) { revision patches { path value } } }` } }));
+  expect(JSON.stringify(await first)).toContain('"level":"not signed in"');
+  const due = nextPayload(ws, 'due');
+  f.clock.advance(1000);
+  expect((await due).data.observe).toMatchObject({ patches: [{ path: ['modelAccounts', 0, 'level'], value: 'plenty' }] });
 });
 it('says a subscription signed in nowhere is "not signed in", to every reader, with placement as before', async () => {
   const f = fixture();
@@ -502,6 +518,25 @@ it('turns a live summary\'s level to "not signed in" when the last sign-in ends,
   expect(patches).toMatchObject({ patches: [{ path: ['modelAccounts', 0, 'level'], value: 'not signed in' }] });
   // The wake says only "read again": nothing private rides on it.
   expect(JSON.stringify(patches)).not.toMatch(/private|expires|claude-code/);
+});
+for (const [moment, until, setup] of [
+  ['its window resets', 3_600_000, { resetsAt: 'soon' }],
+  ['its reading turns a day old', 86_400_000, {}],
+] as const) it(`turns a live summary's "almost full" to "no reading" when ${moment}, with no write`, async () => {
+  const f = fixture();
+  f.data.writes.run(() => f.db.update(modelAccountWindows).set({ usage: 0.9,
+    ...('resetsAt' in setup ? { resetsAt: new Date(f.clock.now() + until).toISOString() } : {}) }).where(eq(modelAccountWindows.account, 'private-a')).run());
+  const query = '{modelAccounts{... on RuntimeAccount{label level}}}';
+  const ws = await openSocket(f, 'guest');
+  const first = nextPayload(ws, 'reading');
+  ws.send(JSON.stringify({ type: 'subscribe', id: 'reading', payload: { query:
+    `subscription { observe(query:${JSON.stringify(query)}) { revision patches { path value } } }` } }));
+  expect(JSON.stringify(await first)).toContain('"level":"almost full"');
+  const stale = nextPayload(ws, 'reading');
+  f.clock.advance(until);
+  // Both fixture accounts were read at the same moment, so a day later both are stale; only private-a's window resets.
+  const changed = 'resetsAt' in setup ? [0] : [0, 1];
+  expect((await stale).data.observe).toMatchObject({ patches: changed.map(index => ({ path: ['modelAccounts', index, 'level'], value: 'no reading' })) });
 });
 it('reports the observed sign-in and its effective expiry separately at the coordinator deadline',async()=>{
   const f=fixture(undefined,{signedIn:false});

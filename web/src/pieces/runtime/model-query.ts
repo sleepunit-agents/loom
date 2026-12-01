@@ -106,14 +106,10 @@ export const subscriptionWords={
  signInFailed:'Could not confirm the request. Check Inbox or retry.',
  stale:' · Stale reading (over an hour old)',
  /** Said in an opened subscription whose level is not a reading. Neither is full: it has no room until it is read. */
- /** A worker can report usage before any sign-in is valid: a current reading is said, then the sign-in it needs. */
- notSignedIn:(usage:number|null)=>(usage===null?'':`Last read ${usagePercent(usage)} used. `)+'No machine reports a valid sign-in of it. Sign it in to use it.',
+ /** A worker can report usage before any sign-in is valid. The windows above show whatever it observed; this says
+  * only the sign-in, and no number: the page does not judge a reading current (loom does, in the level). */
+ notSignedIn:'No machine reports a valid sign-in of it, so its level says not signed in whatever its windows read. Sign it in to use it.',
  noReading:'Loom has no current usage reading for it, so it places no work on it until the next reading.',
 };
-/** An account's usage while its reading is current (read, under a day old, before its reset), else null. */
-export function currentUsage(account:RuntimeAccountDetail,now:number):number|null {
- const read=Date.parse(account.usageReadAt??''),reset=Date.parse(account.resetsAt??'');
- return account.usage!==null&&read<=now&&now-read<86_400_000&&!(reset<=now)?account.usage:null;
-}
 /** A usage reading over an hour old is said to be stale. */
 export const usageReadStale=(read:number,now:number)=>now-read>3_600_000;

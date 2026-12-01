@@ -143,7 +143,8 @@ const account = (id: string, label: string, provider: string, level: string, usa
 });
 const accounts = [
   account('acct-main', 'Household Max', 'anthropic', 'getting full', 0.64, { signedInOn: [{ id: shed[0], name: shed[1] }, { id: studio[0], name: studio[1] }], logins: [login(shed), login(shed, { place: 'containers' }), login(studio, { state: 'signed-out', needsSignIn: true, canRequest: true, expiresAt: null })] }),
-  account('acct-spare', 'Alex\'s second subscription, kept for the long overnight runs', 'anthropic', 'almost full', 0.97, { logins: [login(shed, { expired: true, needsSignIn: true, canRequest: true, expiresAt: ago(60 * 5) })], pendingSignIns: [{ id: studio[0], name: studio[1] }] }),
+  // Its one sign-in has ended, so loom says not signed in, whatever its 97% reading (src/runtime/quota.ts, accountLevel).
+  account('acct-spare', 'Alex\'s second subscription, kept for the long overnight runs', 'anthropic', 'not signed in', 0.97, { logins: [login(shed, { expired: true, needsSignIn: true, canRequest: true, expiresAt: ago(60 * 5) })], pendingSignIns: [{ id: studio[0], name: studio[1] }] }),
   // Its session window was never read, so loom has no current reading of the whole subscription: no room, not full.
   account('acct-codex', 'Sam\'s Codex', 'openai', 'no reading', 0.12, { owner: 'sam', hasRoom: false, logins: [login(['box-sam', 'sams-laptop'], { harness: 'codex', reporting: false, checkedAt: ago(60 * 30) })], signedInOn: [{ id: 'box-sam', name: 'sams-laptop' }],
     windows: [{ window: 'week', usage: 0.12, usageReadAt: ago(95), resetsAt: ahead(60 * 24 * 2), reserve: null }, { window: 'session', usage: null, usageReadAt: null, resetsAt: null, reserve: null }] }),

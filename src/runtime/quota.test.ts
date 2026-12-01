@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accountCapacity, accountLevel, type QuotaWindow } from './quota.js';
+import { accountCapacity, accountLevel, levelChangesAt, type QuotaWindow } from './quota.js';
 
 const start = Date.parse('2026-11-14T00:00:00.000Z');
 const hour = 3_600_000;
@@ -53,6 +53,26 @@ it('says "no reading", never "almost full", when no current reading says how ful
   expect(accountCapacity([window(0.2), { ...window(0.1), name: 'week', usage: null, readAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'no reading' });
   // A real, current reading that is high is still "almost full", whatever the other windows say.
   expect(accountCapacity([window(0.9), { ...window(0.1), name: 'week', usage: null, readAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'almost full' });
+});
+
+it('names the next moment the level can change with no write, by the same rule accountCapacity reads', () => {
+  const week = (read: number, reset: number, usage: number | null = 0.9): QuotaWindow => ({ name: 'week', usage, readAt: at(read), resetsAt: at(reset), durationMs: 168 * hour });
+  const cases: [QuotaWindow[], number, number | undefined][] = [
+    [[week(1, 100)], 1, 1 + 24], // the reading turns a day old first
+    [[week(1, 10)], 1, 10], // the window resets first
+    [[week(3, 100)], 2, 3], // a reading stamped ahead turns current at its time
+    [[week(1, 100), { ...window(0.2, 5, 10), readAt: at(5) }], 5, 10], // the earliest of all windows
+    [[week(1, 100, null)], 1, undefined], // nothing read: nothing will change by itself
+    [[], 1, undefined],
+  ];
+  for (const [windows, now, expected] of cases) {
+    const next = levelChangesAt(windows, at(now));
+    expect(next, JSON.stringify({ now, expected })).toBe(expected === undefined ? undefined : start + expected * hour);
+    if (next === undefined) continue;
+    // Just before, the level is as it is now; at the moment, accountCapacity reads the windows differently.
+    const before = accountCapacity(windows, new Date(next - 1).toISOString()), after = accountCapacity(windows, new Date(next).toISOString());
+    expect(after.windows.map(w => w.estimatedUsage === null), JSON.stringify({ now })).not.toEqual(before.windows.map(w => w.estimatedUsage === null));
+  }
 });
 
 it('says the level from sign-ins, the recorded read outcome and what was observed, never from room', () => {

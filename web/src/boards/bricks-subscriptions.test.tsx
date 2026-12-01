@@ -82,15 +82,14 @@ it('says a subscription signed in nowhere or not yet read in its own words and t
   await press('Needs attention');
   expect(shown()).toContain('New Gemini'); expect(shown()).toContain('Their Gemini'); expect(shown()).not.toContain('Unread Gemini');
   // Opened, each says why it has no room. (The fake serves the weekly card of account-1 alone.)
-  // A worker can report usage before any sign-in is valid: the reading is said, and the sign-in it needs apart.
-  const readUnsigned = { ...unsigned, usage: 0.1, usageReadAt: recent, resetsAt: later };
-  for (const [opened, words] of [[unsigned, 'No machine reports a valid sign-in of it. Sign it in to use it.'],
-    [readUnsigned, 'Last read 10% used. No machine reports a valid sign-in of it.'], [unread, 'Loom has no current usage reading for it']] as const) {
+  // A worker can report usage before any sign-in is valid: its window shows what was observed, the note the sign-in.
+  const signIn = 'No machine reports a valid sign-in of it, so its level says not signed in whatever its windows read. Sign it in to use it.';
+  const readUnsigned = { ...unsigned, usage: 0.1, usageReadAt: recent, resetsAt: later, windows: [{ window: 'week', usage: 0.1, usageReadAt: recent, resetsAt: later, reserve: null }] };
+  for (const [opened, words] of [[unsigned, [signIn]], [readUnsigned, [signIn, 'Week', '10%']], [unread, ['Loom has no current usage reading for it']]] as const) {
     answer({ accounts: [{ ...opened, id: 'account-1' }] });
     await draw('primary');
     await press(opened.label);
-    expect(shown()).toContain(words);
-    if (opened === unsigned) expect(shown()).not.toContain('Last read');
+    for (const word of words) expect(shown(), word).toContain(word);
   }
 });
 

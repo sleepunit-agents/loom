@@ -7,7 +7,7 @@ import { SILENCE_MS } from './silence.js';
 import { LOGIN_ENDING_MS, loginMachineReporting, signInChangesAt, signedInAnywhere } from './account-logins.js';
 import { holds, rules, type Viewer } from '../policy.js';
 import type { DataDatabase } from '../core/data/database.js';
-import { reportedAccountCapacity } from './account-windows.js';
+import { reportedAccountCapacity, reportedLevelChangesAt } from './account-windows.js';
 import { accountLevel, windowsFor } from './quota.js';
 import { allowedModelAccounts, modelAccountAuthority, readAccountCapacityRows, readModelAccounts } from '../core/data/model-account-read.js';
 
@@ -64,13 +64,17 @@ const view = new GraphQLUnionType({ name: 'RuntimeAccountView', types: [summary,
 
 function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string, wake?: (at: number) => void) {
   const capacity = reportedAccountCapacity(row.hasRoom, row.modelAccountWindowsByAccount, at);
-  // The level turns "not signed in" when the last valid sign-in ends, with no write to say so. Every reader of the
-  // level, summary or detail, has the coordinator wake then; the wake carries nothing but "read again".
-  const changes = signInChangesAt(row.modelAccountLoginsByAccount, Date.parse(at));
-  if (changes !== undefined) wake?.(changes);
+  // The level can change with no write: a sign-in ends or its check time comes (signInChangesAt), or a reading turns
+  // current, a day old, or its window resets (reportedLevelChangesAt, the rule accountCapacity uses). Every reader
+  // of the level, summary or detail, has the coordinator wake at the first of these; the wake says only "read again".
+  // A sign-in on a revoked machine is not one: placement never uses that machine.
+  const logins = row.modelAccountLoginsByAccount.filter(login => login.boxRow && !login.boxRow.revokedAt);
+  const changes = Math.min(signInChangesAt(logins, Date.parse(at)) ?? Infinity,
+    reportedLevelChangesAt(row.modelAccountWindowsByAccount, at) ?? Infinity);
+  if (Number.isFinite(changes)) wake?.(changes);
   // The level is the one word a summary reader gets, from sign-ins, the recorded read outcome and what the
   // account's own windows observed (quota.ts, accountLevel). Room is worked out apart and unchanged.
-  const level = accountLevel(capacity.level, { signedIn: signedInAnywhere(row.modelAccountLoginsByAccount, Date.parse(at)), readSucceeded: row.usageReadSucceeded });
+  const level = accountLevel(capacity.level, { signedIn: signedInAnywhere(logins, Date.parse(at)), readSucceeded: row.usageReadSucceeded });
   return { label: row.label, level, hasRoom: capacity.hasRoom };
 }
 

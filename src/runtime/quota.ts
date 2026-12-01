@@ -39,6 +39,28 @@ function time(value: string): number {
   return result;
 }
 
+/** The one staleness rule for a window's reading, shared by accountCapacity (room and level) and by the wake of
+ * anything that shows the level (levelChangesAt), so the two cannot drift. A reading is usable from its read time,
+ * inside its window, until it is a day old or the window resets. `changesAt` is the next moment that can change
+ * with no write: the read time or window start still to come, the day's end, or the reset. */
+export function currentReading(window: Pick<QuotaWindow, 'usage' | 'readAt' | 'resetsAt' | 'durationMs'>, current: number): { usable: boolean; changesAt: number | null } {
+  if (window.resetsAt === null || window.readAt === null || window.usage === null) return { usable: false, changesAt: null };
+  const reset = time(window.resetsAt), read = time(window.readAt), start = reset - window.durationMs;
+  const usable = read <= current && current - read < DAY_MS && current < reset && current >= start;
+  const ahead = [read, start, read + DAY_MS, reset].filter(at => at > current);
+  return { usable, changesAt: ahead.length ? Math.min(...ahead) : null };
+}
+
+/** The next moment an account's level can change with no write because a reading turns current or stale
+ * (currentReading), or undefined when none is ahead or the windows cannot be read (then the level is fixed too). */
+export function levelChangesAt(windows: readonly QuotaWindow[], now: string): number | undefined {
+  try {
+    const current = time(now);
+    const next = Math.min(...windows.map(window => currentReading(window, current).changesAt ?? Infinity));
+    return Number.isFinite(next) ? next : undefined;
+  } catch { return undefined; }
+}
+
 /** Pure calculation; the shared schema owns storage and the caller owns refresh.
  * Project the observed average rate forward, so an aging observation does not
  * keep granting its old headroom. The reserve starts at 5%; in the final 10%
@@ -64,7 +86,7 @@ export function accountCapacity(windows: readonly QuotaWindow[], now: string): A
     const read = window.readAt === null ? null : time(window.readAt);
     if (read !== null && (read < start || read >= reset)) throw new Error('Quota observation outside its window');
     const unavailable: WindowCapacity = { name: window.name, estimatedUsage: null, forecast: null, hasRoom: false, reserveLent: false };
-    if (read === null || window.usage === null || read > current || current - read >= DAY_MS || current >= reset || current < start) return unavailable;
+    if (!currentReading(window, current).usable || read === null || window.usage === null) return unavailable;
     observed[observed.length - 1] = window.usage;
     const elapsed = read - start;
     // At the very beginning no elapsed sample exists to establish a rate.
