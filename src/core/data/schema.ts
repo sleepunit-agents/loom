@@ -2720,9 +2720,13 @@ export const boards = sqliteTable('boards', {
   purposeKind: text('purpose_kind').$type<'review' | 'session' | 'question' | 'approval'>(),
   purposeRef: text('purpose_ref'),
   visitedAt: text('visited_at'),
+  // The end of its purpose loom has already dealt with: closed for it, or let pass because the member could not read
+  // the record then. That end never closes it later.
+  purposeHandledAt: text('purpose_handled_at'),
 }, t => [
   check('boards_opened_at_utc', utc(t.openedAt)),
   check('boards_visited_at_utc', utc(t.visitedAt)),
+  check('boards_purpose_handled_at_utc', utc(t.purposeHandledAt)),
   check('boards_purpose_kind_choice', sql`${t.purposeKind} is null or ${t.purposeKind} in ('review', 'session', 'question', 'approval')`),
   check('boards_purpose_whole', sql`(${t.purposeKind} is null) = (${t.purposeRef} is null)`),
   check('boards_shown_at_utc', utc(t.shownAt)),

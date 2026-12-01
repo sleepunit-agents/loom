@@ -300,9 +300,9 @@ describe('upgrading a household database', () => {
     const changes = old.prepare('SELECT * FROM board_changes ORDER BY board').all();
     applyUpgrades(old, 64, () => at, 65);
     // Every board kept before is a line of work with no purpose and no visit; no change row is lost or altered.
-    expect(old.prepare('SELECT id, parent, purpose_kind, purpose_ref, visited_at, closed_at FROM boards ORDER BY id').all()).toEqual([
-      { id: 'bd-1', parent: null, purpose_kind: null, purpose_ref: null, visited_at: null, closed_at: null },
-      { id: 'bd-2', parent: null, purpose_kind: null, purpose_ref: null, visited_at: null, closed_at: null }]);
+    expect(old.prepare('SELECT id, parent, purpose_kind, purpose_ref, visited_at, purpose_handled_at, closed_at FROM boards ORDER BY id').all()).toEqual([
+      { id: 'bd-1', parent: null, purpose_kind: null, purpose_ref: null, visited_at: null, purpose_handled_at: null, closed_at: null },
+      { id: 'bd-2', parent: null, purpose_kind: null, purpose_ref: null, visited_at: null, purpose_handled_at: null, closed_at: null }]);
     expect(old.prepare('SELECT * FROM board_changes ORDER BY board').all()).toEqual(changes);
     // loom may now close a board; anyone else still may not act as it.
     old.exec(`INSERT INTO board_changes(board,revision,seq,at,actor_kind,change) VALUES ('bd-1',2,0,'${at}','loom','close')`);

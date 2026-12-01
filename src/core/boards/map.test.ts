@@ -8,7 +8,7 @@ import { FakeClock } from '../clock.js';
 import { createDataSchema } from '../data/database.js';
 import { OperationResults } from '../data/operation-results.js';
 import { DataWrites } from '../data/writes.js';
-import { agents, boardChanges, boards, jobs, members } from '../data/schema.js';
+import { agents, approvals, boardChanges, boards, changes, inbox, jobs, memberAgents, members } from '../data/schema.js';
 import { Operations } from '../operations/index.js';
 import { CommsMessages } from '../conversations/messages.js';
 import type { Viewer } from '../../policy.js';
@@ -19,31 +19,33 @@ import { boardsMail } from './brief.js';
 const open: (() => void)[] = [];
 afterEach(() => { while (open.length) open.pop()!(); });
 
-async function household() {
+async function household(role: 'owner' | 'member' = 'owner') {
   const client = new Database(':memory:');
   const clock = new FakeClock(), now = () => new Date(clock.now()).toISOString();
   const db = createDataSchema(client, now);
-  db.insert(members).values({ id: 'sam', role: 'owner', joinedAt: now() }).run();
-  db.insert(agents).values({ id: 'art', about: '', markBg: '#000', markFg: '#fff', faceShape: 'pebble', faceEyes: 'dot' }).run();
+  db.insert(members).values({ id: 'sam', role, joinedAt: now() }).run();
+  for (const id of ['art', 'mira']) db.insert(agents).values({ id, about: '', markBg: '#000', markFg: '#fff', faceShape: 'pebble', faceEyes: 'dot' }).run();
+  db.insert(memberAgents).values({ member: 'sam', agent: 'art' }).run();
   const operations = new Operations(client, clock, () => {}, {
     receipts: new OperationResults(db), writes: new DataWrites(db, { refreshAccess() {}, changed() {} }), reportError(error) { throw error; },
   });
   const comms = new CommsMessages(db, { async seal(w) { return Buffer.from(w); }, async open(b) { return Buffer.from(b).toString(); }, hash: (w) => 'h:' + w }, now);
   const thread = comms.threads.open({ id: 'th:sam', member: 'sam', agent: 'art', title: 'Household' });
   const body = { job: { id: 'job-1' }, cv: { id: thread.conversation, agent: 'art' } };
-  const store = registerBoardOperations(operations, db, ((viewer: Viewer) => (viewer.id === 'body' ? body : undefined)) as never, (w) => 'h:' + w);
+  // The agent's body as loom resolves it: the agent, working for the member whose job it is.
+  const store = registerBoardOperations(operations, db, ((viewer: Viewer) => (viewer.kind === 'agent' && viewer.id === 'art' ? body : undefined)) as never, (w) => 'h:' + w);
   store.sentFrom('th:sam', null, now());
   let n = 0;
   const as = (viewer: Viewer) => async (name: string, input: unknown) => {
     clock.advance(1000);
     return operations.callAsync('http', viewer, name, input, 'c' + ++n, true, () => true) as Promise<{ ok: boolean; code?: string; message?: string; value?: any }>; // eslint-disable-line @typescript-eslint/no-explicit-any
   };
-  const agent = as({ kind: 'agent', id: 'body' }), member = as({ kind: 'member', id: 'sam' });
+  const agent = as({ kind: 'agent', id: 'art', workingFor: 'sam' }), member = as({ kind: 'member', id: 'sam' });
   const line = async (title: string) => (await agent('boards.open', { title })).value.board as string;
   const dig = async (under: string, title: string, more: object = {}) => (await agent('boards.open', { title, dig: under, ...more }));
   const row = (id: string) => db.select().from(boards).where(eq(boards.id, id)).get()!;
   const isOpen = (id: string) => row(id).closedAt === null;
-  const fixture = { client, db, clock, now, store, agent, member, line, dig, row, isOpen, conversation: thread.conversation };
+  const fixture = { client, db, clock, now, store, agent, member, line, dig, row, isOpen, conversation: thread.conversation, comms };
   open.push(() => { operations.close(); client.close(); });
   return fixture;
 }
@@ -185,5 +187,88 @@ describe('what the agent is told', () => {
     expect(mail).toContain('boards.open {title, layout?, blueprint?, arguments?, dig?, purpose?}');
     expect(mail).toContain('boards.open {dig: that board} opens above it');
     expect(mail).toContain('Loom closes it, and what is above it, when that ends');
+  });
+});
+
+type F = Awaited<ReturnType<typeof household>>;
+const change = (f: F, id: string, over: object = {}) => f.db.insert(changes).values({ id, repository: 'acme/app', number: 9, title: 'Pump', body: '',
+  url: 'https://github.com/acme/app/pull/9', state: 'open', draft: false, authorLogin: 'bot', project: null, agent: 'art', branch: 'b', headCommit: 'a'.repeat(40),
+  baseBranch: 'next', checks: 'passing', review: 'approved', mergeable: 'yes', waitingOn: 'author', openedAt: f.now(), updatedAt: f.now(), ...over }).run();
+const card = (f: F, id: string) => f.db.insert(approvals).values({ id, kind: 'command', target: id, what: 'w', why: 'w', agent: 'art', askedFrom: 'test',
+  actingFor: 'sam', member: 'sam', project: null, conversation: f.conversation, state: 'pending', minutes: 5, ask: 'a', ifYes: 'y', ifNo: 'n', details: '', askedAt: f.now() }).run();
+const asks = (f: F, id: string) => f.db.insert(inbox).values({ id, toKind: 'person', to: 'sam', conversation: f.conversation, source: 'handoff', sourceId: id,
+  fromKind: 'agent', fromId: 'art', at: f.now(), changedAt: f.now(), state: 'waiting' }).run();
+const listed = async (f: F, board: string) => (await f.agent('boards.list', {})).value.boards.find((x: { board: string }) => x.board === board);
+const runJob = (f: F, id: string, state: 'running' | 'done') => f.db.insert(jobs).values({ id, agent: 'art', title: 'Session', state, brief: '', model: 'm',
+  startedByKind: 'agent', startedBy: 'art', houseRepository: 'r', houseFile: 'Housefile', houseBranch: 'next', queuedAt: f.now(), conversation: f.conversation,
+  ...(state === 'done' ? { endedAt: f.now() } : {}) }).run();
+
+describe('round 1 of #2441', () => {
+  it('refuses a purpose the calling agent may not read even when the member may, and lists no purpose or mark for one', async () => {
+    const f = await household();
+    // The member's private conversation with another agent: theirs to read, not this agent's.
+    const other = f.comms.threads.open({ id: 'th:mira', member: 'sam', agent: 'mira', title: 'Private' });
+    const refused = await f.agent('boards.open', { title: 'Peek', purpose: { kind: 'session', ref: other.conversation } });
+    expect([refused.ok, refused.code]).toEqual([false, 'denied']);
+    expect((await f.member('boards.open', { thread: 'th:sam', place: { brick: 'tickets' }, purpose: { kind: 'session', ref: other.conversation } })).ok).toBe(true);
+    const board = f.store.trail('th:sam').at(-1)!.id;
+    expect(await listed(f, board)).toMatchObject({ purpose: null, mark: null });
+  });
+  it('marks a board working for a session it shows, and needs-you for a session waiting on the member', async () => {
+    const f = await household();
+    runJob(f, 'job-r', 'running');
+    const a = await f.line('A');
+    await f.agent('boards.change', { board: a, changes: [{ change: 'place', brick: 'session', params: { session: f.conversation } }] });
+    expect((await listed(f, a)).mark).toBe('working');
+    asks(f, 'in-word');
+    expect((await listed(f, a)).mark).toBe('needs-you');
+    const s = (await f.dig(a, 'Session', { purpose: { kind: 'session', ref: f.conversation } })).value.board;
+    expect((await listed(f, s)).mark).toBe('needs-you');
+  });
+  it('marks a board moved when its purpose record changes after the visit, with no change to the board', async () => {
+    const f = await household();
+    change(f, 'github:acme/app#9');
+    const a = await f.line('A');
+    const r = (await f.dig(a, 'Review', { purpose: { kind: 'review', ref: 'github:acme/app#9' } })).value.board;
+    await f.member('boards.visit', { board: r });
+    expect((await listed(f, r)).mark).toBeNull();
+    f.clock.advance(5000);
+    f.db.update(changes).set({ updatedAt: f.now(), headCommit: 'b'.repeat(40) }).where(eq(changes.id, 'github:acme/app#9')).run();
+    expect((await listed(f, r)).mark).toBe('moved');
+  });
+  it('closes for a review merged, an approval decided and a question answered', async () => {
+    const f = await household();
+    change(f, 'github:acme/app#9'); card(f, 'a-1'); asks(f, 'in-q');
+    const a = await f.line('A');
+    const r = (await f.dig(a, 'Review', { purpose: { kind: 'review', ref: 'github:acme/app#9' } })).value.board;
+    const b = await f.line('B');
+    const ap = (await f.dig(b, 'Card', { purpose: { kind: 'approval', ref: 'a-1' } })).value.board;
+    // A question to the member is theirs to read, not the agent's: the member opens its board.
+    const c = await f.line('C');
+    const q = (await f.member('boards.open', { thread: 'th:sam', place: { brick: 'question', params: { item: 'in-q' } }, dig: c, purpose: { kind: 'question', ref: 'in-q' } })).value.board;
+    expect(f.store.closeFinished(f.now())).toEqual([]);
+    f.clock.advance(5000);
+    f.db.update(changes).set({ state: 'merged', closedAt: f.now(), updatedAt: f.now() }).where(eq(changes.id, 'github:acme/app#9')).run();
+    f.db.update(approvals).set({ state: 'allowed', decidedAt: f.now(), decidedBy: 'sam' }).where(eq(approvals.id, 'a-1')).run();
+    f.db.update(inbox).set({ state: 'answered', answeredAt: f.now(), changedAt: f.now(), answer: 'yes' }).where(eq(inbox.id, 'in-q')).run();
+    expect(f.store.closeFinished(f.now()).sort()).toEqual([r, ap, q].sort());
+    expect([f.isOpen(a), f.isOpen(b), f.isOpen(c)]).toEqual([true, true, true]);
+  });
+  it('lets an end pass that the member may not read, and never closes for it once they may (handled)', async () => {
+    const f = await household('member');
+    // A pull request of another agent's, in no project: a member who does not have that agent may not read it.
+    change(f, 'github:acme/app#9', { agent: 'mira' });
+    const a = await f.line('A');
+    f.db.insert(memberAgents).values({ member: 'sam', agent: 'mira' }).run();
+    const r = (await f.member('boards.open', { thread: 'th:sam', place: { brick: 'pull', params: { change: 'github:acme/app#9' } }, dig: a, purpose: { kind: 'review', ref: 'github:acme/app#9' } })).value.board;
+    f.db.delete(memberAgents).where(eq(memberAgents.agent, 'mira')).run();
+    f.clock.advance(5000);
+    f.db.update(changes).set({ state: 'closed', closedAt: f.now(), updatedAt: f.now() }).where(eq(changes.id, 'github:acme/app#9')).run();
+    expect(f.store.closeFinished(f.now())).toEqual([]);
+    expect(f.isOpen(r)).toBe(true);
+    expect(f.row(r).purposeHandledAt).not.toBeNull();
+    f.db.insert(memberAgents).values({ member: 'sam', agent: 'mira' }).run();
+    expect(f.store.closeFinished(f.now())).toEqual([]);
+    expect(f.isOpen(r)).toBe(true);
   });
 });

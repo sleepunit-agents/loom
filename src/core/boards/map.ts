@@ -1,7 +1,7 @@
 /** The map's record side (docs/specs/boards.md, "The map"): a board's purpose (the record whose end ends it), whether
  * a member may read it now, when it ended, and the one mark a board carries on the map. Every read is through the
  * same visibility rules the record's own brick reads it with (policy.ts), for the member the board is shown to. */
-import { and, eq, getTableColumns, max, notInArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, max, notInArray } from 'drizzle-orm';
 import type { Viewer } from '../../policy.js';
 import type { DataDatabase } from '../data/database.js';
 import { approvals, changes, conversations, inbox, jobs } from '../data/schema.js';
@@ -18,7 +18,10 @@ const JOB_ENDED = ['done', 'failed', 'stopped', 'lost'] as const;
 
 /** Whether `member` may read the record a purpose names, now, by the record's own read rule. */
 export function purposeReadable(db: DataDatabase, member: string, purpose: Purpose): boolean {
-  const viewer: Viewer = { kind: 'member', id: member };
+  return readableBy(db, { kind: 'member', id: member }, purpose);
+}
+/** Whether this viewer (a member, or an agent's body working for one) may read the record, by its own read rule. */
+export function readableBy(db: DataDatabase, viewer: Viewer, purpose: Purpose): boolean {
   switch (purpose.kind) {
     case 'review': return !!db.select({ id: changes.id }).from(changes)
       .where(and(eq(changes.id, purpose.ref), workVisibility(viewer).changes!(getTableColumns(changes)))).get();
@@ -55,10 +58,38 @@ export function purposeEnd(db: DataDatabase, purpose: Purpose): string | null {
   }
 }
 
-/** Whether a purpose's record is at work now: a session with a job queued or running. */
-function purposeWorking(db: DataDatabase, purpose: Purpose): boolean {
-  return purpose.kind === 'session' &&
-    !!db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.conversation, purpose.ref), notInArray(jobs.state, [...JOB_ENDED]))).limit(1).get();
+/** When a purpose's record last changed, cheaply, through each record's own row or index: a pull request's update
+ * (a new head, a review round filed, a merge), an approval asked or decided, a question's inbox row, a session's last
+ * turn or the end of its latest job. Null for a record that is not there. */
+export function purposeChangedAt(db: DataDatabase, purpose: Purpose): string | null {
+  switch (purpose.kind) {
+    case 'review': return db.select({ at: changes.updatedAt }).from(changes).where(eq(changes.id, purpose.ref)).get()?.at ?? null;
+    case 'approval': {
+      const row = db.select({ asked: approvals.askedAt, decided: approvals.decidedAt, used: approvals.usedAt }).from(approvals).where(eq(approvals.id, purpose.ref)).get();
+      return row ? [row.asked, row.decided, row.used].filter((x): x is string => !!x).sort().at(-1)! : null;
+    }
+    case 'question': return db.select({ at: inbox.changedAt }).from(inbox).where(eq(inbox.id, purpose.ref)).get()?.at ?? null;
+    case 'session': {
+      const last = db.select({ at: conversations.lastAt }).from(conversations).where(eq(conversations.id, purpose.ref)).get()?.at ?? null;
+      const ended = db.select({ at: max(jobs.endedAt) }).from(jobs).where(eq(jobs.conversation, purpose.ref)).get()?.at ?? null;
+      return [last, ended].filter((x): x is string => !!x).sort().at(-1) ?? null;
+    }
+  }
+}
+
+/** Whether a session (a conversation) is at work now: a job queued or running in it. */
+function sessionWorking(db: DataDatabase, conversation: string): boolean {
+  return !!db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.conversation, conversation), notInArray(jobs.state, [...JOB_ENDED]))).limit(1).get();
+}
+/** Whether a session waits on the member, as loom already records it: an inbox item from it to them not yet
+ * answered (a question or a request for a word), or an approval it raised still pending. */
+function sessionWaits(db: DataDatabase, member: string, conversation: string): boolean {
+  const viewer: Viewer = { kind: 'member', id: member };
+  const asked = db.select({ id: inbox.id }).from(inbox).where(and(eq(inbox.conversation, conversation), eq(inbox.toKind, 'person'), eq(inbox.to, member),
+    inArray(inbox.state, ['waiting', 'taken']), talkVisibility(viewer).inbox!(getTableColumns(inbox)))).limit(1).get();
+  if (asked) return true;
+  return !!db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.conversation, conversation), eq(approvals.state, 'pending'),
+    workVisibility(viewer).approvals!(getTableColumns(approvals)))).limit(1).get();
 }
 
 /** Whether a record waits on the member: an approval pending, a question to them not yet answered. Read only where
@@ -71,6 +102,9 @@ function waitsOnMember(db: DataDatabase, member: string, kind: 'approval' | 'que
 }
 
 export interface MarkInput {
+  /** Who else must be able to read a record for it to count: the agent's body reading boards.list. The member's own
+   * reach is always required. */
+  alsoViewer?: Viewer;
   purpose: Purpose | null;
   changedAt: string;
   visitedAt: string | null;
@@ -78,18 +112,29 @@ export interface MarkInput {
   placements: readonly { brick: string; params: Record<string, unknown>; flagged?: boolean }[];
 }
 /** The one mark a board carries on the map for this member, or none. Strongest first: needs you (a flag the agent set
- * and the member has not looked at, an approval or a question on the board, or its purpose, waiting on them), moved
- * since they were there (a change after their last visit), working (its purpose session at work), done (its purpose
- * over). A purpose the member may not read gives no mark. */
+ * and the member has not looked at, or an approval, question or session on the board or as its purpose waiting on
+ * them), moved since they were there (a change to the board, or to its purpose's record, after their last visit),
+ * working (a session on the board or as its purpose at work), done (its purpose over). A record the member (and the
+ * agent reading, where one is) may not read gives no mark. */
 export function boardMark(db: DataDatabase, member: string, board: MarkInput): Mark | null {
-  const purpose = board.purpose && purposeReadable(db, member, board.purpose) ? board.purpose : null;
-  const asks = (kind: 'approval' | 'question', ref: unknown) => typeof ref === 'string' && waitsOnMember(db, member, kind, ref);
-  const needs = board.placements.some((p) => p.flagged ||
-    (p.brick === 'approval' && asks('approval', p.params.approval)) || (p.brick === 'question' && asks('question', p.params.item))) ||
-    (!!purpose && (purpose.kind === 'approval' || purpose.kind === 'question') && asks(purpose.kind, purpose.ref));
-  if (needs) return 'needs-you';
-  if (board.visitedAt && board.changedAt > board.visitedAt) return 'moved';
-  if (purpose && purposeWorking(db, purpose)) return 'working';
+  const reads = (purpose: Purpose) => purposeReadable(db, member, purpose) && (!board.alsoViewer || readableBy(db, board.alsoViewer, purpose));
+  const purpose = board.purpose && reads(board.purpose) ? board.purpose : null;
+  const ref = (v: unknown) => (typeof v === 'string' ? v : null);
+  const shown = (kind: Purpose['kind'], v: unknown): Purpose | null => { const r = ref(v); return r && reads({ kind, ref: r }) ? { kind, ref: r } : null; };
+  const records = [
+    ...(purpose ? [purpose] : []),
+    ...board.placements.flatMap((p) => {
+      const one = p.brick === 'approval' ? shown('approval', p.params.approval) : p.brick === 'question' ? shown('question', p.params.item)
+        : p.brick === 'session' ? shown('session', p.params.session) : null;
+      return one ? [one] : [];
+    }),
+  ];
+  const waits = (r: Purpose) => r.kind === 'session' ? sessionWaits(db, member, r.ref)
+    : r.kind === 'approval' || r.kind === 'question' ? waitsOnMember(db, member, r.kind, r.ref) : false;
+  if (board.placements.some((p) => p.flagged) || records.some(waits)) return 'needs-you';
+  const purposeMoved = purpose && board.visitedAt ? (purposeChangedAt(db, purpose) ?? '') > board.visitedAt : false;
+  if (board.visitedAt && (board.changedAt > board.visitedAt || purposeMoved)) return 'moved';
+  if (records.some((r) => r.kind === 'session' && sessionWorking(db, r.ref))) return 'working';
   if (purpose && purposeEnd(db, purpose)) return 'done';
   return null;
 }

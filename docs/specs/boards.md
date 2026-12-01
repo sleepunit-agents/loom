@@ -860,10 +860,11 @@ there, what needs attention, yada yada". Each room carries, in order of weight, 
 A column shows the strongest mark of any room in it on its ground-floor room, so a dig that needs the member is seen
 from anywhere on the map. The marks are worked out by loom, not by brick bodies (off-screen bricks hold no reads):
 `boards.list`, the live read the page already holds for the map, returns each open board's mark, computed for the
-member reading it from records they may read and nothing else. Needs you: a placement on the board names an approval
-or question pending for this member, a flag the agent set for them is unseen, or the board's purpose is a session
-asking for them. Working: the board's purpose, or a placement's session, is a running job. Moved: the board's
-`changed_at`, or its purpose record's last change, is after its `visited_at`. A mark the member may not read the
+member reading it from records they may read and nothing else. Needs you: a flag the agent set for them is unseen, or an approval, question or session on the board or as its
+purpose waits on them (an approval pending, a question to them unanswered, a session with an inbox item to them
+unanswered or an approval it raised pending). Working: a session on the board or as its purpose has a job queued or
+running. Moved: the board's `changed_at`, or its purpose record's last change (a pull request's update, an approval
+asked or decided, a question's row, a session's last turn or latest job end), is after its `visited_at`. A mark the member may not read the
 reason for is not shown. Each mark has words for assistive technology ("needs you", "changed since you were here"),
 never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
 
@@ -873,7 +874,10 @@ board is opened and never changed:
 - `boards.parent`: the board it was dug from, or null for a line of work.
 - `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
   id, `question` or `approval` and its id), or null for a board that shows something. `boards.open` refuses a
-  purpose naming a record the caller may not read, by the same check the record's own brick reads it with.
+  purpose naming a record the caller or the thread's member may not read, by the same check the record's own brick
+  reads it with; `boards.list` gives an agent a purpose and mark only for a record both may read.
+- `boards.purpose_handled_at`: the end of its purpose loom has dealt with: closed for it, or let pass because the
+  member could not read the record then. That end never closes the board later, even once access returns.
 - `boards.visited_at`: the last moment the member had the board on screen. Set by `boards.visit({board})`, which the
   page sends, quietly, when a board comes on screen and again when it leaves the screen (another board, another
   page, the tab hidden or closed, at most once a minute while it stays on screen), so a change the member watched

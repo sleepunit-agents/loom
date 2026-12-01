@@ -142,10 +142,14 @@ export class BoardStore {
       const purpose = this.purposeOf(row);
       if (!purpose || closed.includes(row.id)) continue;
       const ended = purposeEnd(this.db, purpose);
-      if (!ended || ended <= row.trailAt) continue;
+      // An end that came before the board last joined the map, or that loom has dealt with, never closes it.
+      if (!ended || ended <= row.trailAt || (row.purposeHandledAt && ended <= row.purposeHandledAt)) continue;
+      if (this.row(row.id)?.closedAt !== null) continue;
+      this.db.update(boards).set({ purposeHandledAt: ended }).where(eq(boards.id, row.id)).run();
+      // A member who may not read the record now is not shown its end: the board stays, and this end is dealt with,
+      // so access coming back later does not close it for this old event.
       const member = this.memberOf(row.thread);
       if (!member || !purposeReadable(this.db, member, purpose)) continue;
-      if (this.row(row.id)?.closedAt !== null) continue;
       closed.push(...this.closeUp(row.id, 'loom', at));
     }
     return closed;

@@ -16,7 +16,7 @@ import { CHANGES_PER_CALL_MAX, PARAMS_JSON_MAX, PARAMS_KEY_MAX, PARAMS_KEYS_MAX,
 import { boardLayouts, layoutCatalogue, type BoardLayout } from './layouts.js';
 import { actRow, applyChanges, bigOf, live, designFrom, fill, filled, placeable, Refused, TITLE_RULE, validTitle, type Change, type Design } from './model.js';
 import { BoardStore, newPlacementId } from './store.js';
-import { boardMark, purposeKinds, purposeReadable, type Purpose } from './map.js';
+import { boardMark, purposeKinds, purposeReadable, readableBy, type Purpose } from './map.js';
 
 type BodyScope = ReturnType<typeof conversationBodyScope>;
 const id = z.string().min(1).max(200);
@@ -104,12 +104,13 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
 
   /** A board's place on the map, for whoever reads it: its parent, its purpose only while the thread's member may read
    * that record now, and its mark for that member. */
-  const mapOf = (row: NonNullable<ReturnType<BoardStore['row']>>) => {
+  const mapOf = (row: NonNullable<ReturnType<BoardStore['row']>>, viewer: Viewer) => {
     const member = store.memberOf(row.thread), stored = store.purposeOf(row);
-    const readable = !!member && !!stored && purposeReadable(db, member, stored);
+    // Both the thread's member and the caller (an agent's body) must be able to read the record now.
+    const readable = !!member && !!stored && purposeReadable(db, member, stored) && readableBy(db, viewer, stored);
     const found = store.board(row.id)!;
     return { parent: row.parent, purpose: readable ? stored : null, visitedAt: row.visitedAt,
-      mark: member ? boardMark(db, member, { purpose: stored, changedAt: row.changedAt, visitedAt: row.visitedAt, placements: live(found) }) : null };
+      mark: member ? boardMark(db, member, { purpose: stored, changedAt: row.changedAt, visitedAt: row.visitedAt, placements: live(found), alsoViewer: viewer }) : null };
   };
   operations.register(operation({ name: 'boards.list', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
     may: (viewer) => !!working(viewer),
@@ -118,7 +119,7 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       return { boards: store.inThread(thread).map((row) => {
         const primary = bigOf(live(store.board(row.id)!));
         return { board: row.id, title: titleSaid(row.title), layout: row.layout, closed: row.closedAt !== null, trailAt: row.trailAt,
-          big: primary ? { brick: primary.brick, params: primary.params } : null, ...mapOf(row) };
+          big: primary ? { brick: primary.brick, params: primary.params } : null, ...mapOf(row, ctx.viewer) };
       }) };
     } }));
 
@@ -155,7 +156,10 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       // record that is not there.
       if (input.purpose) {
         const member = store.memberOf(thread);
-        if (!member || !purposeReadable(db, member, input.purpose as Purpose)) throw new OperationError('denied', 'There is no such record to open a board for.');
+        // Both must be able to read it: the thread's member, who sees the board, and the caller, who names the record
+        // (an agent's body reaches only what the member it works for reaches, by the same rules).
+        if (!member || !purposeReadable(db, member, input.purpose as Purpose) || !readableBy(db, ctx.viewer, input.purpose as Purpose))
+          throw new OperationError('denied', 'There is no such record to open a board for.');
       }
       // A dig opens above the board it names, which must be open in this thread; whatever that board had dug before
       // closes first, with everything above it (one stack a column).
