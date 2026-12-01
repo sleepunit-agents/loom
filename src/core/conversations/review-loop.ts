@@ -82,17 +82,35 @@ export function severityCounts(answer: string): Severity {
  * order the reviewer gave them. Only paths of the change's own files are kept (`changeFiles`, which loom already holds
  * unsealed), so the line says nothing of the reviewer's words. A round with no CRITICAL or MAJOR finding has no line. */
 export const CITED_FILES = 'Files of the change its CRITICAL and MAJOR findings cite, one list a finding (loom\'s churn measure): ';
-/** The change's files a finding line cites. Each path-like word of it (a run of letters, digits, `.`, `_`, `/` and
- * `-`; a frozen-copy prefix `/review/tree/` and a leading `./` dropped, a trailing `.` too) cites the file whose path in
- * the repository it is exactly; a word that is no such path, and has no directory, cites the one file of the change
- * with that name, when exactly one has it and the name has an extension. An exact path always wins: `index.ts:12`, with
- * both `index.ts` and `src/index.ts` changed, cites `index.ts`; a name several files share and none is exactly cites
- * none of them. A word ending another directory's path (`lib/x.ts` for `src/x.ts`) cites nothing. */
+/** A character that may continue a path-like word (citedFiles): a path is cited only where none touches it. */
+const PATH_CHAR = /[\p{L}\p{N}._\/-]/u;
+/** The change's files a finding line cites. First every changed path is looked for whole in the line, longest first,
+ * so a path a word cannot hold (`src/routes/[id].ts`, `docs/a b.md`, `lib/c++.h`) is still cited: where it stands
+ * with no path character against either end (a leading `./` and a trailing `.` allowed), it cites that file, and that
+ * stretch of the line is then read no further, so `a.ts` inside a cited `src/a.ts` or `aa.ts` cites nothing. Then each
+ * path-like word of what is left (a run of letters, digits, `.`, `_`, `/` and `-`; a frozen-copy prefix
+ * `/review/tree/` and a leading `./` dropped, a trailing `.` too) cites the file whose path in the repository it is
+ * exactly; a word that is no such path, and has no directory, cites the one file of the change with that name, when
+ * exactly one has it and the name has an extension. An exact path always wins: `index.ts:12`, with both `index.ts`
+ * and `src/index.ts` changed, cites `index.ts`; a name several files share and none is exactly cites none of them. A
+ * word ending another directory's path (`lib/x.ts` for `src/x.ts`) cites nothing. */
 export function citedFiles(line: string, paths: readonly string[]): string[] {
   const exact = new Set(paths), byName = new Map<string, string[]>();
   for (const path of paths) { const name = path.slice(path.lastIndexOf('/') + 1); byName.set(name, [...byName.get(name) ?? [], path]); }
   const cited = new Set<string>();
-  for (const raw of line.replaceAll('/review/tree/', ' ').match(/[\p{L}\p{N}._\/-]+/gu) ?? []) {
+  let text = line.replaceAll('/review/tree/', ' ');
+  const free = (at: number) => at < 0 || at >= text.length || !PATH_CHAR.test(text[at]);
+  for (const path of [...exact].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
+      const end = at + path.length;
+      const before = free(at - 1) || (text.slice(at - 2, at) === './' && free(at - 3));
+      const after = free(end) || (text[end] === '.' && free(end + 1));
+      if (!before || !after) continue;
+      cited.add(path);
+      text = text.slice(0, at) + ' '.repeat(path.length) + text.slice(end);
+    }
+  }
+  for (const raw of text.match(/[\p{L}\p{N}._\/-]+/gu) ?? []) {
     const word = raw.replace(/^\.\//, '').replace(/\.+$/, '');
     if (exact.has(word)) cited.add(word);
     else if (!word.includes('/') && word.includes('.') && byName.get(word)?.length === 1) cited.add(byName.get(word)![0]);

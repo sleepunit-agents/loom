@@ -297,6 +297,35 @@ describe('the churn measure (t-2483)', () => {
     // With no root index.ts, the bare name is one changed file's and cites it.
     expect(citedFiles('MAJOR: index.ts:12 drops the rate.', ['src/index.ts', 'lib/other.ts'])).toEqual(['src/index.ts']);
   });
+  it('cites a changed path a word cannot hold, with brackets, a space or a plus, matched whole on its own (t-2486)', () => {
+    const odd = ['src/old.ts', 'src/routes/[id].ts', 'docs/a b.md', 'lib/c++.h', 'a.ts', 'src/a.ts'];
+    expect(citedFiles('MAJOR: `src/routes/[id].ts:14` drops the id.', odd)).toEqual(['src/routes/[id].ts']);
+    expect(citedFiles('MAJOR: /review/tree/src/routes/[id].ts:3 and ./docs/a b.md.', odd)).toEqual(['docs/a b.md', 'src/routes/[id].ts']);
+    expect(citedFiles('CRITICAL: (lib/c++.h:9) overflows.', odd)).toEqual(['lib/c++.h']);
+    // Longest first and on boundaries: a.ts inside src/a.ts or aa.ts is not a.ts; a.ts on its own still is.
+    expect(citedFiles('MAJOR: src/a.ts:1 and aa.ts:2.', odd)).toEqual(['src/a.ts']);
+    expect(citedFiles('MAJOR: a.ts:1, src/a.ts:2.', odd)).toEqual(['a.ts', 'src/a.ts']);
+    // A path inside a longer one is not cited by it: routes/[id].ts is no changed path, and [id].ts is no exact one.
+    expect(citedFiles('MAJOR: src/routes/[id].tsx and other/src/routes/[id].ts.', odd)).toEqual([]);
+    // The file-name rules still read what is left.
+    expect(citedFiles('MAJOR: old.ts:4 is wrong.', odd)).toEqual(['src/old.ts']);
+  });
+  it('calls churn when round 2\'s findings are all in a bracketed path round 1 never cited (t-2486)', () => {
+    const odd = ['src/old.ts', 'src/routes/[id].ts', 'docs/a b.md', 'lib/c++.h'];
+    const round = (answer: string) => blockingCitations(findingLines(answer + '\nVERDICT: BLOCKING'), odd);
+    const one = round('- MAJOR src/old.ts:1 leaks.\n- MAJOR src/old.ts:9 races.');
+    const two = round('- MAJOR src/routes/[id].ts:3 drops the id.\n- MAJOR `src/routes/[id].ts:8` no check.');
+    expect(two).toEqual([['src/routes/[id].ts'], ['src/routes/[id].ts']]);
+    const steps = [step(1, { severity: sev(0, 2), cited: one }), step(2, { severity: sev(0, 2), cited: two })];
+    expect(trend(steps.slice(0, 1), steps[1])).toBe('churn');
+    expect(nextStep(steps)).toMatchObject({ kind: 'referee', why: expect.stringContaining('Round 2 churned') });
+    // A space and a plus churn the same way.
+    for (const path of ['docs/a b.md', 'lib/c++.h']) {
+      const next = round(`- MAJOR ${path}:3 is wrong.\n- CRITICAL ${path}:4 is worse.`);
+      expect(next).toEqual([[path], [path]]);
+      expect(trend(steps.slice(0, 1), step(2, { severity: sev(1, 1), cited: next }))).toBe('churn');
+    }
+  });
   it('reads a finding\'s citations from all of it, past the 400 characters loom keeps of its line', () => {
     const long = `MAJOR: src/x.ts:1 ${'is wrong because '.repeat(30)} and so is src/core/conversations/handoff.ts:9.`;
     const [found] = findingLines(long + '\nVERDICT: BLOCKING');

@@ -98,8 +98,11 @@ export function expireJobTrace(db: DataDatabase, at: string): number {
 
 /** When the sweep is next needed for a step, for the one timer that runs it (lifetime.ts). */
 export function nextJobTraceExpiry(db: DataDatabase): number | undefined {
-  const oldest = db.select({ at: min(jobTrace.at), until: min(jobTrace.keepUntil) }).from(jobTrace).get();
-  const next = oldest?.at ? traceDeadline({ at: oldest.at, keepUntil: oldest.until }) : NaN;
+  // Two statements, so each min is one step down its own index (job_trace_at_idx, job_trace_keep_until_idx); the two
+  // in one statement read the whole table, and this runs after every write (lifetime.ts; t-2474).
+  const at = db.select({ at: min(jobTrace.at) }).from(jobTrace).get()?.at;
+  const until = db.select({ until: min(jobTrace.keepUntil) }).from(jobTrace).get()?.until ?? null;
+  const next = at ? traceDeadline({ at, keepUntil: until }) : NaN;
   return Number.isFinite(next) ? next : undefined;
 }
 
