@@ -22,7 +22,8 @@ import { Badge } from './ui/badge';
 import { buildChanged } from './build';
 import { AgentFace, FACE } from './agent-face';
 import { useAgentNames } from './agents-data';
-import { BridgeReceipt, ThreadHead, ThreadStop, ThreadSwitch, threadHeadQuery } from './threads';
+import { BridgeReceipt, ThreadHead, ThreadStop, threadHeadQuery } from './threads';
+import { CommandMenu } from './command-menu';
 import { Notify, useNotifyWorker } from './notify';
 import { usePageTitle } from './title';
 import { reducedMotion, wearMotion } from '../access';
@@ -42,7 +43,8 @@ wearMotion('follow');
 // waiting for that: the moment loom answers a write of this page, the bricks on screen are asked for now. Two
 // writes change no brick's data and ask nothing: looking at a flagged placement, and the report of a brick's
 // action, which follows the action's own write.
-const QUIET_WRITES = new Set(['/api/boards/seen', '/api/boards/act']);
+// The command menu's asking of the catalogue is a read sent by the same door, and asks nothing either.
+const QUIET_WRITES = new Set(['/api/boards/seen', '/api/boards/act', '/api/bricks/catalogue']);
 afterOwnWrite((path) => { if (!QUIET_WRITES.has(path)) refreshRelaxed(); });
 
 /** How long the trail takes to slide to another board (./board.css, `.boards-trail`). */
@@ -268,10 +270,11 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
     void memberOperation('boards.close', { board: b.id }).then(() => { if (back) want(back.id); }).catch(() => {});
   };
   const change = useCallback((board: string, changes: object[]) => memberOperation('boards.change', { board, changes }).catch(() => {}), []);
-  const place = useCallback((p: Place) => {
-    if (shown && !shown.closed) void change(shown.id, [{ change: 'place', ...p }]);
-    else void memberOperation('boards.open', { thread, place: p }).catch(() => {});
-  }, [shown, thread, change]);
+  // A chip, and the command menu: last on the open board on screen, or a new board. The menu hears loom's refusal.
+  const placing = useCallback((p: Place) => (shown && !shown.closed
+    ? memberOperation('boards.change', { board: shown.id, changes: [{ change: 'place', ...p }] })
+    : memberOperation('boards.open', { thread, place: p })), [shown, thread]);
+  const place = useCallback((p: Place) => void placing(p).catch(() => {}), [placing]);
 
   const [ready, setReady] = useState(exists), [tail, setTail] = useState<ThreadTail>(emptyTail);
   // What is typed is the desktop's Comms draft for this member and conversation (../pieces/comms/drafts.ts): kept in
@@ -364,11 +367,11 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
           </button>
           {/* Stop for the whole conversation, only while the agent is working in it (./threads.tsx, ThreadStop). */}
           <ThreadStop thread={thread} member={member} name={name} />
-          {/* The one control: the panel it opens holds the conversations, this one's rename and archive, and notifications. */}
-          <ThreadSwitch thread={thread} visit={visit}>
+          {/* The one control, and Ctrl+K: the command menu (bricks, actions, conversations), then this one's rename and archive, and notifications. */}
+          <CommandMenu thread={thread} visit={visit} place={placing} closeBoard={shown && !shown.closed ? () => close(shown) : undefined}>
             <ThreadHead thread={thread} member={member} visit={visit} />
             <Notify />
-          </ThreadSwitch>
+          </CommandMenu>
         </div>
         <BridgeReceipt thread={thread} agentName={names} />
         <div className="boards-log" ref={log}>

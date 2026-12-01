@@ -10,7 +10,7 @@ import { brick, none, secretName, typedName } from './kit.js';
 // name in the shape of a credential is refused (`typedName`, ../value-shape.ts); a value of no such shape typed into
 // Name is told as the name (docs/accepted-tradeoffs.md, "A secret value typed as a secret's name…").
 const outcome = (...outcomes: [string, ...string[]]) => z.object({ secret: typedName(secretName), outcome: z.enum(outcomes) }).strict();
-export default brick({ name: 'secrets', big: true, flags: ['new request'],
+export default brick({ name: 'secrets', big: true, owners: true, flags: ['new request'],
   shows: "For a household owner: the household's secrets by name (never a value), each one's rule, who may use it and its recorded use, and the requests agents have made for one. Big, a waiting request is allowed, denied or cancelled, a grant revoked, a value set or replaced, and a secret removed after asking. A value set or a secret removed is reported with the secret's name and whether it was added, replaced or removed; never its value or description.",
   params: none, references: {},
   actions: { allow: { operation: 'secrets.command', detail: none }, deny: { operation: 'secrets.command', detail: none },

@@ -147,6 +147,17 @@
 .boards-threads [aria-current='page'] { font-weight: 600; }
 .boards-threads small { color: var(--muted-foreground); }
 .boards-threads { font-size: var(--bk-md); }
+/* The command menu (./command-menu.tsx): one box, then what matches in named groups, scrolling inside the panel. The
+   option under the keys is the box's active descendant, drawn as the list's active row; the keyboard stays in the box. */
+.boards-command-box { display: flex; align-items: center; gap: .35rem; padding: .2rem .2rem .4rem; }
+.boards-command-box > input { flex: 1; min-width: 0; }
+.boards-command-back { flex: none; width: 1.75rem; height: 1.75rem; border-radius: var(--radius-control); color: var(--muted-foreground); }
+.boards-command-back:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
+.boards-threads > .boards-command-list { flex: 0 1 auto; min-height: 0; max-height: 44dvh; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
+.boards-command-list [role='group'] { display: grid; gap: .15rem; }
+.boards-command-list [role='group'] + [role='group'] { margin-top: .3rem; }
+.boards-command-group { padding: .35rem .6rem .15rem; font-size: var(--bk-sm); color: var(--muted-foreground); }
+.boards-threads [role='option'] { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; width: 100%; padding: .45rem .6rem; border-radius: var(--radius-control); text-align: left; cursor: pointer; }
 .boards-thread { display: grid; gap: .4rem; }
 .boards-thread-title { overflow-wrap: anywhere; }
 /* This conversation in the panel: its title on a line of its own, its quiet controls in one row under it, their words in line with the title. */

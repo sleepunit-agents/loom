@@ -43,6 +43,9 @@ export interface Brick {
   flags: readonly string[];
   /** Action name → the schema of its detail, which holds only choices and ids. */
   actions: Record<string, { detail: z.ZodObject; operation: string }>;
+  /** Its reads answer a household owner and nobody else: `bricks.catalogue` does not list it to a member who is not
+   * one, so the page's command menu never offers a brick that could only say it is unavailable. */
+  owners?: true;
 }
 
 export const none = z.object({}).strict();

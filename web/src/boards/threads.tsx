@@ -1,15 +1,13 @@
-/** More than one conversation on the boards page: the one quiet control beside the presence and the panel it opens,
- * which holds the list of the member's threads, Comms' search of them, and whatever else the page puts there (the
- * open thread's rename, pin, archive and delete, this device's notifications), so the conversation's header is one line. Which thread is shown is the address and nothing else; whether
- * the list is open is this page's own and is kept nowhere. The reads, the order and the calls are Comms' own. */
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+/** More than one conversation on the boards page: Comms' search of the member's threads, one thread as a line, and
+ * the open thread's header (its rename, pin, archive and delete, its Stop, its bridge receipt). The list of threads
+ * itself is the command menu's (./command-menu.tsx). Which thread is shown is the address and nothing else. The
+ * reads, the order and the calls are Comms' own. */
+import { useState, type FormEvent } from 'react';
 import { useDataOnce, useDataQuery } from '../data/graphql';
 import { memberOperation } from '../data/operation';
-import { newId } from '../data/id';
 import { threadFields } from '../pieces/comms/thread-fields';
 import { threadRows, type CommsThread } from '../pieces/comms-view/model';
-import { SHORTCUTS, keysOf, onMac, shortcutEngine } from '../shell/shortcuts';
-import { threadPath, useAgentNames, useThreads, type ThreadsReading } from './agents-data';
+import { type ThreadsReading } from './agents-data';
 import { bridgeReceiptQuery, type BridgeReceiptData } from '../pieces/comms/conversation-query';
 import { Action, Asking, Input, State, Time } from './brick-kit';
 
@@ -48,95 +46,6 @@ export type ThreadAct = 'pin' | 'unpin' | 'delete';
 export const changeFor = (act: ThreadAct) => (act === 'delete' ? { change: 'delete' as const } : { change: 'pin' as const, pinned: act === 'pin' });
 /** The question before a delete, naming the conversation by its title. Nothing is sent until it is answered yes. */
 export const deleteQuestion = (title: string) => `Delete “${title}” and its private words? It cannot be undone.`;
-
-/** The desktop's launcher keys (shell/shortcuts.ts: its chord, its older chords, a double tap of Shift), read by
- * its own engine. Here they open and close the list of conversations. */
-function useLauncherKeys(toggle: () => void) {
-  const latest = useRef(toggle); latest.current = toggle;
-  useEffect(() => {
-    const engine = shortcutEngine({ toggleLauncher: () => latest.current(), apps: () => ({ order: [] }), show() {}, land() {} });
-    const listen: [string, (e: never) => void, boolean][] = [['keydown', engine.keydown, true], ['keyup', engine.keyup, true], ['pointerdown', engine.pointerdown, true], ['blur', engine.away, false]];
-    for (const [name, fn, capture] of listen) addEventListener(name, fn as EventListener, capture);
-    return () => { for (const [name, fn, capture] of listen) removeEventListener(name, fn as EventListener, capture); };
-  }, []);
-}
-
-/** The one control beside the presence, and the panel it opens: the list of conversations, then `children` (what
- * else the page keeps out of its header). */
-export function ThreadSwitch({ thread, visit, children }: { thread: string; visit(path: string): void; children?: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  useLauncherKeys(() => setOpen((now) => !now));
-  return (
-    <>
-      <button type="button" className="boards-threads-open" aria-haspopup="dialog" aria-expanded={open} aria-label="Conversations"
-        title={'Conversations · ' + keysOf(SHORTCUTS[0], onMac())} onClick={() => setOpen((now) => !now)}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.1" /><circle cx="8" cy="8" r="1.1" /><circle cx="13" cy="8" r="1.1" /></svg>
-      </button>
-      {open && <ThreadList thread={thread} visit={visit} close={() => setOpen(false)}>{children}</ThreadList>}
-    </>
-  );
-}
-
-function ThreadList({ thread, visit, close, children }: { thread: string; visit(path: string): void; close(): void; children?: ReactNode }) {
-  const threads = useThreads(), name = useAgentNames();
-  // A submitted search shows what Comms found in place of the list, and no new conversations; emptying it goes back.
-  const [asked, setAsked] = useState(''), found = useThreadSearch(asked);
-  const list = asked ? found : threads;
-  const [at, setAt] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const box = useRef<HTMLDivElement>(null), fresh = useRef<Record<string, string>>({});
-  useEffect(() => { box.current?.focus?.(); }, []);
-  const go = (id: string) => { visit(threadPath(id)); close(); };
-  /** A new thread with this agent, as Comms' "New" makes one. A retry asks for the same thread again. */
-  const start = async (agent: string) => {
-    if (busy) return;
-    const id = (fresh.current[agent] ??= 'th:' + newId());
-    setBusy(true); setError('');
-    try { await memberOperation('comms.open', { agent, thread: id }); delete fresh.current[agent]; go(id); }
-    catch { setError('Could not start the conversation. Try again.'); setBusy(false); }
-  };
-  const count = list.rows.length + list.agents.length;
-  const ask = (words: string) => { setAsked(words); setAt(0); };
-  const choose = (n: number) => { const row = list.rows[n]; if (row) go(row.id); else if (list.agents[n - list.rows.length]) void start(list.agents[n - list.rows.length]); };
-  const keys = (e: KeyboardEvent) => {
-    // Typing in the panel (a new title) and its own controls keep their keys; Escape closes from anywhere in it.
-    const typing = e.target !== e.currentTarget && (e.target as { closest?(selector: string): unknown } | null)?.closest?.('input, textarea, button, a, label');
-    if (e.key === 'Escape') close();
-    else if (typing) return;
-    else if (e.key === 'ArrowDown' && count) setAt((n) => (n + 1) % count);
-    else if (e.key === 'ArrowUp' && count) setAt((n) => (n - 1 + count) % count);
-    else if (e.key === 'Enter' && count) choose(Math.min(at, count - 1));
-    else return;
-    e.preventDefault();
-  };
-  const follow = (e: MouseEvent, id: string) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); go(id); };
-  return (
-    <div ref={box} className="boards-threads" role="dialog" aria-label="Conversations" tabIndex={-1} onKeyDown={keys}>
-      {threads.status === 'live' && <ThreadSearch asked={asked} ask={ask} />}
-      {list.status === 'loading' && <p role="status" className="board-note">Loading…</p>}
-      {list.status === 'unavailable' && <p className="board-note">{asked ? searchFailed : 'Conversations are unavailable.'}</p>}
-      {asked && list.status === 'live' && !list.rows.length && <p className="board-note">{searchNone}</p>}
-      {list.status === 'live' && (
-        <ul>
-          {list.rows.map((t, n) => (
-            <li key={t.id}>
-              <a href={threadPath(t.id)} data-active={n === at} aria-current={t.id === thread ? 'page' : undefined} onClick={(e) => follow(e, t.id)} onPointerEnter={() => setAt(n)}>
-                <ThreadLine thread={t} name={name} />
-              </a>
-            </li>
-          ))}
-          {list.more && <li className="board-note">{asked ? 'More match than these; the rest are in Comms.' : 'Older conversations are in Comms.'}</li>}
-          {list.agents.map((agent, n) => (
-            <li key={'new:' + agent}>
-              <button type="button" data-active={list.rows.length + n === at} disabled={busy} onClick={() => void start(agent)} onPointerEnter={() => setAt(list.rows.length + n)}>New conversation with {name(agent)}</button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {error && <p role="alert" className="board-problem">{error}</p>}
-      {children}
-    </div>
-  );
-}
 
 /** One thread as a line: its title, its agent, and whether the agent is working or has replied unread. */
 export function ThreadLine({ thread, name }: { thread: CommsThread; name(id: string): string }) {

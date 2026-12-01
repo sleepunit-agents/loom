@@ -1,5 +1,5 @@
-/** More than one conversation on the boards page (docs/specs/boards.md, "The page", Threads): the list of the
- * member's threads, a new conversation with any agent, the open thread's title with rename and archive, the
+/** More than one conversation on the boards page (docs/specs/boards.md, "The page", Threads): the open thread's
+ * title with rename and archive, the
  * presence of the thread's own agent, and the address that still holds one id. No browser: the test renderer, with
  * the data hook, the operations, the conversation and the window's objects faked, as in page.test.tsx. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +76,7 @@ vi.mock('../data/graphql', async () => {
   };
 });
 import { Page, Resolve } from './main';
-import { ThreadHead, ThreadSwitch } from './threads';
+import { ThreadHead } from './threads';
 import { loadBricks } from './bricks';
 
 // A brick's body is fetched when it is first drawn (./bricks.tsx). Here they are all fetched first, so each draws at once.
@@ -93,11 +93,9 @@ const called = (name: string) => f.op.mock.calls.filter(([op]) => op === name).m
 const buttons = () => tree!.root.findAllByType('button');
 const press = (label: string) => act(async () => { await buttons().find((b) => text(b) === label || b.props['aria-label'] === label)!.props.onClick(); });
 const dialog = () => tree!.root.findAll((n) => n.props.role === 'dialog')[0];
-const key = (name: string) => act(async () => dialog().props.onKeyDown({ key: name, preventDefault() {} }));
 const plain = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false };
 /** A key or a move of the history, as the window would say it to whoever listens. */
 const hear = (name: string, event: object = {}) => act(async () => { for (const [n, fn] of [...f.heard]) if (n === name) fn(event); });
-const chord = { code: 'Space', key: ' ', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, repeat: false, timeStamp: 1, isComposing: false, preventDefault() {}, stopPropagation() {} };
 
 const row = (id: string, over: object = {}) => ({ id, conversation: 'cv-' + id, venue: 'loom', title: 'About ' + id, agent: 'art', project: null, member: 'sam', pinned: false, archivedAt: null,
   lastAt: '2026-11-27T10:00:00Z', readSeq: 0, working: false, stopRequested: false, unread: false, ...over });
@@ -115,97 +113,6 @@ beforeEach(() => {
   location.pathname = '/app/boards';
 });
 afterEach(async () => { await act(async () => tree?.unmount()); tree = undefined; });
-
-describe('the list of conversations', () => {
-  const visit = vi.fn();
-  const open = async (answers = listed()) => { visit.mockReset(); f.answers = answers; await mount(h(ThreadSwitch, { thread: 'th:old', visit })); await press('Conversations'); };
-  const links = () => dialog().findAllByType('a');
-
-  it('is closed until asked for, and reads nothing while closed', async () => {
-    f.answers = listed();
-    await mount(h(ThreadSwitch, { thread: 'th:old', visit }));
-    expect(dialog()).toBeUndefined();
-    expect(f.asked).toEqual([]);
-    expect(buttons().map((b) => [b.props['aria-label'], b.props['aria-expanded']])).toEqual([['Conversations', false]]);
-  });
-  it('lists the member\'s threads in Comms\' order, each a link to its address with its title, agent, working and unread', async () => {
-    await open();
-    expect(links().map((a) => [a.props.href, text(a)])).toEqual([
-      ['/app/t/th%3Apin', 'Standing orders Art'],
-      ['/app/t/th%3Anew', 'The pond MiraWorkingUnread'],
-      ['/app/t/th%3Aold', 'The gate Art'],
-    ]);
-    expect(links().map((a) => a.props['aria-current'])).toEqual([undefined, undefined, 'page']);
-    expect(f.focused).toHaveBeenCalled();
-  });
-  it('names an agent as the shared directory does', async () => {
-    await open({ ...listed(), DeskAgentDirectory: { status: 'live', data: { memoryPeopleAccess: { directory: true }, memoryPeople: [{ id: 'commons:mira', slug: 'mira', agent: null, name: 'Mira the Second', kind: 'agent' }] } } });
-    expect(text(links()[1])).toBe('The pond Mira the SecondWorkingUnread');
-  });
-  it('choosing one goes to its address and closes the list; a modified click is left to the browser', async () => {
-    await open();
-    const kept = { ...plain, ctrlKey: true, preventDefault: vi.fn() };
-    await act(async () => links()[1].props.onClick(kept));
-    expect(visit).not.toHaveBeenCalled(); expect(kept.preventDefault).not.toHaveBeenCalled(); expect(dialog()).toBeDefined();
-    const event = { ...plain, preventDefault: vi.fn() };
-    await act(async () => links()[1].props.onClick(event));
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(visit.mock.calls).toEqual([['/app/t/th%3Anew']]);
-    expect(dialog()).toBeUndefined();
-  });
-  it('the desktop\'s launcher keys open and close it; arrows move, Enter chooses, Escape closes', async () => {
-    f.answers = listed(); visit.mockReset();
-    await mount(h(ThreadSwitch, { thread: 'th:old', visit }));
-    await hear('keydown', chord); await hear('keyup', { ...chord, ctrlKey: false });
-    expect(dialog()).toBeDefined();
-    const active = () => dialog().findAll((n) => n.props['data-active'] === true).map(text);
-    expect(active()).toEqual(['Standing orders Art']);
-    await key('ArrowDown');
-    expect(active()).toEqual(['The pond MiraWorkingUnread']);
-    await key('ArrowUp'); await key('ArrowUp');
-    expect(active()).toEqual(['New conversation with Mira']);
-    await key('ArrowDown'); await key('ArrowDown'); await key('ArrowDown');
-    await key('Enter');
-    expect(visit.mock.calls).toEqual([['/app/t/th%3Aold']]);
-    expect(dialog()).toBeUndefined();
-    await hear('keydown', chord); await hear('keyup', { ...chord, ctrlKey: false });
-    expect(dialog()).toBeDefined();
-    await key('Escape');
-    expect(dialog()).toBeUndefined();
-    await hear('keydown', chord); await hear('keyup', { ...chord, ctrlKey: false });
-    await hear('keydown', chord);
-    expect(dialog()).toBeUndefined();
-    expect(visit).toHaveBeenCalledTimes(1);
-  });
-  it('offers a new conversation with every agent the member may talk to, made as Comms makes one', async () => {
-    await open();
-    expect(buttons().map(text).filter((t) => t.startsWith('New'))).toEqual(['New conversation with Art', 'New conversation with Mira']);
-    await press('New conversation with Mira');
-    expect(called('comms.open')).toEqual([{ agent: 'mira', thread: 'th:new-1' }]);
-    expect(visit.mock.calls).toEqual([['/app/t/th%3Anew-1']]);
-    expect(dialog()).toBeUndefined();
-  });
-  it('says so when the conversation could not be started, and a retry asks for the same thread', async () => {
-    await open();
-    f.op.mockRejectedValueOnce(new Error('offline'));
-    await key('ArrowUp'); await key('Enter');
-    expect(text(dialog().findAll((n) => n.props.role === 'alert')[0])).toBe('Could not start the conversation. Try again.');
-    expect(visit).not.toHaveBeenCalled();
-    await key('Enter');
-    const asked = called('comms.open') as { agent: string; thread: string }[];
-    expect(asked).toHaveLength(2);
-    expect(asked[0]).toEqual({ agent: 'mira', thread: asked[1].thread });
-    expect(visit.mock.calls).toEqual([['/app/t/' + encodeURIComponent(asked[1].thread)]]);
-  });
-  it('says it is loading, and says when the threads cannot be read', async () => {
-    await open({ BoardsThreads: { status: 'loading' } });
-    expect(text(dialog())).toBe('Loading…');
-    await feed({ BoardsThreads: { status: 'offline' } });
-    expect(text(dialog())).toBe('Conversations are unavailable.');
-    await feed({ BoardsThreads: { status: 'live', data: { homeComms: null, commsThreads: [] } } });
-    expect(text(dialog())).toBe('Conversations are unavailable.');
-  });
-});
 
 describe('the thread\'s title', () => {
   const head = (over: object = {}, member = 'sam') => { f.answers = { BoardsThreadHead: { status: 'live', data: { thread: row('th:old', { title: 'The gate', ...over }) } } }; return mount(h(ThreadHead, { thread: 'th:old', member })); };
@@ -330,58 +237,6 @@ describe('the thread\'s title', () => {
   });
 });
 
-describe('searching the conversations', () => {
-  const visit = vi.fn();
-  const found = (rows: object[]) => ({ status: 'live', data: { homeComms: { member: 'sam' }, commsThreads: rows } });
-  const open = async (answers: typeof f.answers) => { visit.mockReset(); f.answers = { ...listed(), ...answers }; await mount(h(ThreadSwitch, { thread: 'th:old', visit })); await press('Conversations'); };
-  const input = () => dialog().findAll((n) => n.type === 'input' && n.props['aria-label'] === 'Search conversations')[0];
-  const typed = (words: string) => act(async () => input().props.onChange({ target: { value: words } }));
-  const submit = () => act(async () => dialog().findAll((n) => n.type === 'form' && n.props.role === 'search')[0].props.onSubmit({ preventDefault() {} }));
-  const searches = () => f.once.map((said) => JSON.parse(said)).filter(([name]) => name === 'BoardsThreadSearch').map(([, variables]) => variables);
-  const links = () => dialog().findAllByType('a').map((a) => [a.props.href, text(a)]);
-
-  it('asks Comms\' search once, on submit and never on a keystroke, and shows what it found in Comms\' order', async () => {
-    await open({ BoardsThreadSearch: found([row('th:new', { title: 'The pond', lastAt: '2026-11-27T09:00:00Z' }), row('th:pin', { title: 'Pond orders', pinned: true })]) });
-    await typed('  the '); await typed('  the   pond ');
-    expect(searches()).toEqual([]);
-    await submit();
-    expect(searches()).toEqual([{ archived: false, search: 'the pond' }]);
-    expect(links()).toEqual([['/app/t/th%3Apin', 'Pond orders Art'], ['/app/t/th%3Anew', 'The pond Art']]);
-    // A search shows what it found and no new conversations; Enter chooses among what it found.
-    expect(buttons().map(text).filter((t) => t.startsWith('New'))).toEqual([]);
-    await key('Enter');
-    expect(visit).toHaveBeenCalledWith('/app/t/th%3Apin');
-  });
-  it('what was typed goes to the read and nowhere else: not stored, not in the address', async () => {
-    await open({ BoardsThreadSearch: found([]) });
-    await typed('secret words'); await submit();
-    expect(f.stored).not.toHaveBeenCalled();
-    expect(f.went).toEqual([]);
-    expect(location.search + location.hash).toBe('');
-  });
-  it('says when nothing matches, and when the search could not be asked', async () => {
-    await open({ BoardsThreadSearch: found([]) });
-    await typed('nothing'); await submit();
-    expect(text(dialog())).toContain('No conversations match.');
-    await act(async () => tree!.unmount());
-    await open({ BoardsThreadSearch: { status: 'offline' } });
-    await typed('pond'); await submit();
-    expect(text(dialog())).toContain('Search is unavailable. Try again.');
-    expect(links()).toEqual([]);
-  });
-  it('emptying the box or Show the list goes back to the list', async () => {
-    await open({ BoardsThreadSearch: found([row('th:new', { title: 'The pond' })]) });
-    await typed('pond'); await submit();
-    expect(links()).toHaveLength(1);
-    await press('Show the list');
-    expect(links()).toHaveLength(3);
-    await typed('pond'); await submit();
-    await typed('');
-    expect(links()).toHaveLength(3);
-    expect(buttons().find((b) => text(b) === 'Search')!.props.disabled).toBe(true);
-  });
-});
-
 describe('the presence', () => {
   const face = () => tree!.root.findAll((n) => n.props.className === 'boards-face');
   it('is the thread\'s own agent: its name, and its own face drawn from its mark, shape and eyes', async () => {
@@ -402,12 +257,12 @@ describe('the presence', () => {
     expect(text(top.findAll((n) => n.props.className === 'boards-name')[0])).toBe('Art');
     expect(top.findAll((n) => n.props.className === 'boards-where')[0].children.map(text)).toEqual(['The gate', expect.any(String)]);
     // Nothing else is in the header: no rename, no archive, no bell.
-    expect(top.findAllByType('button').map((b) => b.props['aria-label'] ?? b.props.className)).toEqual(['boards-presence', 'Conversations']);
+    expect(top.findAllByType('button').map((b) => b.props['aria-label'] ?? b.props.className)).toEqual(['boards-presence', 'Command menu']);
     expect(tree!.root.findAllByType('strong')).toEqual([]);
-    await press('Conversations');
-    // The panel: the conversations and a new one with each agent, this conversation's rename and archive, and notifications.
+    await press('Command menu');
+    // The panel: the command menu (its conversations among what it offers), this conversation's rename and archive, and notifications.
     expect(dialog().findAllByType('a').map((a) => a.props.href)).toEqual(['/app/t/th%3Apin', '/app/t/th%3Anew', '/app/t/th%3Aold']);
-    expect(dialog().findAllByType('button').map((b) => b.props['aria-label'] ?? text(b))).toEqual(['Search', 'New conversation with Art', 'New conversation with Mira', 'Rename', 'Pin', 'Archive…', 'Delete…', 'Notifications']);
+    expect(dialog().findAllByType('button').map((b) => b.props['aria-label'] ?? text(b))).toEqual(['Rename', 'Pin', 'Archive…', 'Delete…', 'Notifications']);
     expect(text(dialog().findAllByType('strong')[0])).toBe('The gate');
     // Its keys are the list's; a key pressed while typing a new title is the field's own.
     await press('Rename');
@@ -450,17 +305,17 @@ describe('Stop for the whole conversation', () => {
   it('is shown only while the agent is working in this conversation, and only to its member, never in a terminal\'s', async () => {
     f.answers = head({ working: false });
     await mount(h(Page, { member: 'sam', thread: 'th:old', agent: 'art' }));
-    expect(labels()).toEqual(['boards-presence', 'Conversations']);
+    expect(labels()).toEqual(['boards-presence', 'Command menu']);
     await feed(head({ working: true }));
-    expect(labels()).toEqual(['boards-presence', 'Stop Art in The gate…', 'Conversations']);
+    expect(labels()).toEqual(['boards-presence', 'Stop Art in The gate…', 'Command menu']);
     await feed(head({ working: true, member: 'kit' }));
-    expect(labels()).toEqual(['boards-presence', 'Conversations']);
+    expect(labels()).toEqual(['boards-presence', 'Command menu']);
     await feed(head({ working: true, venue: 'terminal' }));
-    expect(labels()).toEqual(['boards-presence', 'Conversations']);
+    expect(labels()).toEqual(['boards-presence', 'Command menu']);
     // The agent stops working: the control goes.
     await feed(head({ working: true }));
     await feed(head({ working: false }));
-    expect(labels()).toEqual(['boards-presence', 'Conversations']);
+    expect(labels()).toEqual(['boards-presence', 'Command menu']);
     expect(called('comms.change').filter((input) => (input as { change: string }).change === 'stop')).toEqual([]);
   });
   it('asks first, naming the conversation; Keep it going sends nothing; yes sends Comms\' thread stop, not a job\'s', async () => {
@@ -555,7 +410,7 @@ describe('the address and more than one thread', () => {
   it('choosing another conversation pushes its address and draws it; back returns; the address holds one id and nothing is stored', async () => {
     await at('/app/t/th%3Aold');
     expect(location.pathname).toBe('/app/b/b-2');
-    await press('Conversations');
+    await press('Command menu');
     await act(async () => dialog().findAllByType('a').find((a) => a.props.href === '/app/t/th%3Anew')!.props.onClick({ ...plain, preventDefault() {} }));
     expect(transcripts()).toEqual(['th:new']);
     expect(f.went).toEqual(['/app/b/b-2', '/app/t/th%3Anew', '/app/b/b-9']);
@@ -582,7 +437,7 @@ describe('the address and more than one thread', () => {
     await at('/app/t/th%3Aold');
     const slow = world().BoardsThread as (v: Record<string, unknown>) => Answer;
     await feed({ BoardsThread: (v) => (v.id === 'th:new' ? { status: 'loading' } : slow(v)) });
-    await press('Conversations');
+    await press('Command menu');
     await act(async () => dialog().findAllByType('a').find((a) => a.props.href === '/app/t/th%3Anew')!.props.onClick({ ...plain, preventDefault() {} }));
     expect(transcripts()).toEqual(['th:old']);
     await feed({ BoardsThread: slow });

@@ -32,6 +32,9 @@ export const TAP_HELD_MS = 250;
 export const TAP_GAP_MS = 350;
 
 export const SHORTCUTS = [
+  // The command menu's own key (docs/specs/boards.md, "The command menu"): the launcher is the menu now, so it is the
+  // launcher's first binding, and the one its control names.
+  { id: 'command', name: 'Command menu', does: 'opens or closes this', chords: [{ code: 'KeyK', ctrl: true }] },
   { id: 'launcher', name: 'Launcher', does: 'opens or closes this', chords: [{ code: 'Space', ctrl: true }] },
   { id: 'launcher-taps', name: 'Launcher, without a chord', does: 'opens or closes this', taps: { key: 'Shift', times: 2 } },
   // The first binding, kept: Ctrl+Space belongs to the input method on some machines and never reaches the page there.
@@ -43,7 +46,7 @@ type Id = typeof SHORTCUTS[number]['id'];
 const bound = (id: Id): Shortcut => SHORTCUTS.find(s => s.id === id)!;
 
 export const onMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '');
-const KEY_NAMES: Readonly<Record<string, string>> = { Space: 'Space', Backquote: '`' };
+const KEY_NAMES: Readonly<Record<string, string>> = { Space: 'Space', Backquote: '`', KeyK: 'K' };
 /** A shortcut's keys for the person's platform. Control is Control on a Mac too: these never use Cmd, the old alias aside. */
 export function keysOf(shortcut: Shortcut, mac: boolean): string {
   const ctrl = mac ? 'Control' : 'Ctrl';
@@ -115,7 +118,7 @@ export function shortcutEngine(host: ShortcutHost) {
         take(e); host.show({ order: switching.order, index: switching.index });
         return;
       }
-      if (pressed('launcher', e) || pressed('launcher-alias', e)) { take(e); if (!e.repeat) host.toggleLauncher(); }
+      if (pressed('command', e) || pressed('launcher', e) || pressed('launcher-alias', e)) { take(e); if (!e.repeat) host.toggleLauncher(); }
     },
     keyup(e: Key) {
       down.delete(e.code);

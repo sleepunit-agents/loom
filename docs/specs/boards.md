@@ -250,7 +250,9 @@ the member may pass is under "For the member".
 - `bricks.catalogue()` → `layouts`: each layout's name, what it is for, how many placements it holds and whether it
   has a small place; and `bricks`, for every brick: name, one line on what it shows, parameter schema with defaults, which
   parameters are references and of what kind, link key, whether it can be big, what it flags itself for, and its
-  actions. Any member may call it too; it holds nothing private.
+  actions. Any member may call it too; it holds nothing private. A member who is not a household owner is not listed
+  the bricks whose reads answer an owner alone (`secrets`, `household`, `sharing`: a definition says so with
+  `owners`); a body is listed every brick (2026-11-30, t-2495, "The command menu").
 - `blueprints.list()` → every blueprint of this agent for this thread's member: id, name, description, parameters, uses. The agent chooses by
   reading. There is no search in this version.
 - `boards.list()` → every board in the thread, open ones in trail order and then the closed: id, title, open or
@@ -314,6 +316,11 @@ Each is denied unless the caller is the thread's member.
 
 - `boards.open({thread, place, layout?})` → a board with an empty title holding that one placement, at revision 1, with an
   `open` row and a `place` row, in the layout given (focus by default; the page itself does not offer one yet).
+  `thread` is the thread's id (`th:…`), never its conversation's (`cv-…`): a conversation's id names no thread, so
+  it is answered as a thread that is not the member's, denied (403), as is a thread of another venue than loom's
+  own. A `title` from the member is refused. (Found 2026-11-30, t-2495: the owner's
+  `{thread:'cv-6f99c9ca-…', title, place:{brick:'subscriptions'}}` was denied for its conversation id; the member
+  path itself was there and is unchanged.)
 - `boards.change` with `place` (no `rank`: it goes last), `remove` and `maximize` only. A member `title`, `rank`,
   `flag`, or `place` with a `rank` is refused.
 - `boards.seen({board, placement})` → clears `flagged_at`. It writes no `board_changes` row and does not raise the
@@ -582,8 +589,9 @@ ids, making it with `comms.open` if it does not exist.
   there is nothing here, and no presence and no input.
 - **The conversation's header (design pass, 2026-11-27).** One quiet line: the agent's face and name, and under the
   name the thread's title as plain words before how the agent stands. One unobtrusive control beside it (three
-  dots; the keys of `web/src/shell/shortcuts.ts` open it too) opens one panel that holds everything else: the list of
-  conversations, its search and a new one with each agent, this conversation's rename, pin, archive and delete, and
+  dots; the keys of `web/src/shell/shortcuts.ts` open it too) opens one panel that holds everything else: the command
+  menu (below: bricks, actions, the conversations and their search, a new one with each agent), this conversation's
+  rename, pin, archive and delete, and
   notifications on this device (a line that opens its state, its on and off, and its two choices). Nothing else is in the header,
   but for Stop while the agent is working (below).
 - **Stop, and the bridge receipt (built 2026-11-27, t-2428).** While the agent is working in the conversation, and
@@ -614,28 +622,65 @@ ids, making it with `comms.open` if it does not exist.
   a banner in the chat says "Art's last 4 turns failed at mail.", why, and offers Resend and Dismiss stuck mail
   (`inbox.dismissResult` on each piece, which the conversation's member may do for mail addressed to its agent). Both
   read `commsDeliveryTrouble`: no words of the conversation.
-- **Threads (built 2026-11-27).** A control beside the presence, and the keys the desktop's launcher had (Ctrl+Space,
-  a double tap of Shift; `web/src/shell/shortcuts.ts`), open a list of the member's open threads: Comms' own rows in Comms' order (pinned, then most
-  recent; its first fifty), each with its title, its agent, "Working" and "Unread". Arrow keys move, Enter chooses,
-  Escape closes. Choosing one pushes `/app/t/<thread id>`; back and forward are resolved again, and a board of the
-  thread on screen is handed to the page without redrawing the conversation. The list ends with "New conversation
+- **Threads (built 2026-11-27; in the command menu since 2026-11-30).** The command menu (below) lists the member's
+  open threads in its Conversations group: Comms' own rows in Comms' order (pinned, then most
+  recent; its first fifty), each with its title, its agent, "Working" and "Unread". Choosing one pushes
+  `/app/t/<thread id>`; back and forward are resolved again, and a board of the
+  thread on screen is handed to the page without redrawing the conversation. The menu's Actions offer "New conversation
   with" each agent the member may give work to (`homeComms.agents`), which makes a thread as Comms' "New" does
-  (`comms.open` with a new id and no title) and goes to it. A thread that was read is not opened again with
+  (`comms.open` with a new id and no title) and goes to it; a retry asks for the same thread. A thread that was read is not opened again with
   `comms.open`. The presence is the thread's own agent: its directory name and, for any agent but Art, its face
   drawn still from `agents.markBg/faceShape/faceEyes` and the desktop's face shapes. Under the presence is the
   thread's title; the member whose thread it is can rename it, pin or unpin it, archive it (asked first) or restore
   it, and delete it, by `comms.change` as Comms' More menu does. Delete is asked first, and the question names the
   conversation by its title ("Delete “…” and its private words? It cannot be undone."); nothing is sent until it is
   answered yes, and then the page goes to `/app/boards`. A refused or failed change says "Could not save. Try again."
-  and leaves the question open. **Search (2026-11-27)**: the top of the list is Comms' search box. It is asked on
-  submit (Enter or Search), never on a keystroke, as `commsThreads(archived:false, search:…)` by one request
-  (`useDataOnce`), never a live selection; what it found takes the list's place, in Comms' order, with no new
-  conversations under it, and says "No conversations match." or "Search is unavailable. Try again.". Emptying the
-  box or "Show the list" goes back to the live list. What was typed is the panel's own state: never a parameter,
-  a detail, the address or storage (rule 1). `commsFolders` is not read: the panel shows no folder counts. The page marks the thread read (`comms.change`, `read`) when its conversation is on screen in a
+  and leaves the question open. **Search (2026-11-27)**: what is typed in the menu narrows the fifty on the page and
+  asks nothing. Its last Conversations option, "Search all conversations for “…”", asks Comms' search, never on a
+  keystroke, as `commsThreads(archived:false, search:…)` by one request
+  (`useDataOnce`), never a live selection; what it found takes the group's place, in Comms' order, until what is
+  typed changes, and says "No conversations match." or "Search is unavailable. Try again.". What was typed is the
+  menu's own state: never a parameter, a detail, the address or storage (rule 1). `commsFolders` is not read: the
+  panel shows no folder counts. The page marks the thread read (`comms.change`, `read`) when its conversation is on screen in a
   visible tab and holds something after the read mark, as Comms does; "Unread" in the list is Home's rule, a reply
   from the thread's agent after that mark, served as `unread` on a Comms thread row. Nothing about the thread or
   board shown is in a query string, a fragment or storage.
+- **The command menu (2026-11-30, t-2495, `web/src/boards/command-menu.tsx`).** The owner: "it should be a command
+  menu kind of thing. you know how we had ctrl-k for chat … go get a brick for me." One menu, and no second
+  launcher: Ctrl+K (Control+K on a Mac, as every key of `web/src/shell/shortcuts.ts` is Control there), the keys the
+  desktop's launcher had (Ctrl+Space, Ctrl+Shift+Space or Cmd+Shift+Space, a double tap of Shift) and the three dots
+  beside the presence each open it, and close it again. It is the panel the dots always opened: at its top one box,
+  under it what matches, and under that what the panel held before (this conversation's rename, pin, archive and
+  delete; notifications). What it offers, in three groups:
+  - **Bricks.** Each brick of `bricks.catalogue`, asked once a page when the menu first opens, by the name its
+    placement is headed with (the registry's `title`), and so only those the member may see: loom does not list a
+    member who is not a household owner the owner's bricks ("For the agent"). A brick is offered when each of its
+    parameters is a record reference or has a default; `file`, which names one file by several parts together, is
+    the agent's to place. Choosing one places it as a chip does ("Chips"): with its defaults, last on the open board
+    on screen, or on a new board when the board on screen is closed or there is none. A brick that needs a record
+    (a reference its schema does not mark optional: `ticket`, `project`, `person`, …) asks for it as a second step
+    in the same box, "Ticket: its id, like t-123", checked for the reference's shape on the page and again by loom;
+    for an agent it lists, under the box, the agents the member may give work to. Escape, or Backspace in an empty
+    box, goes back to the first step with what was typed there. An optional reference is never asked.
+  - **Actions.** "New conversation with" each agent ("Threads"); "Show pending approvals" (`approvals`, `pending`)
+    and "Show what needs me" (`inbox`, `needs`), placed as a brick is; and "Close this board" while an open board is
+    on screen, the header's Close.
+  - **Conversations.** "Threads" above.
+  An option matches when its words (a brick's id too: "subs" finds Subscriptions) hold what was typed, case aside:
+  one whose name begins with it first, then one with a word that begins with it, then any. The groups stand in the
+  order of their best match, Bricks, Actions, Conversations on a tie; with nothing typed, Conversations, Actions,
+  Bricks, as the keys opened the conversations before. The first option is the one under the keys, so Ctrl+K,
+  "subs", Enter puts Subscriptions on the board. Arrow keys move and wrap, Home and End go to the ends, Enter
+  chooses, Escape closes, the pointer chooses by click (a modified click on a conversation is the browser's), and
+  closing gives the keyboard back to where it was. For assistive technology the box is a combobox that controls one
+  listbox of options in named groups, the option under the keys is its active descendant, and how many match is
+  said politely ("3 results"). A choice that loom refuses keeps the menu open and says why in its words
+  ("Subscriptions is already on this board."; "You can’t place bricks in this conversation." for a denial); a
+  failure says "That did not work. Try again."; a success closes it. Its asking of the catalogue is not one of the
+  member's writes: it asks no brick for its data. What was typed is the menu's own: never a detail, the address or
+  storage, and a parameter only as the id a second step asked for. Not in it: Cmd+K (the module binds no Cmd but
+  the old alias), a fuzzy match of letters out of order, choosing a parameter that has a default (the brick's own
+  control changes it once placed), and pickers for records other than agents.
 - **Coming back, and installing (2026-11-27).** The page links its own manifest (`/boards.webmanifest`: id and
   start `/app/boards`, scope `/`); installed from this page, loom opens at `/app/boards`. The other manifest
   (`/manifest.webmanifest`, id `/`), the one the desktop and the phone's app were installed with, keeps its id and
@@ -2395,6 +2440,20 @@ the thread's member. No model is involved. Each check sets up its own board unle
     they stack in rank order, each the full width. The member's Close goes back to the board before it, and the only
     operation called is the close. The layout function draws two and three side by side, ignores `big`, centres them
     on a wide area and stacks them on a narrow one.
+
+**The command menu** (2026-11-30, t-2495)
+
+34. From any board, Ctrl+K, "subs" and Enter place `subscriptions` last on the open board on screen, or open a new
+    board with it by the thread's id when none is open, with no pointer; the menu then closes. Ctrl+Space, the older
+    chords and a double tap of Shift open and close the same menu; Escape closes it. The box is a combobox controlling
+    one listbox of options in named groups, with the option under the keys its active descendant and the count said
+    politely. `bricks.catalogue` lists a member who is not a household owner no owner's brick, an owner and a body
+    every brick; the menu offers each listed brick but `file`, and asks for the record a brick needs (a ticket's id,
+    its shape checked; an agent from those the member may give work to) before it places it; Escape or Backspace in
+    an empty box goes back. Its refusals are loom's words; a denial says the member cannot place here. A member's
+    `boards.open` with a conversation's id is denied, with a title refused, with the thread's id and one brick made.
+    In `web/src/boards/command-menu.test.tsx`, `web/src/shell/shortcuts.test.tsx` and
+    `src/core/boards/operations.test.ts`; run by hand in Chrome against a local loom, 2026-11-30.
 
 **Which checks have a suite, 2026-11-27.** In `src/core/boards/model.test.ts` and `operations.test.ts`: 1 (the rows), The session brick's "Why it failed" fact has `web/src/boards/bricks-session-why.test.tsx`: it draws loom's words for a failed session, asks for them in the job read the brick already makes, and draws nothing for a failure with no reason, a session that did not fail, or a small form; that the words reach exactly those who may read the job is in `src/runtime/job-summary.test.ts`.
 3 to 6, 7 (operations only), 8 to 12, 14 to 17 (operations only), 20 (the catalogue only), 24, 26, 27, 28. In

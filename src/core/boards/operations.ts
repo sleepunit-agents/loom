@@ -9,6 +9,7 @@ import type { DataDatabase } from '../data/database.js';
 import { conversations, threads } from '../data/schema.js';
 import { operation, OperationError, type Context, type Operations } from '../operations/index.js';
 import type { conversationBodyScope } from '../conversations/body-scope.js';
+import { householdOwner } from '../../shared-sharing.js';
 import { catalogue } from './bricks.js';
 import { titleSaid } from './brief.js';
 import { CHANGES_PER_CALL_MAX, PARAMS_JSON_MAX, PARAMS_KEY_MAX, PARAMS_KEYS_MAX, PLACEMENTS_MAX, READ_CHANGES_DEFAULT, READ_CHANGES_MAX, READ_CHANGES_MIN } from './limits.js';
@@ -88,7 +89,8 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
 
   operations.register(operation({ name: 'bricks.catalogue', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
     may: (viewer) => !!working(viewer) || viewer.kind === 'member',
-    run: () => ({ bricks: catalogue(), layouts: layoutCatalogue() }) }));
+    // A body is listed every brick; a member, those whose reads may answer them (an owner's bricks to an owner).
+    run: (ctx) => ({ bricks: catalogue({ owner: !!working(ctx.viewer) || householdOwner(db, ctx.viewer) }), layouts: layoutCatalogue() }) }));
 
   operations.register(operation({ name: 'blueprints.list', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
     may: (viewer) => !!working(viewer),
