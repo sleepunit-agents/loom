@@ -9,7 +9,7 @@ import { useDataQuery } from '../data/graphql';
 import { newId } from '../data/id';
 import { memberOperation } from '../data/operation';
 import { useDeadline } from '../pieces/comms/use-deadline';
-import { accountServices, levels, loginCounts, loginLine, loginState, modelGroups, runtimeAccountsQuery, serviceLevel, serviceNeedsSignIn, subscriptionSetupQuery, subscriptionWords, usagePercent, usageReadStale, weeklyNote, weeklyUsageQuery, windowName,
+import { accountServices, currentUsage, levels, loginCounts, loginLine, loginState, modelGroups, runtimeAccountsQuery, serviceLevel, serviceNeedsSignIn, subscriptionSetupQuery, subscriptionWords, usagePercent, usageReadStale, weeklyNote, weeklyUsageQuery, windowName,
   type AccountLogin, type RuntimeAccountDetail, type RuntimeAccountsData, type SubscriptionSetup, type WeeklyAccount, type WeeklyDimension } from '../pieces/runtime/model-query';
 import { ModelRankings } from './model-rankings';
 import { isMember, isRef } from './admin-data';
@@ -95,7 +95,7 @@ function Account({ account, act }: { account: RuntimeAccountDetail; act: Act }) 
   const logins = account.logins ?? [];
   return (
     <Opened>
-      {account.level === levels.notSignedIn && <Note>{subscriptionWords.notSignedIn}</Note>}
+      {account.level === levels.notSignedIn && <Note>{subscriptionWords.notSignedIn(currentUsage(account, Date.now()))}</Note>}
       {account.level === levels.noReading && <Note>{subscriptionWords.noReading}</Note>}
       <Facts>
         <Fact label="Has room">{account.hasRoom ? 'Yes' : 'No'}</Fact>

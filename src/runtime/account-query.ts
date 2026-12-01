@@ -4,7 +4,7 @@ import {householdTimezone} from '../core/data/household-settings.js';
 import { GraphQLInt, GraphQLBoolean, GraphQLFloat, GraphQLInterfaceType, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString, GraphQLUnionType, type GraphQLFieldConfigMap, type GraphQLOutputType } from 'graphql/index.js';
 import { sharedSharing } from '../shared-sharing.js';
 import { SILENCE_MS } from './silence.js';
-import { LOGIN_ENDING_MS, loginMachineReporting, signedInAnywhere } from './account-logins.js';
+import { LOGIN_ENDING_MS, loginMachineReporting, signInChangesAt, signedInAnywhere } from './account-logins.js';
 import { holds, rules, type Viewer } from '../policy.js';
 import type { DataDatabase } from '../core/data/database.js';
 import { reportedAccountCapacity } from './account-windows.js';
@@ -62,8 +62,12 @@ const detail = new GraphQLObjectType({ name: 'RuntimeAccountDetail', interfaces:
 // shared interface lets clients select label/level with one common fragment.
 const view = new GraphQLUnionType({ name: 'RuntimeAccountView', types: [summary, detail] });
 
-function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string) {
+function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string, wake?: (at: number) => void) {
   const capacity = reportedAccountCapacity(row.hasRoom, row.modelAccountWindowsByAccount, at);
+  // The level turns "not signed in" when the last valid sign-in ends, with no write to say so. Every reader of the
+  // level, summary or detail, has the coordinator wake then; the wake carries nothing but "read again".
+  const changes = signInChangesAt(row.modelAccountLoginsByAccount, Date.parse(at));
+  if (changes !== undefined) wake?.(changes);
   // The level is the one word a summary reader gets, from sign-ins, the recorded read outcome and what the
   // account's own windows observed (quota.ts, accountLevel). Room is worked out apart and unchanged.
   const level = accountLevel(capacity.level, { signedIn: signedInAnywhere(row.modelAccountLoginsByAccount, Date.parse(at)), readSucceeded: row.usageReadSucceeded });
@@ -134,7 +138,7 @@ export function modelAccountQueries(db: DataDatabase, now: () => string, usageSc
       });
       let sharing: ReturnType<typeof sharedSharing> | undefined;
       return selected.rows.map(row => {
-        const {label, level, hasRoom} = subscriptionCapacity(row, at);
+        const {label, level, hasRoom} = subscriptionCapacity(row, at, wakeForLogins);
         const publicFields = { label, level };
         const privateRow = selected.privateRows.get(row.id);
         if (!privateRow) return { __typename: summary.name, ...publicFields };
@@ -188,7 +192,7 @@ export function modelAccountQueries(db: DataDatabase, now: () => string, usageSc
       if (!account) return null;
       const [row] = readAccountCapacityRows(db, viewer, account);
       if (!row) return null;
-      const {label, level} = subscriptionCapacity(row, now());
+      const {label, level} = subscriptionCapacity(row, now(), wakeForLogins);
       return {label, level};
     },
   } };

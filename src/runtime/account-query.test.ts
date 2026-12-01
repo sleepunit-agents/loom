@@ -487,6 +487,22 @@ it('wakes an open sign-in observation at the warning and silence boundaries with
   expect((await offline).data.observe).toMatchObject({patches:expect.arrayContaining(['reporting','needsSignIn','canRequest'].map(field=>patch(field,false)))});
 });
 
+it('turns a live summary\'s level to "not signed in" when the last sign-in ends, with no write and nothing private selected', async () => {
+  const f = fixture();
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: new Date(f.clock.now() + 1000).toISOString() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  const query = '{modelAccounts{... on RuntimeAccount{label level}}}';
+  const ws = await openSocket(f, 'guest');
+  const first = nextPayload(ws, 'level');
+  ws.send(JSON.stringify({ type: 'subscribe', id: 'level', payload: { query:
+    `subscription { observe(query:${JSON.stringify(query)}) { revision patches { path value } } }` } }));
+  expect(JSON.stringify(await first)).toContain('"level":"plenty"');
+  const ended = nextPayload(ws, 'level');
+  f.clock.advance(1000);
+  const patches = (await ended).data.observe as { patches: unknown[] };
+  expect(patches).toMatchObject({ patches: [{ path: ['modelAccounts', 0, 'level'], value: 'not signed in' }] });
+  // The wake says only "read again": nothing private rides on it.
+  expect(JSON.stringify(patches)).not.toMatch(/private|expires|claude-code/);
+});
 it('reports the observed sign-in and its effective expiry separately at the coordinator deadline',async()=>{
   const f=fixture(undefined,{signedIn:false});
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();

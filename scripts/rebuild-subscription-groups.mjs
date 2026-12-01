@@ -7,7 +7,7 @@ import exampleAdapters from '../dist/example-home-adapters.js';
 import {exampleModelRoles} from '../dist/example-runtime.js';
 import {startSharedHome} from '../dist/shared-startup.js';
 import {FakeClock} from '../dist/core/clock.js';
-import {readWorkerAccountBasis,reportWorkerAccountUsage} from '../dist/runtime/worker-http.js';
+import {readWorkerAccountBasis,reportWorkerAccountLogins,reportWorkerAccountUsage} from '../dist/runtime/worker-http.js';
 
 const otherProvider='garden-service';
 export default function adapters(inputs){
@@ -53,6 +53,10 @@ export async function subscriptionGroups({browser,home}){
   const spare=await command('accountCreate',{provider,label:'Workshop spare'});
   const garden=await command('accountCreate',{provider:otherProvider,label:'Garden subscription'});
   for(const {id} of [spare,garden])await command('accountSignedIn',{account:id,box});
+  // A level is a reading only for a subscription signed in somewhere: the worker says each one is, in its houses.
+  // The example's is the same sign-in subscriptionLoginRows reports later, so that walkthrough starts as before.
+  await reportWorkerAccountLogins(worker,[{account:example.runtime.account,harness:'codex',place:'containers',state:'signed-in'},
+   {account:spare.id,harness:'claude',place:'containers',state:'signed-in'},{account:garden.id,harness:'codex',place:'containers',state:'signed-in'}]);
   await report(spare.id,provider,.65);
   await report(garden.id,otherProvider,.9);
   await page.goto(app.url+'/p/subscriptions');
