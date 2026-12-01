@@ -66,6 +66,22 @@ it('uses a fresh report and fails empty/failed suites in the actual proof step',
  // It names no suite file: every file it ran (src/ui/rebuild-walkthrough, account-next, programme-home) is gone.
  expect(browser).not.toMatch(/src\/ui\/[\w-]+\.integration\.test\.ts/);
 });
+it('lets a manual walkthrough run whatever the switch says, and gates only CI\'s call on it',()=>{
+ // A dispatch is a person's explicit choice; LOOM_BROWSER_TESTS is the switch for CI's required call alone.
+ expect(browser).toMatch(/^  workflow_dispatch:$/m);
+ expect(browser).not.toContain('vars.LOOM_BROWSER_TESTS');
+ expect(block(ci,'  walkthrough:')).toContain("if: vars.LOOM_BROWSER_TESTS == 'on'");
+});
+it('fails the nightly browser run unless its report shows passes and no failure',()=>{
+ const nightly=readFileSync(new URL('../.github/workflows/browser-nightly.yml',import.meta.url),'utf8');
+ const lines=block(nightly,'      - name: Browser project').split('\n').map(line=>line.trim());
+ const run=lines.findIndex(line=>line.startsWith('npx vitest run --project browser ')&&line.includes('--outputFile.json="$report"'));
+ const passes=lines.findIndex(line=>line.startsWith('node -e ')&&line.includes('!r.numPassedTests')&&line.includes('r.numFailedTests')&&line.endsWith('"$report"'));
+ expect(lines).toContain('set -euo pipefail');
+ expect(lines.indexOf('test ! -e "$report"')).toBeGreaterThan(0);
+ expect(run).toBeGreaterThan(lines.indexOf('test ! -e "$report"'));
+ expect(passes).toBeGreaterThan(run);
+});
 it('leaves cancellation with the caller instead of taking a second reusable-workflow lock',()=>{
  expect(browser).not.toMatch(/^\s*concurrency:/m);
  expect(block(ci,'concurrency:')).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");

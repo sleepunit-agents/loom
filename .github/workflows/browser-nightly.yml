@@ -37,7 +37,14 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Both suites skip themselves when no Chrome or no built board.html is found, and vitest passes a run where
+      # everything skipped, so the JSON report must show passes and no failure (as in rebuild-walkthrough.yml).
       - name: Browser project
         env:
           LOOM_BROWSER_TESTS: 'on'
-        run: npx vitest run --project browser
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          test ! -e "$report"
+          npx vitest run --project browser --reporter=default --reporter=json --outputFile.json="$report"
+          node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(`browser project: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);if(!r.success||r.numFailedTests||!r.numPassedTests)process.exit(1)' "$report"

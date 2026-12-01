@@ -1,5 +1,6 @@
 name: Rebuild walkthrough
 on:
+  # A manual run is a person's explicit choice, so it runs whatever LOOM_BROWSER_TESTS says; that switch gates CI's call only.
   workflow_dispatch:
   workflow_call:
 permissions:
