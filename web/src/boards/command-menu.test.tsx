@@ -456,7 +456,7 @@ describe('the menu', () => {
     ] } };
     await open({ ...listed([...threads, row('th:al', { title: 'Lunch with Allison' })]), MemoryPeople: directory });
     // Nothing typed: the directory is not asked for.
-    expect(f.asked.some((name) => name === 'MemoryPeople')).toBe(false);
+    expect(f.asked.filter((name) => name.startsWith('Memory'))).toEqual([]);
     await typed('allison');
     expect(drawn()).toEqual([
       ['People', 'Allison Park person · Runs the pond society.', 'Allison Reed member'],

@@ -14,11 +14,9 @@ import { threadPath, useAgentNames, useThreads } from './agents-data';
 import { brickView } from './bricks';
 import { searchFailed, searchNone, searchWords, ThreadLine, useThreadSearch } from './threads';
 import type { Place } from './brick-kit';
-import { memoryQueries } from '../memory/queries';
-import { useMemoryQuery } from '../memory/query';
 import { contacts } from '../pieces/people/model';
 import { personPlace } from './people-place';
-import { useMenuSearch, useQuiet } from './command-search';
+import { useDirectory, useMenuSearch, useQuiet } from './command-search';
 import { knowledgePageRef, recordRef, ticketRef } from '../../../src/core/boards/refs';
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command';
 
@@ -154,7 +152,9 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   const [typed, setTyped] = useState(''), [chosen, setChosen] = useState('');
   // Whether the option cmdk moves to now is the member's doing (a key that moves, or the pointer), not cmdk's own pick.
   const steering = useRef(false);
-  const steer = () => { steering.current = true; queueMicrotask(() => { steering.current = false; }); };
+  // Cleared once the event's dispatch is over (the next task), not by a microtask, which a browser may run between
+  // React's capture handler and cmdk's own.
+  const steer = () => { steering.current = true; setTimeout(() => { steering.current = false; }, 0); };
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   // Comms' search, asked only when its option is chosen, for exactly what was typed then.
@@ -164,7 +164,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   // Once asked in an opening it stays asked, so clearing the box or a second step does not read it again.
   const [people, setPeople] = useState(false);
   if (!people && typed.trim() && !asking) setPeople(true);
-  const directory = useMemoryQuery(people ? memoryQueries.people() : undefined);
+  const directory = useDirectory(people);
   // Tickets, projects and knowledge pages, asked of loom once the typing rests (./command-search.ts).
   const quiet = useQuiet(asking ? '' : typed), sought = useMenuSearch(quiet);
   const searching = !asking && !!searched && searched === searchWords(typed);

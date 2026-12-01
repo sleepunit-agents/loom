@@ -5,6 +5,8 @@
  * again. */
 import { useEffect, useState } from 'react';
 import { useDataQuery } from '../data/graphql';
+import { memoryQueries } from '../memory/queries';
+import type { Person } from '../pieces/people/model';
 
 /** How long the member's typing must rest before the menu asks loom. */
 export const QUIET_MS = 220;
@@ -51,4 +53,13 @@ export function useMenuSearch(words: string) {
   const projects = useFound<FoundProject>(projectSearchQuery, { where: { OR: [{ id: like }, { name: like }] } }, pause);
   const pages = useFound<FoundPage>(pageSearchQuery, { query: words, first: FOUND }, pause);
   return { tickets, projects, pages };
+}
+
+/** People's directory (memoryPeople, the people brick's read), paused until `on`: nothing at all is asked before. */
+export function useDirectory(on: boolean): { status: 'idle' | 'loading' | 'live' | 'unavailable'; value?: Person[] } {
+  const selection = memoryQueries.people();
+  const read = useDataQuery<Record<string, unknown>>(selection.query, selection.variables, { pause: !on, keep: true });
+  if (!on) return { status: 'idle' };
+  if (read.status !== 'live') return { status: read.status === 'loading' ? 'loading' : 'unavailable' };
+  try { return { status: 'live', value: selection.decode(read.data ?? {}) }; } catch { return { status: 'unavailable' }; }
 }
