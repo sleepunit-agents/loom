@@ -516,13 +516,19 @@ describe('the menu', () => {
     const empty = { status: 'live', data: { rows: [] } };
     // With conversations unreadable there is no "Search all conversations" option, so an empty list can be said.
     await open({ BoardsThreads: { status: 'offline' }, MemoryPeople: { status: 'loading' }, MenuTickets: empty, MenuProjects: empty, MenuPages: empty });
+    const heard = () => text(dialog().findAll((n) => n.props.role === 'status' && n.props.className === 'sr-only')[0]);
     await typed('zq');
+    // While the typing rests and while answers are coming, a screen reader hears no count of none.
+    expect(heard()).toBe('');
     await act(async () => { await new Promise((done) => setTimeout(done, 260)); });
     expect(text(dialog())).not.toContain('Nothing matches');
+    expect(heard()).toBe('');
     await feed({ MemoryPeople: { status: 'live', data: { memoryPeople: [] } }, MenuTickets: { ...empty, settling: true } });
     expect(text(dialog())).not.toContain('Nothing matches');
+    expect(heard()).toBe('');
     await feed({ MenuTickets: empty });
     expect(text(dialog())).toContain('Nothing matches');
+    expect(heard()).toBe('0 results');
   });
   it('does not say nothing matches while Comms\' search for the words is still coming', async () => {
     const empty = { status: 'live', data: { rows: [] } };

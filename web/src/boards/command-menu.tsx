@@ -14,7 +14,6 @@ import { threadPath, useAgentNames, useThreads } from './agents-data';
 import { brickView } from './bricks';
 import { searchFailed, searchNone, searchWords, ThreadLine, useThreadSearch } from './threads';
 import type { Place } from './brick-kit';
-import { contacts } from '../pieces/people/model';
 import { personPlace } from './people-place';
 import { useDirectory, useMenuSearch, useQuiet } from './command-search';
 import { knowledgePageRef, recordRef, ticketRef } from '../../../src/core/boards/refs';
@@ -249,7 +248,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     if (threads.status === 'live') for (const agent of threads.agents) action('new:' + agent, `New conversation with ${name(agent)}`, () => void start(agent));
     if (typed.trim() && !asking && directory.status === 'live' && directory.value) {
       const people: Option[] = [];
-      for (const { person: p } of contacts(directory.value, 'all', '', '')) {
+      for (const p of directory.value) {
         const place = personPlace(p), s = place && score(typed, p.name, p.slug);
         if (!place || !s) continue;
         const what = p.kind === 'agent' ? 'agent' : p.ownership ? 'member' : 'person', about = (p.card?.summary ?? '').trim();
@@ -289,6 +288,9 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   })();
 
   const flat = groups.flatMap((g) => g.options), count = flat.length;
+  // Whether an answer that could add options is still coming: then neither the empty line nor a count of none is said.
+  const pending = catalogue === 'loading' || threads.status === 'loading' || (searching && found.status === 'loading')
+    || (!asking && !!typed.trim() && (quiet !== typed.trim() || directory.status === 'loading' || [sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading')));
   // The option under the keys: the first until the member moves, then the one they moved to for as long as it is
   // drawn, whatever arrives above it (conversations or what loom found coming in after the menu opened). What was
   // typed changing starts again from the first. cmdk's own picks are not the member's and are not kept.
@@ -318,7 +320,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
             // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
         <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions, people, tickets, projects, knowledge and conversations'}>
-          {!asking && !searching && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && directory.status !== 'loading' && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
+          {!asking && !searching && typed.trim() && !pending && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
           {groups.map((g, i) => (
             <Fragment key={g.group + g.label}>
               {i > 0 && <CommandSeparator />}
@@ -343,7 +345,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
       {searching && found.status === 'live' && !found.rows.length && <p className="board-note">{searchNone}</p>}
       {searching && found.more && <p className="board-note">More match than these; the rest are in Comms.</p>}
       {!searching && !typed.trim() && threads.more && !asking && <p className="board-note">Older conversations are in Comms.</p>}
-      <p role="status" className="sr-only">{count === 1 ? '1 result' : `${count} results`}</p>
+      <p role="status" className="sr-only">{!count && pending ? '' : count === 1 ? '1 result' : `${count} results`}</p>
       {problem && <p role="alert" className="board-problem">{problem}</p>}
       {/* What the panel held before, under the menu and outside cmdk's keys: this conversation's own controls, notifications. */}
       {children}

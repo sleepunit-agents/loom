@@ -3,10 +3,10 @@
  * a moment, and only in the first step. The words typed go to loom as a LIKE pattern (tickets, projects) or as the
  * knowledge search's query; loom answers only with what the member may read. Nothing is kept: a new opening asks
  * again. */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useDataQuery } from '../data/graphql';
 import { memoryQueries } from '../memory/queries';
-import type { Person } from '../pieces/people/model';
+import { contacts, type Person } from '../pieces/people/model';
 
 /** How long the member's typing must rest before the menu asks loom. */
 export const QUIET_MS = 220;
@@ -55,11 +55,19 @@ export function useMenuSearch(words: string) {
   return { tickets, projects, pages };
 }
 
-/** People's directory (memoryPeople, the people brick's read), paused until `on`: nothing at all is asked before. */
+/** People's directory (memoryPeople, the people brick's read), paused until `on`: nothing at all is asked before.
+ * `value` is one card a person (People's grouping), worked out once an answer and kept until the next answer, so
+ * typing and moving the keys only score it. */
 export function useDirectory(on: boolean): { status: 'idle' | 'loading' | 'live' | 'unavailable'; value?: Person[] } {
   const selection = memoryQueries.people();
   const read = useDataQuery<Record<string, unknown>>(selection.query, selection.variables, { pause: !on, keep: true });
+  const data = read.status === 'live' ? read.data : undefined;
+  const people = useMemo(() => {
+    if (!data) return undefined;
+    try { return contacts(selection.decode(data), 'all', '', '').map((g) => g.person); } catch { return null; }
+    // The selection is the same read every time; the answer is what changes.
+  }, [data]);
   if (!on) return { status: 'idle' };
   if (read.status !== 'live') return { status: read.status === 'loading' ? 'loading' : 'unavailable' };
-  try { return { status: 'live', value: selection.decode(read.data ?? {}) }; } catch { return { status: 'unavailable' }; }
+  return people ? { status: 'live', value: people } : { status: 'unavailable' };
 }
