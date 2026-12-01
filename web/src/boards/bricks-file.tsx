@@ -5,7 +5,7 @@
  *
  * - An image is fitted to the brick and opens to its full size in place; pressing it again fits it again. It is
  *   asked for only once it is on screen, and switching sizes asks nothing again.
- * - Markdown is drawn by the chat's own renderer (../pair/reply.tsx), with a reply's restrictions: no raw HTML, no
+ * - Markdown is drawn by the chat's own renderer (../pair/prose.tsx), with a reply's restrictions: no raw HTML, no
  *   images, links only to http(s) and tickets. Past `MARKDOWN_DRAWN_MAX` it is drawn as text instead.
  * - Text and code are drawn as plain text in a `pre`, a line to a span, numbered, wrapping as a patch does, at most
  *   `LINES_DRAWN` lines.

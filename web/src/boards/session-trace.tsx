@@ -109,7 +109,7 @@ const sender = (agent: string) => (agent === 'art' ? 'Art' : agent || 'Agent');
 
 /** One message of the conversation, composed as the chat composes one (pair/transcript.tsx): the asker's on the end
  * side in a filled bubble, the agent's on the start side in a bare one, its words through the chat's own renderer
- * (pair/reply.tsx: markdown with no raw HTML, so markup in an agent's words is shown as text). */
+ * (pair/prose.tsx: markdown with no raw HTML, so markup in an agent's words is shown as text). */
 function Said({ mine, head, words, tone, at, ...rest }: { mine?: boolean; head: string; words: string; tone?: 'destructive'; at?: string | null } & Record<`data-${string}`, string>) {
   const time = said(at ?? null);
   return (
