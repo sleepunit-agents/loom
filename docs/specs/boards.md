@@ -800,11 +800,16 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
   right of the last) does nothing: the board on screen stays, and nothing is sent.
 - **Digging** from a board that already has a dig above it closes that dig and every board above it, then opens the
   new one in its place: the old dig is done. Closed boards stay in the thread's list and can be reopened.
+- **Closing** a board, by anyone, closes every board above it too, so no open board stands above a closed one.
+  A page with one of them on screen goes to the closed board's parent.
 - **Reopening** a dig puts its whole stack back: the board, and every closed board between it and its nearest open
   ancestor, reopen in their places. Whatever dig that ancestor has open now, and every board above it, closes first,
   as a new dig would close it. So with A → B → C closed back to A, and A now holding a dig D, reopening C closes D
   and reopens B and C above A. Reopening a line of work reopens it alone, on the ground floor, right of the others.
-  A board whose line of work is closed reopens with that line of work under it, by the same rule.
+  A board whose line of work is closed reopens with that line of work under it, by the same rule. A board reopened
+  after its purpose ended stays open, and so does any ancestor reopened with it: loom closes a board when its purpose
+  ends, at that moment, and never because a reopened board's purpose is already over. Closing it again is the member's
+  or the agent's.
 - **Something new** is a new line of work: it opens on the ground floor, right of the others, whatever floor the
   member or the agent was on. The agent decides which by one question: is this a closer look at what is on screen
   (dig), or a different thing (line of work)?
@@ -817,7 +822,8 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
 the pull request is merged or closed), a session (ends when it ends), or a question or approval (ends when answered).
 A board opened to show something has no purpose and stays until the member or the agent closes it, whatever it
 shows: a board showing a pull request is not a board reviewing it. When a purpose ends, loom closes that board and
-every board above it, recorded as loom's close. Whose view moves: only a member whose page has one of those boards on
+every board above it, recorded as loom's close, unless the member no longer may read that record, in which case it
+leaves the board open and says nothing. Whose view moves: only a member whose page has one of those boards on
 screen; their page goes to the closed board's parent (a line of work with none goes to its left neighbour, or the
 conversation alone). A page on any other board does not move; the map shows the change. The agent closes a dig it opened when it is done with it, as part of the work, the way
 it files a ticket. A brick for one item already folds away when the item is done where its brick says so (the
@@ -828,24 +834,34 @@ it files a ticket. A brick for one item already folds away when the item is done
 each room a link to its board, with the board's title on hover or focus. Moving between boards slides in that
 direction (none where motion is reduced). The address still names one board.
 
-**What the map says at a glance.** The owner: "lets make sure the map makes it obvious whats moved since I last was
+**What the map says at a glance (the marks).** The owner: "lets make sure the map makes it obvious whats moved since I last was
 there, what needs attention, yada yada". Each room carries, in order of weight, one mark the eye finds first:
 - **Needs you:** a brick on the board is waiting on the member (an approval or question to answer, a flag the agent
   raised for them, a session asking for a word). The strongest mark, the same tone as the page's waiting state.
-- **Moved since you were there:** something on the board changed (a placement, a brick's data the brick flags as new,
-  a session that ended or failed) after the member last had it on screen (`shown_at`). A quieter dot.
+- **Moved since you were there:** the board changed (a placement, a flag, its purpose's record moving: a session
+  that ended or failed, a round filed) after the member last had it on screen, by `visited_at` (below), not
+  `shown_at`, which keeps its meaning (the board the member last sent from). A quieter dot.
 - **Working:** a session or job shown on the board is running.
 - **Done:** the board's purpose is over and loom is about to close it, or it failed: a brief closing mark.
 A column shows the strongest mark of any room in it on its ground-floor room, so a dig that needs the member is seen
-from anywhere on the map. The marks come from what the page already reads for the trail and the bricks' own flags,
-with no new read per room; each mark has words for assistive technology ("needs you", "changed since you were
-here"), never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
+from anywhere on the map. The marks are worked out by loom, not by brick bodies (off-screen bricks hold no reads):
+`boards.list`, the live read the page already holds for the map, returns each open board's mark, computed for the
+member reading it from records they may read and nothing else. Needs you: a placement on the board names an approval
+or question pending for this member, a flag the agent set for them is unseen, or the board's purpose is a session
+asking for them. Working: the board's purpose, or a placement's session, is a running job. Moved: the board's
+`changed_at`, or its purpose record's last change, is after its `visited_at`. A mark the member may not read the
+reason for is not shown. Each mark has words for assistive technology ("needs you", "changed since you were here"),
+never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
 
-**Records.** Two nullable columns, set when a board is opened and never changed; a schema change, on an owner
-approval card:
+**Records.** Three nullable columns (a schema change, on an owner approval card); the first two are set when a
+board is opened and never changed:
 - `boards.parent`: the board it was dug from, or null for a line of work.
 - `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
-  id, `question` or `approval` and its id), or null for a board that shows something.
+  id, `question` or `approval` and its id), or null for a board that shows something. `boards.open` refuses a
+  purpose naming a record the caller may not read, by the same check the record's own brick reads it with.
+- `boards.visited_at`: when the member last had the board on screen. Set by `boards.visit({board})`, which the page
+  sends, quietly, when a board comes on screen; like `boards.seen`, it writes no `board_changes` row and raises no
+  revision. Only the thread's member may send it.
 `boards.open` takes `dig: <board id>`: the board to open above, named by the caller, never taken from what is on
 screen or from `shown_at`. Loom refuses it when that board is closed or not in the thread, and otherwise closes the
 named board's current dig and everything above it, then opens the new board there. Without `dig`, `boards.open`
