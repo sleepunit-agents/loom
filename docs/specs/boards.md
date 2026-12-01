@@ -859,13 +859,17 @@ board is opened and never changed:
 - `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
   id, `question` or `approval` and its id), or null for a board that shows something. `boards.open` refuses a
   purpose naming a record the caller may not read, by the same check the record's own brick reads it with.
-- `boards.visited_at`: when the member last had the board on screen. Set by `boards.visit({board})`, which the page
-  sends, quietly, when a board comes on screen; like `boards.seen`, it writes no `board_changes` row and raises no
-  revision. Only the thread's member may send it.
-`boards.open` takes `dig: <board id>`: the board to open above, named by the caller, never taken from what is on
+- `boards.visited_at`: the last moment the member had the board on screen. Set by `boards.visit({board})`, which the
+  page sends, quietly, when a board comes on screen and again when it leaves the screen (another board, another
+  page, the tab hidden or closed, at most once a minute while it stays on screen), so a change the member watched
+  happen is before it and only a change after they left raises the mark; like `boards.seen`, it writes no
+  `board_changes` row and raises no revision. Only the thread's member may send it.
+`boards.list` returns a board's purpose (its kind and reference), and works out its mark, only when the member
+reading the list may read that record now, checked at each read and for closed boards too; otherwise the board's
+purpose is returned as none and the mark leaves it out. `boards.open` takes `dig: <board id>`: the board to open above, named by the caller, never taken from what is on
 screen or from `shown_at`. Loom refuses it when that board is closed or not in the thread, and otherwise closes the
 named board's current dig and everything above it, then opens the new board there. Without `dig`, `boards.open`
-opens a line of work. It takes `purpose` as above. `boards.list` returns each board's parent and purpose.
+opens a line of work. It takes `purpose` as above. `boards.list` returns each board's parent.
 
 **Limits.** Lines of work open at once: 20, the trail's limit today, so no thread is over it when the map arrives.
 Floors: 4 above the ground floor, a first guess (the owner thinks it may need to be taller); a dig past the fourth
