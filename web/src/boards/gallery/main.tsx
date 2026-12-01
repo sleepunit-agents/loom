@@ -15,7 +15,8 @@ import { bricks, brickView } from '../bricks';
 import { Fetching, Here, Loading, Lost } from '../brick-kit';
 import { layout, type Form } from '../layout';
 import { PlacementFrame } from '../placement';
-import { BridgeReceipt, ThreadHead, ThreadStop, ThreadSwitch } from '../threads';
+import { BridgeReceipt, ThreadHead, ThreadStop } from '../threads';
+import { CommandMenu } from '../command-menu';
 import { SceneContext } from './fake-graphql';
 import { KitSheet } from './kit';
 import { all, groups } from './fixtures';
@@ -175,7 +176,7 @@ function PageShot({ scene }: { scene: PageScene }) {
                   <span className="boards-who"><span className="boards-name">Fern</span><span className="boards-where"><span className="boards-thread-title">Watering the raised beds</span><span role="status">Working</span></span></span>
                 </button>
                 <ThreadStop thread={thread} member="alex" name="Fern" />
-                <ThreadSwitch thread={thread} visit={() => {}}><ThreadHead thread={thread} member="alex" /></ThreadSwitch>
+                <CommandMenu thread={thread} visit={() => {}} place={async () => {}}><ThreadHead thread={thread} member="alex" /></CommandMenu>
               </div>
               <BridgeReceipt thread={thread} agentName={names} />
             </section>
@@ -205,7 +206,7 @@ function ChatOnlyShot({ scene }: { scene: PageScene }) {
                 <span className="boards-face" data-framed="true" style={{ width: 52, height: 52 }} />
                 <span className="boards-who"><span className="boards-name">Fern</span><span className="boards-where"><span className="boards-thread-title">Watering the raised beds</span><span role="status">Here when you need me.</span></span></span>
               </button>
-              <ThreadSwitch thread={thread} visit={() => {}}><ThreadHead thread={thread} member="alex" /></ThreadSwitch>
+              <CommandMenu thread={thread} visit={() => {}} place={async () => {}}><ThreadHead thread={thread} member="alex" /></CommandMenu>
             </div>
             <div className="boards-log">
               <MessageScrollerProvider defaultScrollPosition="end" autoScroll>

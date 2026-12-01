@@ -111,9 +111,9 @@ describe('the control on the page', () => {
     await mount(h(Page, { member: 'sam', thread: 'th:pond', agent: 'art', exists: true }));
     const top = tree!.root.findAll((n) => n.props.className === 'boards-top')[0];
     // The header is the presence and one control; notifications are a line of the panel that control opens.
-    expect(top.findAllByType('button').map((n) => n.props['aria-label'] ?? n.props.className)).toEqual(['boards-presence', 'Conversations']);
+    expect(top.findAllByType('button').map((n) => n.props['aria-label'] ?? n.props.className)).toEqual(['boards-presence', 'Command menu']);
     expect(button('Notifications')).toBeUndefined();
-    await press('Conversations');
+    await press('Command menu');
     expect(button('Notifications')!.props['aria-expanded']).toBe(false);
     expect(dialog()).toBeUndefined();
     expect(b.register).toHaveBeenCalledExactlyOnceWith('/sw.js');

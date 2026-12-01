@@ -13,8 +13,8 @@ const CTRL={ctrlKey:true},SHIFT={shiftKey:true};
 
 describe('the declared list',()=>{
  it('names every shortcut, what it does and its keys, with Control spelled out on a Mac',()=>{
-  expect(SHORTCUTS.map(s=>[s.id,keysOf(s,false)])).toEqual([['launcher','Ctrl+Space'],['launcher-taps','double-tap Shift'],['launcher-alias','Ctrl+Shift+Space'],['switch','Ctrl+`'],['agent-thread','Ctrl+Shift+1…9']]);
-  expect(SHORTCUTS.map(s=>keysOf(s,true))).toEqual(['Control+Space','double-tap Shift','Cmd+Shift+Space','Control+`','Control+Shift+1…9']);
+  expect(SHORTCUTS.map(s=>[s.id,keysOf(s,false)])).toEqual([['command','Ctrl+K'],['launcher','Ctrl+Space'],['launcher-taps','double-tap Shift'],['launcher-alias','Ctrl+Shift+Space'],['switch','Ctrl+`'],['agent-thread','Ctrl+Shift+1…9']]);
+  expect(SHORTCUTS.map(s=>keysOf(s,true))).toEqual(['Control+K','Control+Space','double-tap Shift','Cmd+Shift+Space','Control+`','Control+Shift+1…9']);
   for(const s of SHORTCUTS){expect(s.name).toBeTruthy();expect(s.does).toBeTruthy();}
  });
  it('binds no letter as a modifier and nothing the browser or the system owns',()=>{
@@ -62,6 +62,12 @@ describe('the keys alone',()=>{
   for(const mods of [{},SHIFT,{altKey:true},{metaKey:true},{ctrlKey:true,altKey:true}])expect(down('Space',' ',mods).defaultPrevented).toBe(false);
   expect(toggles).toBe(3);
   expect(down('Space',' ',{ctrlKey:true,repeat:true}).defaultPrevented).toBe(true);expect(toggles).toBe(3);
+ });
+ it('Ctrl+K toggles the launcher, the command menu, as Ctrl+Space does; K alone, Shift+K, Cmd+K and Ctrl+Shift+K are left to type',()=>{
+  expect(down('KeyK','k',CTRL).defaultPrevented).toBe(true);expect(toggles).toBe(1);
+  up('KeyK','k',CTRL);expect(down('KeyK','k',CTRL).stopped).toBe(true);expect(toggles).toBe(2);
+  for(const mods of [{},SHIFT,{metaKey:true},{ctrlKey:true,shiftKey:true},{ctrlKey:true,altKey:true}])expect(down('KeyK','k',mods).defaultPrevented).toBe(false);
+  expect(down('KeyK','k',{ctrlKey:true,repeat:true}).defaultPrevented).toBe(true);expect(toggles).toBe(2);
  });
  it('one tap and release lands on the previous app',()=>{
   hold();expect(tick().defaultPrevented).toBe(true);expect(shown).toEqual({order:['a','b','c','d'],index:1});

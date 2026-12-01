@@ -81,9 +81,10 @@ export function paramsKey(params: Record<string, unknown>): string {
   return JSON.stringify(Object.keys(params).sort().map((k) => [k, params[k]]));
 }
 
-/** What `bricks.catalogue` returns: enough for an agent to choose and fill a brick. */
-export function catalogue() {
-  return bricks.map((b) => ({
+/** What `bricks.catalogue` returns: enough for an agent to choose and fill a brick. For a member who is not a
+ * household owner (`owner: false`), the bricks whose reads answer an owner alone are left out. */
+export function catalogue({ owner = true }: { owner?: boolean } = {}) {
+  return bricks.filter((b) => owner || !b.owners).map((b) => ({
     name: b.name,
     shows: b.shows,
     params: z.toJSONSchema(b.params, { io: 'input' }),

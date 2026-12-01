@@ -5,7 +5,8 @@ import { Operations } from '../operations/index.js';
 import { createDataSchema } from '../data/database.js';
 import { OperationResults } from '../data/operation-results.js';
 import { DataWrites } from '../data/writes.js';
-import { agents, blueprints, boardChanges, boardPlacements, boards, boardThreads, members } from '../data/schema.js';
+import { eq } from 'drizzle-orm';
+import { agents, blueprints, boardChanges, boardPlacements, boards, boardThreads, members, threads } from '../data/schema.js';
 import { CommsMessages } from '../conversations/messages.js';
 import type { Viewer } from '../../policy.js';
 import { bricks } from './bricks.js';
@@ -226,6 +227,34 @@ it('lists every brick for a body and for a member', async () => {
   const f = fixture();
   expect((await f.agent('bricks.catalogue', {})).value.bricks.map((b: { name: string }) => b.name)).toEqual(bricks.map((b) => b.name));
   expect((await f.member('bricks.catalogue', {})).value.bricks.find((b: { name: string }) => b.name === 'trend')).toMatchObject({ name: 'trend', linkKey: null });
+});
+
+it("lists a member only the bricks whose reads may answer them: an owner's bricks to an owner, every brick to a body", async () => {
+  const f = fixture();
+  const names = async (who: typeof f.member) => (await who('bricks.catalogue', {})).value.bricks.map((b: { name: string }) => b.name) as string[];
+  const ownersOnly = bricks.filter((b) => b.owners).map((b) => b.name);
+  expect(ownersOnly.sort()).toEqual(['household', 'secrets', 'sharing']);
+  expect(await names(f.member)).toEqual(bricks.map((b) => b.name).filter((n) => !ownersOnly.includes(n)));
+  expect(await names(f.agent)).toEqual(bricks.map((b) => b.name));
+  f.db.update(members).set({ role: 'owner' }).where(eq(members.id, 'jonathan')).run();
+  expect(await names(f.member)).toEqual(bricks.map((b) => b.name));
+  expect(await names(f.other)).not.toContain('secrets');
+});
+
+it("opens a board for the member by the thread's id; a conversation's id is denied, and a title refused (t-2495's 403)", async () => {
+  const f = fixture();
+  const conversation = f.db.select().from(threads).where(eq(threads.id, 'th:mine')).get()!.conversation;
+  expect(conversation).toMatch(/^cv-/);
+  const subscriptions = { brick: 'subscriptions', params: {} };
+  // What the owner sent on 2026-11-30: the conversation's id where the thread's goes. It names no thread of theirs.
+  expect(await f.member('boards.open', { thread: conversation, title: 'Subscriptions', place: subscriptions })).toMatchObject({ ok: false, code: 'denied', message: 'Permission denied' });
+  expect(await f.member('boards.open', { thread: conversation, place: subscriptions })).toMatchObject({ ok: false, code: 'denied' });
+  expect(await f.member('boards.open', { thread: 'th:mine', title: 'Subscriptions', place: subscriptions })).toMatchObject({ ok: false, code: 'invalid', message: 'A member opens a board by placing one brick.' });
+  // Another member's thread stays theirs.
+  expect(await f.other('boards.open', { thread: 'th:mine', place: subscriptions })).toMatchObject({ ok: false, code: 'denied' });
+  const opened = await f.member('boards.open', { thread: 'th:mine', place: subscriptions });
+  expect(opened).toMatchObject({ ok: true, value: { revision: 1 } });
+  expect(f.db.select().from(boardPlacements).all()).toMatchObject([{ brick: 'subscriptions', params: '{}', placedByKind: 'member', rank: 0 }]);
 });
 
 it('lets either party maximize, tells the agent, and keeps flags to the agent (checks 24, 27, 28)', async () => {
