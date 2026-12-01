@@ -34,6 +34,8 @@ export interface FindingToFile {
   polish?: boolean;
   /** The head the round that found it reviewed; the round being filed's when left out. */
   head?: string;
+  /** The agent of the review job that found it; the round being filed's when left out. */
+  reviewer?: string;
 }
 
 const SEVERITY_WORD = /^(?:critical|major|minor|nit)\b/i;
@@ -143,7 +145,7 @@ export function fileFindingTickets(db: DataDatabase, now: () => string, input: {
         owner: { kind: 'agent', id: change.agent ?? input.asker },
         source: { kind: FINDING_TICKET_SOURCE, id: key },
         ...(parent ? { parent } : {}),
-      }, { kind: 'agent', id: input.reviewer });
+      }, { kind: 'agent', id: finding.reviewer ?? input.reviewer });
       result.filed.push(made.id);
     } catch { result.failed++; }
   }
@@ -187,15 +189,18 @@ export function cutFindings(file: string): string | undefined {
 /** Whether a review request of this change asked that its findings become tickets (`fileFindings`): later rounds of the
  * change and its referee inherit it (handoff.ts, loopFor). */
 export function findingsFiledFor(db: DataDatabase, change: string, asker: string): boolean {
-  // Only the asker's own consent carries over: a request made from the same conversation (its job's conversation) that
-  // asked for filing. Another asker of the same pull request, whose contract and notes are theirs, asks for itself.
-  const asked = db.select({ venue: conversations.venue, place: conversations.place }).from(conversations)
-    .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), sql`instr(${conversations.place}, ${change}) > 0`)).all();
-  return asked.some(cv => {
+  // Only the asker's own consent carries over: its latest request of this change made from the same conversation (its
+  // job's conversation). Another asker of the same pull request, whose contract and notes are theirs, asks for itself;
+  // and a request of this asker that said `fileFindings: false` stops the carrying until one asks again.
+  const asked = db.select({ venue: conversations.venue, place: conversations.place, startedAt: conversations.startedAt }).from(conversations)
+    .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), sql`instr(${conversations.place}, ${change}) > 0`))
+    .orderBy(conversations.startedAt, sql`rowid`).all();
+  const own = asked.filter(cv => {
     const request = reviewRequest(cv);
-    if (request?.target?.change !== change || request.loop?.fileFindings !== true) return false;
-    return db.select({ conversation: jobs.conversation }).from(jobs).where(eq(jobs.id, request.parent)).get()?.conversation === asker;
+    return request?.target?.change === change && request.loop?.seat === 1
+      && db.select({ conversation: jobs.conversation }).from(jobs).where(eq(jobs.id, request.parent)).get()?.conversation === asker;
   });
+  return reviewRequest(own.at(-1) ?? { venue: '', place: '' })?.loop?.fileFindings === true;
 }
 
 export interface GivenFinding { n: number; step: number; family: string | null; line: string }

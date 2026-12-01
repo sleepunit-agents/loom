@@ -2333,17 +2333,22 @@ session may merge. Each rule, and why it is so:
 - **Findings that do not block become tickets (t-2505).** The reviewer is QA: what
   it finds is not dropped because it does not stop the merge. It is asked for: a
   request with `fileFindings: true` (a pull request's only; a commit's is refused)
-  turns it on for that round, and every later round and referee of the same pull
-  request inherit it (the loop record carries `fileFindings`). The findings' words
-  then become tickets readable by the change's project members, so a request whose
-  contract or notes hold anything they may not read leaves it out; the house
-  practice is to ask for it. Whether a finding may be filed is its own round's:
-  only a finding produced by a step whose request asked is filed, and the round's
-  words count those left unfiled because their round did not ask (a referee asking
-  first publishes nothing of the rounds before it). A review step files once its
+  turns it on for that round. Within one asking conversation it carries on: a later
+  request of the same pull request from that conversation, a referee included, that
+  leaves `fileFindings` out takes the conversation's latest word on it (the loop
+  record carries `fileFindings`); a request from another conversation asks for
+  itself. A request that says `fileFindings: false` files nothing for that round and
+  stops the carrying until one says true again. The findings' words then become
+  tickets readable by the change's project members, so a request whose contract or
+  notes hold anything they may not read says false; the house practice is to ask
+  for it. A round files only when its own request asked, and then only the findings
+  of steps whose requests asked: a referee's asker who did not ask files nothing,
+  and a referee asking first publishes nothing of the rounds before it, the round's
+  words counting those left unfiled because their round did not ask. A review step files once its
   outcome is known: when its last seat is filed and every seat said CLEAR, a ticket
-  for each MINOR and NIT finding of all its seats, once each; a step with a BLOCKING
-  seat files none. When a referee rules SHIP, a ticket for each finding it ruled
+  for each MINOR and NIT finding of all its seats, once each, read from that step's
+  own rounds (so a later step filed CLEAR first takes nothing from it), the seat
+  filing now quoted whole; a step with a BLOCKING seat files none. When a referee rules SHIP, a ticket for each finding it ruled
   POLISH and each MINOR or NIT it did not rule WRONG or MUST-FIX, numbered as in the
   findings file the referee was given (read from its sealed handoff, never rebuilt:
   when loom can no longer read it, nothing is filed and the round says to file them
@@ -2355,7 +2360,8 @@ session may merge. Each rule, and why it is so:
   A BLOCKING round files none: its findings are the author's to fix in the loop.
   Each ticket is a bug, P3, in the change's project, under the first ticket the
   review was asked for, in the order it named them (or one the change is linked
-  to), made by the agent that reviewed and owned by the change's agent (the agent
+  to), made by the agent of the review job that found it (on a SHIP, the
+  finding's own round's, never the referee's) and owned by the change's agent (the agent
   that asked when loom attributes the change to none). Its title is the finding's
   words; its description quotes the finding and says the pull request, the reviewed
   head, the step and reviewer, the severity and whether the change introduced it.

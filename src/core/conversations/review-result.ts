@@ -431,6 +431,23 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
 /** The CRITICAL and MAJOR findings a referee's file left out, as loom named them in the file it sealed in the referee's
  * handoff (review-brief.ts, unseenBlocking); undefined when it left none out, or the handoff is one from before the
  * file (its findings inline, never cut); null when loom can no longer read the handoff. */
+/** The finding lines of a review step's other filed seats (their sealed `openFindings`), with who reviewed them. A seat
+ * whose lines loom no longer holds gives none. */
+async function stepSeatLines(service:CommsMessages,change:string,step:number,except:string):Promise<{family:string|null;lines:string[]}[]>{
+  const rows=service.db.select({job:changeReviewRounds.job,family:changeReviewRounds.family,openFindings:changeReviewRounds.openFindings,completedAt:changeReviewRounds.completedAt})
+    .from(changeReviewRounds).where(and(eq(changeReviewRounds.change,change),eq(changeReviewRounds.kind,'review'),eq(changeReviewRounds.step,step))).all();
+  const seats:{family:string|null;lines:string[]}[]=[];
+  for(const row of rows){
+    if(row.job===except||row.completedAt===null||!row.openFindings)continue;
+    const sealed=handoffEnvelope(row.openFindings);
+    if(!sealed||Date.parse(sealed.keepUntil)<=Date.parse(service.now()))continue;
+    try{
+      const parsed:unknown=JSON.parse(await service.key.open(Buffer.from(sealed.cipher,'base64')));
+      seats.push({family:row.family,lines:Array.isArray(parsed)?parsed.filter((line):line is string=>typeof line==='string'):[]});
+    }catch{/* A seat loom cannot open gives none. */}
+  }
+  return seats;
+}
 /** The findings file of a referee as it was given, from its own sealed handoff: null when loom can no longer read it,
  * undefined when its handoff holds no file. */
 async function refereeGiven(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
@@ -540,16 +557,21 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     const stepNow=loop&&steps?steps.find(one=>one.step===loop.step):undefined;
     const clearStep=!referee&&ending.verdict==='CLEAR'&&stepNow?.outcome==='CLEAR'&&!stepNow.pending;
     // Nothing at all when no request of the change asked: its findings stay sealed, and nothing is said of them.
-    const asked=target.change&&loop&&(clearStep||ending.verdict==='SHIP'&&referee&&unseen===undefined)?stepsAsked(db,target.change):undefined;
-    if(target.change&&loop&&answer!==undefined&&asked&&[...asked.values()].includes(true)){
+    // The round's own request must have asked (directly, or carried on in its conversation: handoff.ts, loopFor), and
+    // then each finding's own round too: a referee's asker who did not ask files nobody's findings.
+    const asked=target.change&&loop?.fileFindings&&(clearStep||ending.verdict==='SHIP'&&referee&&unseen===undefined)?stepsAsked(db,target.change):undefined;
+    if(target.change&&loop&&answer!==undefined&&asked){
       try{
         const headOf=new Map((steps??[]).map(one=>[one.step,one.head] as const));
+        // Who reviewed each step: the agent of its review job, credited with its findings' tickets.
+        const reviewerOf=new Map(db.select({step:changeReviewRounds.step,agent:jobs.agent}).from(changeReviewRounds).innerJoin(jobs,eq(jobs.id,changeReviewRounds.job))
+          .where(and(eq(changeReviewRounds.change,target.change),eq(changeReviewRounds.kind,'review'))).all().flatMap(row=>row.step===null?[]:[[row.step,row.agent] as const]));
         let findings:FindingToFile[]|undefined,unasked=0,cut:string|undefined;
         const eligible=(line:string,step:number,family:string|null,polish:boolean):FindingToFile[]=>{
           const severity=findingLines(line)[0]?.severity;
           if(!severity)return [];
           if(asked.get(step)!==true){unasked++;return [];}
-          return [{line,severity,step,family,...(polish?{polish:true}:{}),...(headOf.has(step)?{head:headOf.get(step)}:{})}];
+          return [{line,severity,step,family,...(polish?{polish:true}:{}),...(headOf.has(step)?{head:headOf.get(step)}:{}),...(reviewerOf.has(step)?{reviewer:reviewerOf.get(step)}:{})}];
         };
         if(referee){
           // The numbered list the referee ruled on, as it was given: never rebuilt from what loom holds now, which can
@@ -565,12 +587,13 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
           }):undefined;
         }
         else{
-          // Every seat of the step: the others as loom holds them, this one as it files now.
-          const held=(await heldFindings(db,service.key,target.change,service.now(),undefined,{job:job.id,family:kept.family,lines:(lines??[]).map(one=>one.line)})).findings;
-          findings=held.filter(h=>h.step===loop.step).flatMap(h=>{
-            const severity=findingLines(h.line)[0]?.severity;
-            return severity==='minor'||severity==='nit'?eligible(h.line,h.step,h.family,false):[];
-          });
+          // Every seat of this step, read from the step's own rounds (never from what loom holds since the last CLEAR,
+          // which a later step filed first can have passed): the others as filed, this one as it files now, its whole lines.
+          const seats=await stepSeatLines(service,target.change,loop.step,job.id);
+          findings=[...seats,{family:kept.family,lines:(lines??[]).map(one=>one.full??one.line)}].flatMap(seat=>seat.lines.flatMap(line=>{
+            const severity=findingLines(line)[0]?.severity;
+            return severity==='minor'||severity==='nit'?eligible(line,loop.step,seat.family,false):[];
+          }));
         }
         ticketWords=findings===undefined?FINDINGS_UNFILED
           :findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,asker:cv.agent,conversation:cv.id,findings}),{unasked,...(cut?{cut}:{})})||undefined;

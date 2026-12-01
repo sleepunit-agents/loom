@@ -1608,7 +1608,9 @@ it('files a ticket for each MINOR and NIT finding of a CLEAR round, once a findi
 
 it('files a ticket for each finding a referee ruled POLISH when it rules SHIP, and none for one it ruled WRONG (t-2505)',async()=>{
  const f=await fixture();
- await round(f,{fileFindings:true},blocking(2),'r1');
+ const first=await round(f,{fileFindings:true},blocking(2),'r1');
+ // Step 1 was reviewed by another agent's job: its findings' tickets are that agent's, not the referee's.
+ f.db.update(s.jobs).set({agent:'mark'}).where(eq(s.jobs.id,first.assignment.id)).run();
  f.push();
  await round(f,{},elsewhere(2,0,' again'),'r2');
  // Runs past the list, backwards or out of it name nothing more: loom rules on the four findings it gave.
@@ -1622,6 +1624,7 @@ it('files a ticket for each finding a referee ruled POLISH when it rules SHIP, a
  // The head of the round that found it, not the referee's.
  expect(filed[0].description).toContain('- Reviewed head: '+heads[0]);
  expect(filed[1].description).toContain('- Reviewed head: '+heads[1]);
+ expect(filed.map(t=>t.createdBy)).toEqual(['mark','art']);
  expect(ref.words).toContain(`Loom filed tickets for the findings that do not block: ${filed.map(t=>t.id).join(', ')}.`);
 });
 
@@ -1701,4 +1704,72 @@ it('files nothing for a two-seat step when one seat is BLOCKING, whatever the ot
  expect(ended.ticketsBetween).toBe(0);
  expect(findingTickets(f)).toEqual([]);
  expect(ended.secondWords).not.toContain('Loom filed');
+});
+
+it('files nothing on a SHIP the referee\'s asker did not ask for, whoever asked before (t-2505)',async()=>{
+ const f=await fixture();
+ await round(f,{fileFindings:true},blocking(2),'r1');
+ f.push();
+ await round(f,{},elsewhere(2,0,' again'),'r2');
+ // The owner's thread, which never asked, asks for the referee.
+ const asked=await f.ownerAsk({},'ref-owner');
+ expect(asked.status).toBe(200);
+ const receipt=(await asked.json()).value as {conversation:string;kind:string};
+ expect(receipt.kind).toBe('referee');
+ f.clock.advance(60_000);f.alive();
+ const job=await f.next('ref-owner-poll');
+ await f.runtime('reviewFindings',{job:job.id},'ref-owner-findings');
+ await runBody(f,job,'- F1: POLISH, the rounding is invisible.\n- F3, F4: POLISH, the same.\nVERDICT: SHIP');
+ await f.runtime('finish',{job:job.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:f.head(),before:'d'.repeat(64),after:'d'.repeat(64)}},'ref-owner-end');
+ await vi.waitFor(()=>expect(mailed(f,receipt.conversation,f.thread.conversation)).toHaveLength(1));
+ expect(findingTickets(f)).toEqual([]);
+ expect(await opened(f,receipt.conversation,f.thread.conversation)).not.toContain('ticket');
+});
+
+it('takes `fileFindings: false` as an opt-out for that request and what follows it in the conversation (t-2505)',async()=>{
+ const f=await fixture();
+ await round(f,{fileFindings:true},blocking(1),'r1');
+ f.push();
+ const two=await round(f,{fileFindings:false},'- MINOR src/pump.ts:4 — The log line says the rate twice.\nVERDICT: CLEAR','r2');
+ expect(findingTickets(f)).toEqual([]);
+ expect(two.words).not.toContain('ticket');
+ f.push();
+ // Left out after a false, it stays off: the conversation's latest word was false.
+ await round(f,{},'- MINOR src/valve.ts:2 — A comment spells valve as vlave.\nVERDICT: CLEAR','r3');
+ expect(findingTickets(f)).toEqual([]);
+ f.push();
+ // Asked again, it is on.
+ await round(f,{fileFindings:true},'- NIT src/valve.ts:3 — Two blank lines.\nVERDICT: CLEAR','r4');
+ expect(findingTickets(f).map(t=>t.title)).toEqual(['Two blank lines.']);
+});
+
+it('files a step\'s findings when a later step was filed CLEAR first, and quotes the whole of a long finding (t-2505)',async()=>{
+ const f=await fixture(),older=f.head();
+ // The build session asks step 1, for tickets; the owner's thread asks step 2 at a newer head, before step 1 ends.
+ const firstRequest=await f.ask({fileFindings:true},'overlap-older');
+ expect(firstRequest.status,await firstRequest.clone().text()).toBe(200);
+ const firstCv=(await firstRequest.json()).value.conversation;
+ const newer=f.push();
+ const asked=await f.ask({},'overlap-newer',mergeCaller(f,'owner-thread'));
+ expect(asked.status,await asked.clone().text()).toBe(200);
+ const secondCv=(await asked.json()).value.conversation;
+ f.db.update(s.jobs).set({state:'done',endedAt:f.now()}).where(eq(s.jobs.id,'job')).run();
+ f.clock.advance(60_000);f.alive();
+ const assignments=[await f.next('overlap-poll-1'),await f.next('overlap-poll-2')];
+ const first=assignments.find(a=>a?.conversation===firstCv),second=assignments.find(a=>a?.conversation===secondCv);
+ const row=(job:string)=>f.db.select().from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,job)).get();
+ // The later step is filed CLEAR first.
+ await runBody(f,second,'No findings.\nVERDICT: CLEAR');
+ await f.runtime('finish',{job:second.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:newer,before:'d'.repeat(64),after:'d'.repeat(64)}},'overlap-end-2');
+ await vi.waitFor(()=>expect(row(second.id)?.completedAt).toBeTruthy());
+ const long='- MINOR src/pump.ts:4 — The log line says the rate twice'+', and again'.repeat(60)+'.';
+ await runBody(f,first,long+'\nVERDICT: CLEAR');
+ await f.runtime('finish',{job:first.id,exitCode:0,logTail:'',exitBy:'body',reviewTree:{head:older,before:'d'.repeat(64),after:'d'.repeat(64)}},'overlap-end-1');
+ await vi.waitFor(()=>expect(row(first.id)?.completedAt).toBeTruthy());
+ const filed=findingTickets(f);
+ expect(filed).toHaveLength(1);
+ // The whole line, not loom's cut of it at 400 characters.
+ expect(long.length).toBeGreaterThan(400);
+ expect(filed[0].description).toContain('> '+long);
+ expect(filed[0].description).not.toContain('[cut by loom]');
 });
