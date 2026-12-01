@@ -34,6 +34,12 @@ function windowFilter(args:Range, conversation:SQL<string|null>) {
   if (from && to && from >= to) throw new Error('from must precede to');
   return and(from ? sql`julianday(${jobs.queuedAt}) >= julianday(${from})` : undefined,
     to ? sql`julianday(${jobs.queuedAt}) < julianday(${to})` : undefined,
+    // The same period as a range of the column itself, a little wider, so it is read through jobs_queued_at_idx and
+    // not the whole table (t-2474). A stored time is to the second or to the millisecond (schema.ts, utc): only its
+    // first 19 characters, to the second, sort as times do, so the range is whole seconds and julianday above
+    // keeps the period exact. A year outside 0000-9999 has another form and gets no range.
+    from && /^\d{4}-/.test(from) ? sql`${jobs.queuedAt} >= ${from.slice(0, 19)}` : undefined,
+    to && /^\d{4}-/.test(to) ? sql`${jobs.queuedAt} <= ${to.slice(0, 19) + '~'}` : undefined,
     args.conversation === null ? isNull(conversation) : args.conversation !== undefined ? eq(conversation,args.conversation) : undefined);
 }
 

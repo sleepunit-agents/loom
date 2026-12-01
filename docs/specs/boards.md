@@ -1450,11 +1450,11 @@ words, reasoning, tool steps and report), a member who sent it a note, and loom 
 apart from the next. Every message says who and when. A note a member sends with "Note to this session"
 (`conversation.sessionNote`) is that member's message, "Note from <member>", on the asker's side, its words as sent
 (t-2490). It is attributed by one link alone: as loom writes the note's step it records on the step the note's inbox
-item (`job_trace.note_item`, schema 62), in the same transaction, and no door a body reaches writes that column. The
+item (`job_trace.note_item`, schema 63), in the same transaction, and no door a body reaches writes that column. The
 read (`sessionTrace.noteFrom`) names the sender from that item, the server's own record, and only while the item is
 still a member's note to this conversation under the receipt the step was written with; one keyed read of at most a
 page of items. No step is attributed to anybody by what it holds: a step under a `session-note:` receipt with no bound
-item (every step kept before schema 62, and any a body wrote before the body's door began refusing that receipt), a
+item (every step kept before schema 63, and any a body wrote before the body's door began refusing that receipt), a
 step whose item is gone, and the body program's own lines (tool `Session`: that the job started fresh, that its session
 was not kept, that its words were cut off) are drawn as the tool steps they are stored as, under no sender's name. A
 genuine note's step that the retention sweep deletes takes its link with it, so a legacy step reusing its receipt is

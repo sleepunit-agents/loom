@@ -555,6 +555,9 @@ export const inbox = sqliteTable('inbox', {
   uniqueIndex('inbox_sequence_unique').on(t.conversation, t.seq).where(sql`${t.conversation} is not null`),
   index('inbox_to_kind_to_state_at_idx').on(t.toKind, t.to, t.state, t.at),
   index('inbox_conversation_seq_idx').on(t.conversation, t.seq),
+  // The rows still holding words, by source (schema 62): the sweep's timer reads them after every write
+  // (conversations/lifetime.ts), and they are few beside the rows whose words are gone.
+  index('inbox_words_source_idx').on(t.source).where(sql`${t.words} is not null`),
 ]);
 
 /** The things an inbox item is about. */
@@ -650,6 +653,10 @@ export const messages = sqliteTable('messages', {
   check('messages_card_state_choice', sql`${t.cardState} in ('running', 'done', 'failed')`),
   uniqueIndex('messages_client_id_unique').on(t.thread, t.sender, t.clientId).where(sql`${t.clientId} is not null`),
   index('messages_keep_until_idx').on(t.keepUntil),
+  // The earliest a message's words are due to go, read by the sweep's timer after every write (conversations/
+  // lifetime.ts): only the rows still holding words, which are few beside the rest (schema 62).
+  index('messages_words_at_idx').on(t.at).where(sql`${t.words} is not null`),
+  index('messages_words_keep_until_idx').on(t.keepUntil).where(sql`${t.words} is not null`),
 ]);
 
 /** Tasks, pull requests and notes mentioned in a thread. */
@@ -929,7 +936,10 @@ export const changes = sqliteTable('changes', {
   check('changes_checks_choice', sql`${t.checks} in ('passing', 'failing', 'running', 'none')`),
   check('changes_review_choice', sql`${t.review} in ('approved', 'changes_requested', 'required', 'not_required')`),
   check('changes_mergeable_choice', sql`${t.mergeable} in ('yes', 'no', 'unknown')`),
-  check('changes_waiting_on_choice', sql`${t.waitingOn} in ('you', 'agent', 'ci', 'reviewer', 'author', 'done')`),
+  check('changes_waiting_on_choice', sql`${t.waitingOn} in ('you', 'agent', 'ci', 'reviewer', 'author', 'done')`),  // The catch-up's numbers count pull requests opened or closed since a time (catchup-numbers.ts): each half of that
+  // OR reads its own index, so a short period reads its few rows, not the table.
+  index('changes_opened_at_idx').on(t.openedAt),
+  index('changes_closed_at_idx').on(t.closedAt),
 ]);
 
 /** Checks that are failing or still running on a change. */
@@ -1161,6 +1171,8 @@ export const jobs = sqliteTable('jobs', {
   index('jobs_limited_idx').on(t.limitedUntil).where(sql`${t.limitedUntil} is not null`),
   // Placement counts the starts on each account since its last reading (runtime/placement.ts, recentStarts; schema 58).
   index('jobs_account_claimed_idx').on(t.account, t.claimedAt).where(sql`${t.account} is not null`),
+  // The usage reads' period (runtime/job-usage-queries.ts, windowFilter) is a range of this column (schema 62).
+  index('jobs_queued_at_idx').on(t.queuedAt),
 ]);
 
 /** Counts for one attempt. An absent counter is unknown, including for jobs with no report. */
@@ -2323,7 +2335,9 @@ export const conversationSessions = sqliteTable('conversation_sessions', {
   files: blob('files', { mode: 'buffer' }).notNull(),
   bytes: integer('bytes').notNull(),
   startedAt: text('started_at').notNull(),
-}, t => [primaryKey({ columns: [t.conversation, t.harness] }), check('conversation_sessions_started_at_utc', utc(t.startedAt))]);
+}, t => [primaryKey({ columns: [t.conversation, t.harness] }), check('conversation_sessions_started_at_utc', utc(t.startedAt)),
+  // The sweep's timer reads the oldest session after every write (conversations/lifetime.ts) (schema 62).
+  index('conversation_sessions_started_at_idx').on(t.startedAt)]);
 export const bridgeRawEvents = sqliteTable('bridge_raw_events', {
   connection: text('connection').notNull().references(() => bridgeConnections.id),
   id: text('id').notNull(),
@@ -2620,9 +2634,9 @@ export const jobTrace = sqliteTable('job_trace', {
   // What the step is (schema 55): a tool call or its result, the agent's own words between them, or its reasoning
   // where the harness gives it readably. Every step before schema 55 is a tool step (core/conversations/job-trace.ts).
   kind: text('kind', { enum: ['tool', 'words', 'reasoning'] }).notNull().default('tool'),
-  // The inbox item of the note sent to the session that this step delivers (schema 62): written by
+  // The inbox item of the note sent to the session that this step delivers (schema 63): written by
   // `conversation.sessionNote` alone, in the transaction that writes the item, and by no door a body reaches. It is
-  // how the page shows a note as its sender's message; a step without one, every step before schema 62 included, is
+  // how the page shows a note as its sender's message; a step without one, every step before schema 63 included, is
   // attributed to nobody (core/conversations/job-trace.ts).
   noteItem: text('note_item'),
 }, t => [
@@ -2633,6 +2647,8 @@ export const jobTrace = sqliteTable('job_trace', {
   check('job_trace_kind_choice', sql`${t.kind} in ('tool', 'words', 'reasoning')`),
   uniqueIndex('job_trace_client_id_unique').on(t.conversation, t.clientId),
   index('job_trace_keep_until_idx').on(t.keepUntil),
+  // The oldest step, which the sweep's timer reads after every write (nextJobTraceExpiry) (schema 62).
+  index('job_trace_at_idx').on(t.at),
 ]);
 
 /** The tickets a handed-off session was said to be for (docs/specs/boards.md, "Sessions"): one row for each ticket

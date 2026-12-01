@@ -101,6 +101,30 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('adds schema 62\'s indexes, among them when each pull request kept before opened and closed, and keeps every row', () => {
+    const old = household(61);
+    old.function('loom_now', () => at);
+    const head = 'a'.repeat(40), closed = '2026-11-16T00:00:00.000Z';
+    for (const [number, state, closedAt] of [[3, 'open', null], [4, 'merged', closed], [5, 'closed', closed]] as const)
+      old.prepare(`INSERT INTO changes(id,repository,number,title,body,url,state,draft,author_login,branch,head_commit,base_branch,checks,review,mergeable,waiting_on,opened_at,updated_at,closed_at)
+        VALUES (?,'acme/app',?,'Pump','',?,?,0,'art-bot','art/t1',?,'next','passing','not_required','unknown','agent',?,?,?)`)
+        .run(`github:acme/app#${number}`, number, `https://github.com/acme/app/pull/${number}`, state, head, at, closedAt ?? at, closedAt);
+    const before = old.prepare('SELECT * FROM changes ORDER BY id').all();
+    applyUpgrades(old, 61, () => at, 62);
+    expect(old.prepare('SELECT * FROM changes ORDER BY id').all()).toEqual(before);
+    const indexes = old.prepare(`SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (${Array(8).fill('?').join(',')}) ORDER BY name`)
+      .all('changes_opened_at_idx', 'changes_closed_at_idx', 'jobs_queued_at_idx', 'job_trace_at_idx', 'messages_words_at_idx', 'messages_words_keep_until_idx',
+        'inbox_words_source_idx', 'conversation_sessions_started_at_idx') as { name: string }[];
+    expect(indexes).toHaveLength(8);
+    const plan = (old.prepare('EXPLAIN QUERY PLAN SELECT count(*) FROM changes WHERE opened_at >= ? OR closed_at >= ?').all(closed, closed) as { detail: string }[]).map(row => row.detail).join('\n');
+    expect(plan).toMatch(/changes_opened_at_idx/);
+    expect(plan).toMatch(/changes_closed_at_idx/);
+    expect(old.prepare('SELECT count(*) AS n FROM changes WHERE opened_at >= ? OR closed_at >= ?').get(closed, closed)).toEqual({ n: 2 });
+    const pinned = open(); pinned.exec(shipped(62));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('backfills automatic decider provenance once while retaining owner answers and all denials', () => {
     const old=household(59);old.function('loom_now',()=>at);
     old.exec(`INSERT INTO members(id,role,joined_at) VALUES ('owner','owner','${at}');
@@ -225,8 +249,8 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
-  it('binds no step kept before schema 62 to a note, so none is attributed to anybody, and keeps the rest of its row', () => {
-    const old = household(61);
+  it('binds no step kept before schema 63 to a note, so none is attributed to anybody, and keeps the rest of its row', () => {
+    const old = household(62);
     old.function('loom_now', () => at);
     old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
       INSERT INTO conversations(id,agent,venue,place,label,started_at,last_at,turn_count) VALUES ('cv-child','art','handoff','["codex-review","job-parent"]','Child','${at}','${at}',0);
@@ -236,11 +260,11 @@ describe('upgrading a household database', () => {
       INSERT INTO job_trace(conversation,seq,job,at,tool,card_state,client_id,words,keep_until,kind) VALUES
         ('cv-child',1,'job-child','${at}','Session note','done','job-child:session-note:n',x'00','${at}','tool'),
         ('cv-child',2,'job-child','${at}','Words','done','job-child:say.1',x'01','${at}','words')`);
-    applyUpgrades(old, 61, () => at, 62);
+    applyUpgrades(old, 62, () => at, 63);
     expect(old.prepare('SELECT seq,tool,card_state,client_id,hex(words) AS words,kind,note_item FROM job_trace ORDER BY seq').all()).toEqual([
       { seq: 1, tool: 'Session note', card_state: 'done', client_id: 'job-child:session-note:n', words: '00', kind: 'tool', note_item: null },
       { seq: 2, tool: 'Words', card_state: 'done', client_id: 'job-child:say.1', words: '01', kind: 'words', note_item: null }]);
-    const pinned = open(); pinned.exec(shipped(62));
+    const pinned = open(); pinned.exec(shipped(63));
     expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });

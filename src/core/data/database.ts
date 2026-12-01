@@ -546,8 +546,20 @@ const upgrades: readonly (readonly string[])[] = [
     models text NOT NULL,
     CONSTRAINT "model_ranking_orders_models_array" CHECK(json_valid("model_ranking_orders"."models") and json_type("model_ranking_orders"."models") = 'array')
   )`],
+  // 62: indexes for reads that read whole tables. The catch-up's numbers (catchup-numbers.ts) count pull requests
+  // opened or closed since a time; the usage reads (runtime/job-usage-queries.ts) take a period of jobs; and the
+  // sweep's timer (conversations/lifetime.ts), which runs after every write, reads the earliest words still held in
+  // messages, the inbox, the work trace and the harness sessions. No row changes (t-2488, t-2474).
+  ['CREATE INDEX `changes_opened_at_idx` ON `changes` (`opened_at`);',
+   'CREATE INDEX `changes_closed_at_idx` ON `changes` (`closed_at`);',
+   'CREATE INDEX `jobs_queued_at_idx` ON `jobs` (`queued_at`);',
+   'CREATE INDEX `job_trace_at_idx` ON `job_trace` (`at`);',
+   'CREATE INDEX `messages_words_at_idx` ON `messages` (`at`) WHERE "messages"."words" is not null;',
+   'CREATE INDEX `messages_words_keep_until_idx` ON `messages` (`keep_until`) WHERE "messages"."words" is not null;',
+   'CREATE INDEX `inbox_words_source_idx` ON `inbox` (`source`) WHERE "inbox"."words" is not null;',
+   'CREATE INDEX `conversation_sessions_started_at_idx` ON `conversation_sessions` (`started_at`);'],
 
-  // 62: the note a trace step delivers, bound when loom writes it (conversation.sessionNote). Every step kept before
+  // 63: the note a trace step delivers, bound when loom writes it (conversation.sessionNote). Every step kept before
   // has none, so none is attributed to anybody.
   [`ALTER TABLE job_trace ADD COLUMN note_item text`],
 ];

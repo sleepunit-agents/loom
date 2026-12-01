@@ -36,6 +36,7 @@
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
 import { conversationSessions, deletedThreads } from '../data/schema.js';
+import { earliest } from '../data/earliest.js';
 import { commsKeepDays } from '../data/comms-days.js';
 import { ageCutoff } from './retention.js';
 import { SESSION_BYTES, SESSION_ID, modelFamily } from './session-limit.js';
@@ -127,6 +128,6 @@ export function expireConversationSessions(db: DataDatabase, cutoff: string): nu
 }
 /** When the oldest kept session was started, for the sweep's schedule (lifetime.ts). */
 export function oldestConversationSession(db: DataDatabase): number | undefined {
-  const row = db.select({ at: conversationSessions.startedAt }).from(conversationSessions).orderBy(sql`julianday(${conversationSessions.startedAt})`).get();
-  return row ? Date.parse(row.at) : undefined;
+  // Through conversation_sessions_started_at_idx: a session row carries its files, so reading the table is reading them.
+  return earliest(db, conversationSessions, conversationSessions.startedAt);
 }

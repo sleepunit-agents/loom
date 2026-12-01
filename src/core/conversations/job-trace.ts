@@ -102,8 +102,11 @@ export function expireJobTrace(db: DataDatabase, at: string): number {
 
 /** When the sweep is next needed for a step, for the one timer that runs it (lifetime.ts). */
 export function nextJobTraceExpiry(db: DataDatabase): number | undefined {
-  const oldest = db.select({ at: min(jobTrace.at), until: min(jobTrace.keepUntil) }).from(jobTrace).get();
-  const next = oldest?.at ? traceDeadline({ at: oldest.at, keepUntil: oldest.until }) : NaN;
+  // Two statements, so each min is one step down its own index (job_trace_at_idx, job_trace_keep_until_idx); the two
+  // in one statement read the whole table, and this runs after every write (lifetime.ts; t-2474).
+  const at = db.select({ at: min(jobTrace.at) }).from(jobTrace).get()?.at;
+  const until = db.select({ until: min(jobTrace.keepUntil) }).from(jobTrace).get()?.until ?? null;
+  const next = at ? traceDeadline({ at, keepUntil: until }) : NaN;
   return Number.isFinite(next) ? next : undefined;
 }
 
@@ -183,7 +186,7 @@ export class JobTraceQueries {
    * to the inbox item of a note that member sent to this session (`conversation.sessionNote`). The step must hold
    * that item's id, which no body writes, and the item must still be the server's record of a member's note to this
    * conversation under the very receipt the step was written with. Anything else (a step under a `session-note:`
-   * receipt but no bound item, as every step before schema 62 and any a body wrote; an item that is gone, of another
+   * receipt but no bound item, as every step before schema 63 and any a body wrote; an item that is gone, of another
    * conversation, or not a member's note) is attributed to nobody, and drawn as the tool step it is stored as. One
    * read of at most a page of items, by key. The rows must be ones `steps` gave this viewer. */
   noteSenders(viewer: Viewer, conversation: string, rows: readonly Step[]): Map<number, string> {

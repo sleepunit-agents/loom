@@ -108,3 +108,20 @@ it('is all zeros for a quiet period, nothing for anyone but a member, and refuse
   expect(catchupNumbers(db,{kind:'agent',id:'fern'},since)).toBeNull();
   for(const bad of ['today','2026-11-20','2026-11-20T00:00:00Z'])expect(()=>catchupNumbers(db,sam,bad)).toThrow('UTC timestamp');
 });
+
+it('reads the pull requests of a short period through the opened and closed indexes, never the whole table (schema 62)', ()=>{
+  // Catch the statement catchupNumbers runs over changes, and ask SQLite how it would read it.
+  const statements:string[]=[],prepare=client.prepare.bind(client);
+  client.prepare=((source:string)=>{statements.push(source);return prepare(source);}) as typeof client.prepare;
+  catchupNumbers(db,sam,day(29,0));
+  client.prepare=prepare;
+  const pulls=statements.filter(source=>/from "changes"/.test(source));
+  expect(pulls).toHaveLength(1);
+  // The plan does not depend on the values bound, so every parameter can be the period's start.
+  const params=Array.from({length:(pulls[0].match(/\?/g)??[]).length},()=>day(29,0));
+  const plan=(client.prepare('EXPLAIN QUERY PLAN '+pulls[0]).all(...params) as {detail:string}[]).map(row=>row.detail);
+  expect(plan.join('\n')).toMatch(/MULTI-INDEX OR/);
+  expect(plan.some(detail=>/SEARCH changes USING INDEX changes_opened_at_idx \(opened_at>\?\)/.test(detail))).toBe(true);
+  expect(plan.some(detail=>/SEARCH changes USING INDEX changes_closed_at_idx \(closed_at>\?\)/.test(detail))).toBe(true);
+  expect(plan.filter(detail=>/^SCAN changes\b/.test(detail))).toEqual([]);
+});

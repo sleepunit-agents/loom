@@ -497,6 +497,7 @@ CREATE UNIQUE INDEX `inbox_source_unique` ON `inbox` (`to_kind`,`to`,`source`,`s
 CREATE UNIQUE INDEX `inbox_sequence_unique` ON `inbox` (`conversation`,`seq`) WHERE "inbox"."conversation" is not null;
 CREATE INDEX `inbox_to_kind_to_state_at_idx` ON `inbox` (`to_kind`,`to`,`state`,`at`);
 CREATE INDEX `inbox_conversation_seq_idx` ON `inbox` (`conversation`,`seq`);
+CREATE INDEX `inbox_words_source_idx` ON `inbox` (`source`) WHERE "inbox"."words" is not null;
 CREATE TABLE `inbox_refs` (
 	`item` text NOT NULL,
 	`ref` text NOT NULL,
@@ -589,6 +590,8 @@ CREATE TABLE `messages` (
 
 CREATE UNIQUE INDEX `messages_client_id_unique` ON `messages` (`thread`,`sender`,`client_id`) WHERE "messages"."client_id" is not null;
 CREATE INDEX `messages_keep_until_idx` ON `messages` (`keep_until`);
+CREATE INDEX `messages_words_at_idx` ON `messages` (`at`) WHERE "messages"."words" is not null;
+CREATE INDEX `messages_words_keep_until_idx` ON `messages` (`keep_until`) WHERE "messages"."words" is not null;
 CREATE TABLE `thread_refs` (
 	`thread` text NOT NULL,
 	`ref` text NOT NULL,
@@ -824,6 +827,8 @@ CREATE TABLE `changes` (
 	CONSTRAINT "changes_waiting_on_choice" CHECK("changes"."waiting_on" in ('you', 'agent', 'ci', 'reviewer', 'author', 'done'))
 );
 
+CREATE INDEX `changes_opened_at_idx` ON `changes` (`opened_at`);
+CREATE INDEX `changes_closed_at_idx` ON `changes` (`closed_at`);
 CREATE TABLE `change_checks` (
 	`change` text NOT NULL,
 	`name` text NOT NULL,
@@ -1031,6 +1036,7 @@ CREATE INDEX `jobs_agent_state_idx` ON `jobs` (`agent`,`state`);
 CREATE INDEX `jobs_box_state_idx` ON `jobs` (`box`,`state`);
 CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;
 CREATE INDEX `jobs_account_claimed_idx` ON `jobs` (`account`,`claimed_at`) WHERE "jobs"."account" is not null;
+CREATE INDEX `jobs_queued_at_idx` ON `jobs` (`queued_at`);
 CREATE TABLE `job_needs` (
 	`job` text NOT NULL,
 	`need` text NOT NULL,
@@ -1538,6 +1544,7 @@ CREATE TABLE `job_trace` (
 
 CREATE UNIQUE INDEX `job_trace_client_id_unique` ON `job_trace` (`conversation`,`client_id`);
 CREATE INDEX `job_trace_keep_until_idx` ON `job_trace` (`keep_until`);
+CREATE INDEX `job_trace_at_idx` ON `job_trace` (`at`);
 CREATE TABLE `conversation_tasks` (
 	`conversation` text NOT NULL,
 	`task` text NOT NULL,
@@ -2134,6 +2141,7 @@ CREATE TABLE `conversation_sessions` (
 	CONSTRAINT "conversation_sessions_started_at_utc" CHECK("conversation_sessions"."started_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "conversation_sessions"."started_at") = "conversation_sessions"."started_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "conversation_sessions"."started_at") = "conversation_sessions"."started_at", 0))
 );
 
+CREATE INDEX `conversation_sessions_started_at_idx` ON `conversation_sessions` (`started_at`);
 CREATE TABLE `secret_write_journal` (
 	`id` text PRIMARY KEY NOT NULL,
 	`secret` text NOT NULL,
