@@ -388,6 +388,8 @@ describe('the menu', () => {
     expect(drawn()).toEqual([['Tempo', 'Art art', 'Mira mira']]);
     await typed('mi');
     expect(drawn()).toEqual([['Tempo', 'Tempo mi', 'Mira mira']]);
+    // The count is said in the second step too, as the agents narrow.
+    expect(text(dialog().findAll((n) => n.props.role === 'status' && n.props.className === 'sr-only')[0])).toBe('2 results');
     await key('ArrowDown'); await key('Enter');
     expect(place.mock.calls).toEqual([[{ brick: 'tempo', params: { agent: 'mira' } }]]);
   });

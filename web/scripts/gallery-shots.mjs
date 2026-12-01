@@ -60,6 +60,13 @@ try {
         if (only !== 'bricks') for (const figure of await page.locator('figure[data-shot]').all()) {
           await figure.screenshot({ path: path.join(out, scheme, (await figure.getAttribute('data-shot')) + '.png') }); count++;
         }
+        // A scene that opens a dialog over the whole page is linked, not drawn, on the combined page: each is visited
+        // alone and taken as the viewport, so the dialog and its overlay are in the image.
+        const alone = only === 'bricks' ? [] : await page.locator('a[href^="?scene="]').evaluateAll((links) => links.map((a) => a.getAttribute('href').slice('?scene='.length)));
+        for (const scene of alone) {
+          await open('&scene=' + encodeURIComponent(scene));
+          await page.screenshot({ path: path.join(out, scheme, `page.${scene}.page.png`) }); count++;
+        }
       }
     }
     if (!wanted.length && only !== 'bricks' && only !== 'figures') for (const [sheet, width] of Object.entries(sheetWidths)) {
