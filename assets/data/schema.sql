@@ -498,6 +498,7 @@ CREATE UNIQUE INDEX `inbox_sequence_unique` ON `inbox` (`conversation`,`seq`) WH
 CREATE INDEX `inbox_to_kind_to_state_at_idx` ON `inbox` (`to_kind`,`to`,`state`,`at`);
 CREATE INDEX `inbox_conversation_seq_idx` ON `inbox` (`conversation`,`seq`);
 CREATE INDEX `inbox_words_source_idx` ON `inbox` (`source`) WHERE "inbox"."words" is not null;
+CREATE INDEX `inbox_job_idx` ON `inbox` (`job`);
 CREATE TABLE `inbox_refs` (
 	`item` text NOT NULL,
 	`ref` text NOT NULL,
@@ -1037,6 +1038,7 @@ CREATE INDEX `jobs_box_state_idx` ON `jobs` (`box`,`state`);
 CREATE INDEX `jobs_limited_idx` ON `jobs` (`limited_until`) WHERE "jobs"."limited_until" is not null;
 CREATE INDEX `jobs_account_claimed_idx` ON `jobs` (`account`,`claimed_at`) WHERE "jobs"."account" is not null;
 CREATE INDEX `jobs_queued_at_idx` ON `jobs` (`queued_at`);
+CREATE INDEX `jobs_conversation_idx` ON `jobs` (`conversation`);
 CREATE TABLE `job_needs` (
 	`job` text NOT NULL,
 	`need` text NOT NULL,

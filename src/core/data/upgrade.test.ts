@@ -269,6 +269,25 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('adds schema 64\'s indexes on a conversation\'s jobs and the mail each job took, and keeps every row', () => {
+    const old = household(63);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','#000','#fff','pebble','dot');
+      INSERT INTO conversations(id,agent,venue,place,label,started_at,last_at,turn_count) VALUES ('cv','art','wake','lane','Lane','${at}','${at}',0);
+      INSERT INTO jobs(id,agent,title,state,brief,model,started_by_kind,started_by,house_repository,house_file,house_branch,queued_at,conversation)
+        VALUES ('job','art','Lane','done','','m','agent','art','r','Housefile','next','${at}','cv');
+      INSERT INTO inbox(id,to_kind,"to",conversation,job,source,source_id,from_kind,at,changed_at,state) VALUES ('mail','agent','art','cv','job','trigger','lane:1','schedule','${at}','${at}','done');`);
+    const before = [old.prepare('SELECT * FROM jobs').all(), old.prepare('SELECT * FROM inbox').all()];
+    applyUpgrades(old, 63, () => at, 64);
+    expect([old.prepare('SELECT * FROM jobs').all(), old.prepare('SELECT * FROM inbox').all()]).toEqual(before);
+    const plan = (source: string) => (old.prepare('EXPLAIN QUERY PLAN ' + source).all() as { detail: string }[]).map(row => row.detail).join('\n');
+    expect(plan(`SELECT id FROM jobs WHERE conversation = 'cv'`)).toMatch(/jobs_conversation_idx/);
+    expect(plan(`SELECT id FROM inbox WHERE conversation = 'cv' AND job = 'job' AND source = 'trigger'`)).toMatch(/inbox_job_idx/);
+    const pinned = open(); pinned.exec(shipped(64));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('gives every job that ended before schema 54 no reason for its failure, and keeps the rest of its row', () => {
     const old = household(53);
     old.function('loom_now', () => at);
