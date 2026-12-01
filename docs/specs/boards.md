@@ -603,6 +603,17 @@ ids, making it with `comms.open` if it does not exist.
   reply went back ("Your message by Discord 5 min ago · Art took it up 4 min ago · Reply sent"). It is the desktop's
   `latestBridgeReceipt` (the member's own messages only), read only for such a conversation, at the relaxed pace;
   nothing of the bridge is named but which one, and nothing is linked.
+- **Delivery failed: why, Resend, and a run of failed turns (built 2026-11-30, t-2467, t-2473).** On the most
+  recent message marked "Delivery failed", for the member whose conversation it is, the line says why when loom knows
+  (the failed job's exit stage and failure reason in plain words, e.g. "the agent couldn't start (credentials
+  unavailable)"), whether a resend is likely to help, and offers Resend (`comms.resend` with that failure's job,
+  named `resend:<job>` so a second press runs once; an older failure's Resend is refused as stale). Resend sends the
+  mail that waits again as it is: no new message. A turn that finished without taking its mail counts as failed.
+  While loom is trying again by itself the line says so, on the retried message, and offers nothing. When the failed
+  message is not on the latest page, the line and its Resend sit at the foot of the chat. When the latest turns, three or more, all failed at one stage,
+  a banner in the chat says "Art's last 4 turns failed at mail.", why, and offers Resend and Dismiss stuck mail
+  (`inbox.dismissResult` on each piece, which the conversation's member may do for mail addressed to its agent). Both
+  read `commsDeliveryTrouble`: no words of the conversation.
 - **Threads (built 2026-11-27).** A control beside the presence, and the keys the desktop's launcher had (Ctrl+Space,
   a double tap of Shift; `web/src/shell/shortcuts.ts`), open a list of the member's open threads: Comms' own rows in Comms' order (pinned, then most
   recent; its first fifty), each with its title, its agent, "Working" and "Unread". Arrow keys move, Enter chooses,

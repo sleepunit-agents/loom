@@ -193,6 +193,15 @@ export const usedUp = (failure: JobFailure | undefined): boolean => failure?.rea
 export const failsAgain = (failure: JobFailure | undefined): boolean =>
   !!failure && (failure.reason === 'context-too-large' || failure.reason === 'max-turns' || failure.reason === 'output-limit');
 
+/** A reason that says no more than the stage the body left at, whose own words say it (delivery-trouble.ts): the body's
+ * own check failed, or, at its contact stage, it lost loom. */
+export const onlyItsStage = (failure: JobFailure, contactStage: boolean): boolean =>
+  failure.reason === 'body-error' || (contactStage && failure.reason === 'loom-unreachable');
+/** A reason that may well pass by itself, so that trying again soon may work: loom out of reach, the provider
+ * overloaded, a signal. */
+export const mayPass = (failure: JobFailure | undefined): boolean =>
+  !!failure && (failure.reason === 'loom-unreachable' || failure.reason === 'overloaded' || failure.reason === 'killed');
+
 function clock(at: string, zone: string): string {
   try {
     return new Intl.DateTimeFormat('en-US', { timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(at))
