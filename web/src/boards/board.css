@@ -125,39 +125,19 @@
 .boards-threads-open svg { width: 1rem; height: 1rem; fill: currentColor; }
 .boards-threads-open:is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--foreground); background: var(--wash); outline: 0; }
 @media (pointer: coarse) { .boards-threads-open { width: 2.5rem; height: 2.5rem; margin-right: .6rem; } }
-/* What the panel holds under the list: this conversation, and notifications, each above a hairline. */
-.boards-threads > :is(.boards-thread, .boards-notify-part) { margin-top: .4rem; padding: .55rem .6rem .25rem; border-top: 1px solid var(--surface-edge); }
-.boards-threads .board-line { margin-top: 0; gap: var(--bk-1) var(--bk-2); }
-.boards-threads .board-line + .board-line, .boards-threads .board-confirm { margin-top: var(--bk-2); }
+/* The command menu (./command-menu.tsx) is shadcn's CommandDialog (./ui/command.tsx) at the middle of the page. Under
+   cmdk's list: its notes, then this conversation and notifications, each above a hairline. */
+.boards-command { gap: 0; }
+.boards-command > :is(.board-note, .board-problem) { padding: .45rem .9rem; }
+.boards-command > :is(.boards-thread, .boards-notify-part) { padding: .55rem .9rem .5rem; border-top: 1px solid var(--surface-edge); }
+.boards-command .board-line { margin-top: 0; gap: var(--bk-1) var(--bk-2); }
+.boards-command .board-line + .board-line, .boards-command .board-confirm { margin-top: var(--bk-2); }
 .boards-notify-open { display: inline-flex; align-items: center; gap: .45rem; margin: 0 -.35rem; padding: .2rem .35rem; border-radius: var(--radius-small); font-size: var(--bk-sm); color: var(--muted-foreground); }
 .boards-notify-open:is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--foreground); background: var(--wash); outline: 0; }
 .boards-notify { display: grid; gap: .5rem; padding: .5rem 0 .25rem; justify-items: start; font-size: var(--bk-sm); color: var(--muted-foreground); }
-.boards-threads { position: absolute; z-index: 20; top: 100%; left: 1.25rem; right: 1.25rem; max-height: 60dvh; overflow: auto; padding: .4rem;
-  background: var(--popover); border: 1px solid var(--surface-edge); border-radius: var(--radius-frame); box-shadow: var(--shadow-float); }
-/* The list scrolls inside the panel, so what stands under it (this conversation's own controls, notifications) is
-   in view however many conversations there are. */
-.boards-threads { display: flex; flex-direction: column; }
-.boards-threads > * { flex: none; }
-.boards-threads > ul { flex: 0 1 auto; min-height: 6rem; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
-.boards-threads > .board-search { padding: .2rem .2rem .4rem; }
-.boards-threads > :is(.board-note, .board-problem), .boards-threads li.board-note { padding: .45rem .6rem; }
-.boards-threads ul { display: grid; gap: .15rem; }
-.boards-threads a, .boards-threads li > button { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; width: 100%; padding: .45rem .6rem; border-radius: var(--radius-control); text-align: left; }
-.boards-threads [data-active='true'] { background: var(--accent); }
-.boards-threads [aria-current='page'] { font-weight: 600; }
-.boards-threads small { color: var(--muted-foreground); }
-.boards-threads { font-size: var(--bk-md); }
-/* The command menu (./command-menu.tsx): one box, then what matches in named groups, scrolling inside the panel. The
-   option under the keys is the box's active descendant, drawn as the list's active row; the keyboard stays in the box. */
-.boards-command-box { display: flex; align-items: center; gap: .35rem; padding: .2rem .2rem .4rem; }
-.boards-command-box > input { flex: 1; min-width: 0; }
+.boards-command [aria-current='page'] { font-weight: 600; }
 .boards-command-back { flex: none; width: 1.75rem; height: 1.75rem; border-radius: var(--radius-control); color: var(--muted-foreground); }
 .boards-command-back:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
-.boards-threads > .boards-command-list { flex: 0 1 auto; min-height: 0; max-height: 44dvh; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
-.boards-command-list [role='group'] { display: grid; gap: .15rem; }
-.boards-command-list [role='group'] + [role='group'] { margin-top: .3rem; }
-.boards-command-group { padding: .35rem .6rem .15rem; font-size: var(--bk-sm); color: var(--muted-foreground); }
-.boards-threads [role='option'] { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; width: 100%; padding: .45rem .6rem; border-radius: var(--radius-control); text-align: left; cursor: pointer; }
 .boards-thread { display: grid; gap: .4rem; }
 .boards-thread-title { overflow-wrap: anywhere; }
 /* This conversation in the panel: its title on a line of its own, its quiet controls in one row under it, their words in line with the title. */
@@ -177,7 +157,6 @@
   .boards-page[data-board='true'] .boards-talk { position: fixed; inset: auto 0 0 0; height: auto; max-height: 86dvh; z-index: 10; border-left: 0;
     border-top: 1px solid var(--surface-edge); background: var(--card); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; box-shadow: 0 -10px 30px -12px var(--contact); }
   .boards-page[data-board='true'] .boards-talk[data-sheet='false'] .boards-log { display: none; }
-  .boards-page[data-board='true'] .boards-threads { top: auto; bottom: 100%; }
   .boards-page[data-board='true'] .boards-talk[data-sheet='true'] .boards-log { height: 55dvh; flex: none; }
 }
 

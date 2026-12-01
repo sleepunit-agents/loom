@@ -51,6 +51,8 @@ vi.mock('../pair/transcript', async () => {
     TranscriptPage: ({ id, onTail }: { id: string; onTail(tail: object): void }) => { useEffect(() => { if (f.tail) onTail(f.tail); }); return createElement('transcript-of', { id }); } };
 });
 vi.mock('./build', () => ({ buildChanged: async () => false }));
+// The command menu's dialog drawn in place (./command.test.helper.ts): its own suite runs it in a real document.
+vi.mock('./ui/command', () => import('./command.test.helper'));
 vi.mock('../data/operation', () => ({ memberOperation: f.op }));
 vi.mock('../data/id', () => { let n = 0; return { newId: () => 'new-' + ++n }; });
 vi.mock('../data/graphql', async () => {
@@ -93,7 +95,8 @@ const called = (name: string) => f.op.mock.calls.filter(([op]) => op === name).m
 const buttons = () => tree!.root.findAllByType('button');
 const press = (label: string) => act(async () => { await buttons().find((b) => text(b) === label || b.props['aria-label'] === label)!.props.onClick(); });
 const dialog = () => tree!.root.findAll((n) => n.props.role === 'dialog')[0];
-const plain = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false };
+/** The menu's option that holds the link to this address: choosing it is the menu's select. */
+const option = (href: string) => dialog().findAll((n) => n.props.role === 'option' && n.findAll((a) => a.props.href === href).length > 0)[0];
 /** A key or a move of the history, as the window would say it to whoever listens. */
 const hear = (name: string, event: object = {}) => act(async () => { for (const [n, fn] of [...f.heard]) if (n === name) fn(event); });
 
@@ -264,12 +267,11 @@ describe('the presence', () => {
     expect(dialog().findAllByType('a').map((a) => a.props.href)).toEqual(['/app/t/th%3Apin', '/app/t/th%3Anew', '/app/t/th%3Aold']);
     expect(dialog().findAllByType('button').map((b) => b.props['aria-label'] ?? text(b))).toEqual(['Rename', 'Pin', 'Archive…', 'Delete…', 'Notifications']);
     expect(text(dialog().findAllByType('strong')[0])).toBe('The gate');
-    // Its keys are the list's; a key pressed while typing a new title is the field's own.
+    // A new title is typed in the panel, outside the menu's list; that its keys are the field's own, and that Escape
+    // closes from anywhere in it, is command-menu.test.tsx's, in a real document.
     await press('Rename');
-    const field = { closest: (selector: string) => (selector.includes('input') ? {} : null) }, went = f.went.length;
-    await act(async () => dialog().props.onKeyDown({ key: 'Enter', target: field, currentTarget: {}, preventDefault() {} }));
-    expect(f.went).toHaveLength(went); expect(dialog()).toBeDefined();
-    await act(async () => dialog().props.onKeyDown({ key: 'Escape', target: field, currentTarget: {}, preventDefault() {} }));
+    expect(dialog().findAllByType('input').some((i) => i.props['aria-label'] !== undefined && i.props.role !== 'combobox')).toBe(true);
+    await press('Command menu');
     expect(dialog()).toBeUndefined();
   });
   it('keeps Art\'s sprite for Art, and draws no face for an agent whose look cannot be read', async () => {
@@ -411,7 +413,7 @@ describe('the address and more than one thread', () => {
     await at('/app/t/th%3Aold');
     expect(location.pathname).toBe('/app/b/b-2');
     await press('Command menu');
-    await act(async () => dialog().findAllByType('a').find((a) => a.props.href === '/app/t/th%3Anew')!.props.onClick({ ...plain, preventDefault() {} }));
+    await act(async () => option('/app/t/th%3Anew').props.onClick());
     expect(transcripts()).toEqual(['th:new']);
     expect(f.went).toEqual(['/app/b/b-2', '/app/t/th%3Anew', '/app/b/b-9']);
     // Back, as the browser does it: the address is the earlier one, then the page is told.
@@ -438,7 +440,7 @@ describe('the address and more than one thread', () => {
     const slow = world().BoardsThread as (v: Record<string, unknown>) => Answer;
     await feed({ BoardsThread: (v) => (v.id === 'th:new' ? { status: 'loading' } : slow(v)) });
     await press('Command menu');
-    await act(async () => dialog().findAllByType('a').find((a) => a.props.href === '/app/t/th%3Anew')!.props.onClick({ ...plain, preventDefault() {} }));
+    await act(async () => option('/app/t/th%3Anew').props.onClick());
     expect(transcripts()).toEqual(['th:old']);
     await feed({ BoardsThread: slow });
     expect(transcripts()).toEqual(['th:new']);

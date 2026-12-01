@@ -45,6 +45,8 @@ vi.mock('../pair/transcript', async () => {
     TranscriptPage: ({ id, onTail }: { id: string; onTail(tail: object): void }) => { useEffect(() => { if (f.tail) onTail(f.tail); }); return createElement('transcript-of', { id }); } };
 });
 vi.mock('./build', () => ({ buildChanged: async () => false }));
+// The command menu's dialog drawn in place (./command.test.helper.ts): its own suite runs it in a real document.
+vi.mock('./ui/command', () => import('./command.test.helper'));
 vi.mock('../data/operation', () => ({ memberOperation: f.op }));
 vi.mock('../data/graphql', async () => {
   const { useSyncExternalStore } = await import('react');
