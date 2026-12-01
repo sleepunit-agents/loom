@@ -43,7 +43,8 @@ const REFRESH = /^refresh/i;
 const GETTING = '[role="status"][aria-label="Getting new data"]';
 /** The board's own controls are buttons outside every placement. */
 const boardButton = (page: Page, name: RegExp) => page.getByRole('button', { name }).and(page.locator(`:not(${PLACEMENT} *)`));
-const CLOSE = /^close$/i, REOPEN = /^reopen$/i;
+/** Close is an icon named "Close board" (docs/specs/boards.md, the board's header row; #2390). */
+const CLOSE = /^close board$/i, REOPEN = /^reopen$/i;
 /** The ticket brick's actions, by the start of their names. */
 const CLAIM = /^claim/i, RELEASE = /^(release|unclaim)/i, CLOSE_TICKET = /^close/i;
 /** The conversation is a region labelled so; its input is the textbox labelled "Message <agent>". */

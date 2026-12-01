@@ -30,13 +30,13 @@ observed gaps to the listed owning task. Unchecked promises describe missing
 measurement coverage, not demonstrated product defects. `report.json` exposes
 the same page summary in `summary`, with individual results under `pages`.
 
-For next pull requests and pushes, the required **CI** run publishes these files
-through its **built program walkthrough** job. Manual **Rebuild walkthrough** runs
-remain available. The artifact is `rebuild-walkthrough-<head SHA>-<attempt>`. The SHA identifies the tested branch
-head; compare it with `next` before treating a run as evidence for current
-code. Download the whole artifact so relative screenshot links work. A green
-workflow means evidence collection completed; the page summary is the product
-measurement. The run can succeed while promises are not met.
+CI no longer produces these files. Since t-2499 its **built program walkthrough**
+job (the **Rebuild walkthrough** workflow) runs the boards page's browser suites
+instead, and uploads no walkthrough artifact. The walkthrough walks the desktop,
+which was removed in t-2428, so a report comes only from running it by hand (below).
+Keep the files from one run together so the relative screenshot links work. A
+completed run means evidence was collected; the page summary is the product
+measurement, and a run can complete while promises are not met.
 
 For a fresh example home, run `node scripts/example-home.mjs <new-home>`
 after building. `node scripts/rebuild-walkthrough.mjs <artifact-directory>`

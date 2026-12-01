@@ -1,5 +1,7 @@
 name: Rebuild walkthrough
 on:
+  # LOOM_BROWSER_TESTS gates this walkthrough from both entry points, a manual run and CI's call. The advisory
+  # nightly (browser-nightly.yml) is separate: it never blocks a merge.
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -7,6 +9,7 @@ permissions:
 # The caller owns cancellation; the reusable job takes no second concurrency lock.
 jobs:
   walkthrough:
+    if: vars.LOOM_BROWSER_TESTS == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,7 +33,10 @@ jobs:
         with:
           path: ~/.cache/loom/fastembed
           key: loom-embedding-model-fast-bge-small-en-v1.5-v1
-      - name: Sign in and visit every launcher app
+      # The desktop walkthrough and its evidence suites went with the desktop page (#2384, t-2428); the browser
+      # suites now are the boards page's (src/ui/**/*.integration.test.ts, the vitest "browser" project). A run
+      # where every test skipped (no Chrome found, say) would pass vitest, so the report must show passes and no failure.
+      - name: The boards page in a real browser
         env:
           TZ: America/Chicago
           LOOM_BROWSER_TESTS: 'on'
@@ -38,28 +44,7 @@ jobs:
           set -euo pipefail
           export LOOM_TEST_CHROME="$(node --input-type=module -e 'import {chromium} from "playwright-core"; console.log(chromium.executablePath())')"
           test -x "$LOOM_TEST_CHROME"
-          export LOOM_TEST_SHOTS="$RUNNER_TEMP/rebuild-walkthrough-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          test ! -e "$LOOM_TEST_SHOTS/report.json"
-          nice -n 19 npx vitest run src/ui/rebuild-walkthrough.integration.test.ts --maxWorkers=1
-          test -s "$LOOM_TEST_SHOTS/report.json"
-          export LOOM_WALKTHROUGH_EVIDENCE_RUN="$(node --input-type=module -e 'import {readFileSync} from "node:fs";process.stdout.write(JSON.parse(readFileSync(process.argv[1],"utf8")).evidenceRun)' "$LOOM_TEST_SHOTS/walkthrough.json")"
-          test -n "$LOOM_WALKTHROUGH_EVIDENCE_RUN"
-          LOOM_DESK_EVIDENCE=1 nice -n 19 npx vitest run src/ui/account-next.integration.test.ts --maxWorkers=1
-          node scripts/rebuild-signin-evidence.mjs "$LOOM_TEST_SHOTS" artifacts/household-account
-          LOOM_PROGRAM_EVIDENCE=1 nice -n 19 npx vitest run src/ui/programme-home.integration.test.ts --maxWorkers=1
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: rebuild-walkthrough-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/rebuild-walkthrough-${{ github.run_id }}-${{ github.run_attempt }}/
-          if-no-files-found: error
-      - name: Preserve required sign-in evidence
-        uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: required-signin-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: artifacts/household-account/
-          if-no-files-found: warn
-      - name: Show per-page results in this run
-        if: always()
-        run: node scripts/rebuild-ci-summary.mjs "${{ runner.temp }}/rebuild-walkthrough-${{ github.run_id }}-${{ github.run_attempt }}/report.json" >> "$GITHUB_STEP_SUMMARY"
+          report="$RUNNER_TEMP/browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          test ! -e "$report"
+          nice -n 19 npx vitest run --project browser --reporter=default --reporter=json --outputFile.json="$report"
+          node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(`browser project: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);if(!r.success||r.numFailedTests||!r.numPassedTests)process.exit(1)' "$report"

@@ -47,24 +47,40 @@ it('wires the hosted browser into the required result with the exact next scope 
  for(const workflow of [ci,browser])expect(workflow).not.toMatch(/^\s+paths(?:-ignore)?:/m);
 });
 it('uses a fresh report and fails empty/failed suites in the actual proof step',()=>{
- const proof=block(browser,'      - name: Sign in and visit every launcher app');
+ // The desktop walkthrough went with the desktop page (t-2428); the proof is the browser project, the boards suites.
+ const proof=block(browser,'      - name: The boards page in a real browser');
  const lines=proof.split('\n').map(line=>line.trim());
  const executable=lines.indexOf('test -x "$LOOM_TEST_CHROME"');
- const fresh=lines.indexOf('test ! -e "$LOOM_TEST_SHOTS/report.json"');
- const run=lines.indexOf('nice -n 19 npx vitest run src/ui/rebuild-walkthrough.integration.test.ts --maxWorkers=1');
- const report=lines.indexOf('test -s "$LOOM_TEST_SHOTS/report.json"');
+ const fresh=lines.indexOf('test ! -e "$report"');
+ const run=lines.findIndex(line=>line.startsWith('nice -n 19 npx vitest run --project browser ')&&line.includes('--outputFile.json="$report"'));
+ const passes=lines.findIndex(line=>line.startsWith('node -e ')&&line.includes('!r.numPassedTests')&&line.includes('r.numFailedTests')&&line.endsWith('"$report"'));
  expect(executable).toBeGreaterThan(0);
  expect(fresh).toBeGreaterThan(executable);
  expect(run).toBeGreaterThan(fresh);
- expect(report).toBeGreaterThan(run);
+ expect(passes).toBeGreaterThan(run);
  expect(lines).toContain('set -euo pipefail');
- expect(proof).toContain('rebuild-walkthrough-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT');
+ expect(proof).toContain("LOOM_BROWSER_TESTS: 'on'");
  expect(proof).not.toMatch(/continue-on-error|^\s+if:/m);
  expect(browser).not.toMatch(/^\s*continue-on-error:/m);
  expect(block(ci,'  walkthrough:')).not.toMatch(/^\s*continue-on-error:/m);
- const upload=block(browser,'      - uses: actions/upload-artifact@v7');
- expect(upload).toContain('name: rebuild-walkthrough-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}');
- expect(upload).toContain('path: ${{ runner.temp }}/rebuild-walkthrough-${{ github.run_id }}-${{ github.run_attempt }}/');
+ // It names no suite file: every file it ran (src/ui/rebuild-walkthrough, account-next, programme-home) is gone.
+ expect(browser).not.toMatch(/src\/ui\/[\w-]+\.integration\.test\.ts/);
+});
+it('gates the walkthrough on LOOM_BROWSER_TESTS from both entry points: a manual run and CI\'s call',()=>{
+ // Off means off: the owner's switch holds for a dispatch too (review of #2432, round 2).
+ expect(browser).toMatch(/^  workflow_dispatch:$/m);
+ expect(block(browser,'  walkthrough:')).toContain("if: vars.LOOM_BROWSER_TESTS == 'on'");
+ expect(block(ci,'  walkthrough:')).toContain("if: vars.LOOM_BROWSER_TESTS == 'on'");
+});
+it('fails the nightly browser run unless its report shows passes and no failure',()=>{
+ const nightly=readFileSync(new URL('../.github/workflows/browser-nightly.yml',import.meta.url),'utf8');
+ const lines=block(nightly,'      - name: Browser project').split('\n').map(line=>line.trim());
+ const run=lines.findIndex(line=>line.startsWith('npx vitest run --project browser ')&&line.includes('--outputFile.json="$report"'));
+ const passes=lines.findIndex(line=>line.startsWith('node -e ')&&line.includes('!r.numPassedTests')&&line.includes('r.numFailedTests')&&line.endsWith('"$report"'));
+ expect(lines).toContain('set -euo pipefail');
+ expect(lines.indexOf('test ! -e "$report"')).toBeGreaterThan(0);
+ expect(run).toBeGreaterThan(lines.indexOf('test ! -e "$report"'));
+ expect(passes).toBeGreaterThan(run);
 });
 it('leaves cancellation with the caller instead of taking a second reusable-workflow lock',()=>{
  expect(browser).not.toMatch(/^\s*concurrency:/m);
