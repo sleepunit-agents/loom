@@ -189,8 +189,9 @@ brick and the same params. A board may have no live placements. Removed placemen
 looked up by id to name one in a sentence. Visibility follows the
 board.
 
-**`board_changes`**: `board`; `revision`; `seq` (order within one revision, from 0); `at`; `actor_kind` (`agent` or
-`member`); `change` (`open`, `place`, `remove`, `rank`, `title`, `close`, `reopen`, `act`, `maximize`, `flag`);
+**`board_changes`**: `board`; `revision`; `seq` (order within one revision, from 0); `at`; `actor_kind` (`agent`,
+`member`, or `loom` for a close loom makes when a board's purpose ends, on the board and on each board above it, once
+the map is built); `change` (`open`, `place`, `remove`, `rank`, `title`, `close`, `reopen`, `act`, `maximize`, `flag`);
 `placement` (for `place`, `remove`, `rank`, `act`, `maximize` and `flag`, otherwise null); `from_value` and `to_value`
 (text, read back as text: the old and new rank for `rank` and `maximize`, the old and new title for `title`, the rank
 taken in `to_value` for `place`, otherwise null); `action` (for `act`: the name of one of the brick's actions) and
@@ -802,6 +803,10 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
   new one in its place: the old dig is done. Closed boards stay in the thread's list and can be reopened.
 - **Closing** a board, by anyone, closes every board above it too, so no open board stands above a closed one.
   A page with one of them on screen goes to the closed board's parent.
+- **Landing.** A page whose board closes goes to the closed board's parent. A closed line of work has none: the page
+  goes to the line of work left of it, or with none to its left, the one right of it, or with no open board at all
+  to the conversation alone, `/app/t/<thread id>`, which then shows the conversation and no board (as the address
+  rule above says of a thread with no open board). So the close rule and the address rule land on the same screen.
 - **Reopening** a dig puts its whole stack back: the board, and every closed board between it and its nearest open
   ancestor, reopen in their places. Whatever dig that ancestor has open now, and every board above it, closes first,
   as a new dig would close it. So with A → B → C closed back to A, and A now holding a dig D, reopening C closes D
@@ -822,10 +827,9 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
 the pull request is merged or closed), a session (ends when it ends), or a question or approval (ends when answered).
 A board opened to show something has no purpose and stays until the member or the agent closes it, whatever it
 shows: a board showing a pull request is not a board reviewing it. When a purpose ends, loom closes that board and
-every board above it, recorded as loom's close, unless the member no longer may read that record, in which case it
+every board above it, each recorded in `board_changes` as `close` with `actor_kind` `loom`, unless the member no longer may read that record, in which case it
 leaves the board open and says nothing. Whose view moves: only a member whose page has one of those boards on
-screen; their page goes to the closed board's parent (a line of work with none goes to its left neighbour, or the
-conversation alone). A page on any other board does not move; the map shows the change. The agent closes a dig it opened when it is done with it, as part of the work, the way
+screen; their page goes to the closed board's parent (see **Landing**, below). A page on any other board does not move; the map shows the change. The agent closes a dig it opened when it is done with it, as part of the work, the way
 it files a ticket. A brick for one item already folds away when the item is done where its brick says so (the
 `approvals` brick with none waiting); a closed board takes its bricks with it.
 
@@ -853,7 +857,8 @@ asking for them. Working: the board's purpose, or a placement's session, is a ru
 reason for is not shown. Each mark has words for assistive technology ("needs you", "changed since you were here"),
 never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
 
-**Records.** Three nullable columns (a schema change, on an owner approval card); the first two are set when a
+**Records.** `board_changes.actor_kind` takes `loom` (above). Three nullable columns (a schema change, on an owner
+approval card); the first two are set when a
 board is opened and never changed:
 - `boards.parent`: the board it was dug from, or null for a line of work.
 - `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
