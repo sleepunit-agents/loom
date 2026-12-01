@@ -796,9 +796,15 @@ is a single stack. The owner: "my map is a hallway with some number of rooms att
 something at the top of board 2 is a newish thing, it becomes board 3, instead of board 2-2".
 - **Up** from a board goes to its open dig, if it has one. **Down** goes to its parent. **Left** and **right** go
   to the neighbouring column, to the board on the same floor, or to that column's top board when it is lower.
+  A move with no destination (up from the top of a column, down on the ground floor, left of the first column,
+  right of the last) does nothing: the board on screen stays, and nothing is sent.
 - **Digging** from a board that already has a dig above it closes that dig and every board above it, then opens the
-  new one in its place: the old dig is done. Closed boards stay in the thread's list and can be reopened, which
-  puts them back where they were (above their parent, on top of what is there now, which is closed).
+  new one in its place: the old dig is done. Closed boards stay in the thread's list and can be reopened.
+- **Reopening** a dig puts its whole stack back: the board, and every closed board between it and its nearest open
+  ancestor, reopen in their places. Whatever dig that ancestor has open now, and every board above it, closes first,
+  as a new dig would close it. So with A → B → C closed back to A, and A now holding a dig D, reopening C closes D
+  and reopens B and C above A. Reopening a line of work reopens it alone, on the ground floor, right of the others.
+  A board whose line of work is closed reopens with that line of work under it, by the same rule.
 - **Something new** is a new line of work: it opens on the ground floor, right of the others, whatever floor the
   member or the agent was on. The agent decides which by one question: is this a closer look at what is on screen
   (dig), or a different thing (line of work)?
@@ -806,11 +812,14 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
   the floor above, and left and right on an upper floor move among the digs of one parent. Not built; noted so the
   data does not rule it out.
 
-**Done boards close back down.** A board ends with its purpose, and closing it shows its parent (a line of work with
-none shows its left neighbour, or the conversation alone). Loom closes a board when what it was opened for is over:
-a review's board when its pull request is merged or closed, a session's board when the session ends, a question's or
-approval's board when it is answered. A board opened to show something ("show me the subscriptions") stays until the
-member or the agent closes it. The agent closes a dig it opened when it is done with it, as part of the work, the way
+**Done boards close back down.** A board ends with its purpose. A board's **purpose** is recorded when it is opened
+(`boards.purpose`, below): the record whose end ends the board, one of a pull request's review (a change id: ends when
+the pull request is merged or closed), a session (ends when it ends), or a question or approval (ends when answered).
+A board opened to show something has no purpose and stays until the member or the agent closes it, whatever it
+shows: a board showing a pull request is not a board reviewing it. When a purpose ends, loom closes that board and
+every board above it, recorded as loom's close. Whose view moves: only a member whose page has one of those boards on
+screen; their page goes to the closed board's parent (a line of work with none goes to its left neighbour, or the
+conversation alone). A page on any other board does not move; the map shows the change. The agent closes a dig it opened when it is done with it, as part of the work, the way
 it files a ticket. A brick for one item already folds away when the item is done where its brick says so (the
 `approvals` brick with none waiting); a closed board takes its bricks with it.
 
@@ -832,14 +841,21 @@ from anywhere on the map. The marks come from what the page already reads for th
 with no new read per room; each mark has words for assistive technology ("needs you", "changed since you were
 here"), never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
 
-**Records.** `boards.parent`: the board it was dug from, or null for a line of work. A nullable column, set when a
-board is opened from another and never changed; schema change, on an owner approval card. `boards.open` takes
-`dig: true` to open above the board on screen (closing any dig already above it), and opens a line of work
-otherwise. `boards.list` returns each board's parent. Loom's closes for a finished purpose are `boards.close` by
-loom, recorded as such.
+**Records.** Two nullable columns, set when a board is opened and never changed; a schema change, on an owner
+approval card:
+- `boards.parent`: the board it was dug from, or null for a line of work.
+- `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
+  id, `question` or `approval` and its id), or null for a board that shows something.
+`boards.open` takes `dig: <board id>`: the board to open above, named by the caller, never taken from what is on
+screen or from `shown_at`. Loom refuses it when that board is closed or not in the thread, and otherwise closes the
+named board's current dig and everything above it, then opens the new board there. Without `dig`, `boards.open`
+opens a line of work. It takes `purpose` as above. `boards.list` returns each board's parent and purpose.
 
-**Limits.** Lines of work open at once: 12. Floors: 4 above the ground floor; a dig past the fourth floor is refused
-("close one, or open a line of work"). So at most 60 open boards, against the trail's 20 today.
+**Limits.** Lines of work open at once: 20, the trail's limit today, so no thread is over it when the map arrives.
+Floors: 4 above the ground floor, a first guess (the owner thinks it may need to be taller); a dig past the fourth
+floor is refused ("close one, or open a line of work"). **The change from the trail:** every board open when the map
+is built has no parent and no purpose, so it is a line of work, in trail order, and no board closes for the change.
+A thread at 20 opens no new line of work until one closes, as today.
 
 ## Layouts
 
