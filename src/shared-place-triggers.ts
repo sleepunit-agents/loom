@@ -12,7 +12,7 @@ import { editsWords, logTrigger, wordsChanged, triggerEdit, triggerInput, type N
 import { nextTime } from './core/tempo/calendar.js';
 import { householdTimezone } from './core/data/household-settings.js';
 import { WORD_SCHEDULE_REFUSAL, addressee, isSharedPlace, maySchedule, type Asker, type OnWord, type Viewer } from './policy.js';
-import { approvalHandoffThread, approvalWake, handoffWatchId, cappedWords, logCapped, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
+import { approvalHandoffThread, approvalWake, handoffWatchId, cappedNoticeKey, cappedWords, logCapped, changeEndOf, changeEndWords, drawWake, logWoke, onward, recordChangeBaseline, recordTriggerChain, triggerChain, wakeHeld } from './core/conversations/wakes.js';
 import { changes, threads } from './core/data/schema.js';
 import { reviewParent } from './core/conversations/review-place.js';
 import { PRIVATE_PLACE_REFUSAL, PLACE_TRIGGERS_NOTICE_EVERY, isBridgeVenue, jobMemberChain, jobWord, named, describePlace, placeClosed, privateRefusal, stillKnown, tellOwners, wordReach } from './shared-place-mail.js';
@@ -398,7 +398,7 @@ function loomFiring(db: DataDatabase, trigger: Trigger, cv: typeof conversations
     if (!watchReadable(db, addressee(member), trigger.sourceKind, trigger.watches)) return stop('its member no longer reads what it watches');
   }
   const held = wakeHeld(db, cv.id, at, chain);
-  const loud = held === 'capped' ? { tell: [member!], key: `wake-capped:${trigger.id}`, words: cappedWords(cv.id, observed.what) } : undefined;
+  const loud = held === 'capped' ? { tell: [member!], key: cappedNoticeKey(trigger.id, occurrence), words: cappedWords(cv.id, observed.what) } : undefined;
   const facts = observed.facts;
   const drew = (item: string | null, when: string) => {
     if (item) logWoke(db, when, trigger.id, item);

@@ -1,4 +1,4 @@
-import {approvalWatchId,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
+import {approvalWatchId,cappedNoticeKey,chainColumns,handoffWatchId,logWoke,setHandoffWatch,stopHandoffWatch,WAKES_PER_HOUR} from './core/conversations/wakes.js';
 import {CITED_FILES,loopMergeAllowance,loopSteps,nextStep} from './core/conversations/review-loop.js';
 import {QUOTA_WAIT_REASON} from './runtime/placement.js';
 import {roleRevision} from './runtime/work-roles.js';
@@ -957,6 +957,23 @@ it.each(mergeCallers)('rechecks cached standing allowances after the first loop 
 });
 
 /** Stop just before the worker reports the frozen review ended, to exercise a push or a storage failure at that boundary. */
+it('holds a verdict\'s mail while the wake cap holds the build session: no job runs there, and the member is told (t-2459)',async()=>{
+ const f=await fixture();
+ f.put(fixtureChange({files}));
+ const {receipt,finish}=await finalReview(f,'No findings.\nVERDICT: CLEAR','capped-verdict');
+ // The build session has had its hourly cap of wakes: another watch's ends, each of which sent it mail.
+ const build=f.root.services.conversations.conversation(f.build);
+ setHandoffWatch(f.db,f.now(),build,{id:'cv-earlier',label:'Earlier'},undefined);
+ for(let i=0;i<WAKES_PER_HOUR;i++)logWoke(f.db,f.now(),handoffWatchId('cv-earlier'),'earlier-'+i);
+ expect((await finish()).status).toBe(200);
+ const notices=()=>f.db.select().from(s.inbox).where(and(eq(s.inbox.toKind,'person'),eq(s.inbox.source,'notice'),eq(s.inbox.sourceId,cappedNoticeKey(f.build,'review:'+receipt.conversation)))).all();
+ await vi.waitFor(()=>expect(notices()).toHaveLength(1));
+ expect(notices()[0]!.words).toContain('nothing runs there until you write there again');
+ // No mail in the build session, so nothing starts its next job; the verdict is filed on the loop all the same.
+ expect(mailed(f,receipt.conversation)).toHaveLength(0);
+ expect(loopSteps(f.db,change).at(-1)).toMatchObject({head:f.head(),outcome:'CLEAR'});
+});
+
 async function finalReview(f:F,reply:string,id:string){
  const head=f.head(),asked=await f.ask({},id);
  expect(asked.status,JSON.stringify(await asked.clone().json())).toBe(200);

@@ -2929,7 +2929,11 @@ believed and deduplicated.
   for real work, and it stops two bodies that keep waking each other within the hour. A wake
   past the cap is held. Its watch fires and its marker is drawn ("Not woken … past the hourly
   limit of wakes"), but loom sends no mail, so no turn runs on anybody's word. The member gets a
-  notice, and the loop ends there until they write again.
+  notice, and the loop ends there until they write again. That stop outlasts the hour: the hold
+  is logged (`wake-capped`), and every later wake into the conversation is held with it until a
+  message of the member's arrives there, so another watch in the chain cannot restart the loop
+  an hour later on their word. A review's verdict mailed to the build session that asked is held
+  the same way (`capHolds`). Each held event is its own notice, keyed by its watch and event.
 - *Deleting the thread takes its wakes with it.* A session's end and a pull request's wake
   name no thread message, so deleting the thread also erases the words of the conversation's
   thread-less handoff and trigger mail and resolves any of it that is still waiting.
