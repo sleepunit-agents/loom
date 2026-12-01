@@ -758,6 +758,8 @@ export const approvalRecord = sqliteTable('approval_record', {
 }, t => [
   check('approval_record_at_utc', utc(t.at)),
   check('approval_record_event_choice', sql`${t.event} in ('request', 'allow', 'deny', 'use', 'withdraw', 'grant', 'refused-use')`),
+  // A card's own events, for the map's closer and marks (core/boards/map.ts; schema 65): when it was withdrawn.
+  index('approval_record_approval').on(t.approval, t.at),
 ]);
 
 /** One row per trigger. Schedules, lanes, one-off wakes and parked waits are all rows here. */

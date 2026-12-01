@@ -578,6 +578,7 @@ const upgrades: readonly (readonly string[])[] = [
    "ALTER TABLE boards ADD COLUMN purpose_ref text CONSTRAINT \"boards_purpose_whole\" CHECK((\"boards\".\"purpose_kind\" is null) = (\"boards\".\"purpose_ref\" is null))",
    "ALTER TABLE boards ADD COLUMN visited_at text CONSTRAINT \"boards_visited_at_utc\" CHECK(\"boards\".\"visited_at\" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', \"boards\".\"visited_at\") = \"boards\".\"visited_at\" or strftime('%Y-%m-%dT%H:%M:%fZ', \"boards\".\"visited_at\") = \"boards\".\"visited_at\", 0))",
    "ALTER TABLE boards ADD COLUMN purpose_handled_at text CONSTRAINT \"boards_purpose_handled_at_utc\" CHECK(\"boards\".\"purpose_handled_at\" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', \"boards\".\"purpose_handled_at\") = \"boards\".\"purpose_handled_at\" or strftime('%Y-%m-%dT%H:%M:%fZ', \"boards\".\"purpose_handled_at\") = \"boards\".\"purpose_handled_at\", 0))",
+   "CREATE INDEX `approval_record_approval` ON `approval_record` (`approval`,`at`);",
    "CREATE INDEX `boards_parent` ON `boards` (`parent`);",
    "CREATE INDEX `boards_open_purpose` ON `boards` (`purpose_kind`,`purpose_ref`) WHERE \"boards\".\"closed_at\" is null and \"boards\".\"purpose_kind\" is not null;",
    "ALTER TABLE board_changes RENAME TO old_board_changes",

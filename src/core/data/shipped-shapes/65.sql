@@ -690,6 +690,7 @@ CREATE TABLE `approval_record` (
 	CONSTRAINT "approval_record_event_choice" CHECK("approval_record"."event" in ('request', 'allow', 'deny', 'use', 'withdraw', 'grant', 'refused-use'))
 );
 
+CREATE INDEX `approval_record_approval` ON `approval_record` (`approval`,`at`);
 CREATE TABLE `triggers` (
 	`id` text PRIMARY KEY NOT NULL,
 	`owner_kind` text NOT NULL,

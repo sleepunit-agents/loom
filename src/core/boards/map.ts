@@ -4,7 +4,7 @@
 import { and, eq, getTableColumns, inArray, max, notInArray } from 'drizzle-orm';
 import type { Viewer } from '../../policy.js';
 import type { DataDatabase } from '../data/database.js';
-import { approvals, changes, conversations, inbox, jobs } from '../data/schema.js';
+import { approvalRecord, approvals, changeReviewRounds, changes, conversations, inbox, jobs } from '../data/schema.js';
 import { conversationVisibility, talkVisibility } from '../data/conversation-visibility.js';
 import { workVisibility } from '../data/work-visibility.js';
 
@@ -43,8 +43,13 @@ export function purposeEnd(db: DataDatabase, purpose: Purpose): string | null {
       return row && row.state !== 'open' ? row.closedAt ?? row.updatedAt : null;
     }
     case 'approval': {
-      const row = db.select({ state: approvals.state, decidedAt: approvals.decidedAt, askedAt: approvals.askedAt }).from(approvals).where(eq(approvals.id, purpose.ref)).get();
-      return row && row.state !== 'pending' ? row.decidedAt ?? row.askedAt : null;
+      const row = db.select({ state: approvals.state, decidedAt: approvals.decidedAt, usedAt: approvals.usedAt, expiresAt: approvals.expiresAt, askedAt: approvals.askedAt })
+        .from(approvals).where(eq(approvals.id, purpose.ref)).get();
+      if (!row || row.state === 'pending') return null;
+      // A withdrawal (a stale merge card among them) leaves no decision: its time is its own event's.
+      if (row.state === 'withdrawn') return lastEvent(db, purpose.ref, 'withdraw') ?? row.askedAt;
+      if (row.state === 'expired') return row.expiresAt ?? lastEvent(db, purpose.ref) ?? row.askedAt;
+      return (row.state === 'used' ? row.usedAt : null) ?? row.decidedAt ?? lastEvent(db, purpose.ref) ?? row.askedAt;
     }
     case 'question': {
       const row = db.select({ state: inbox.state, answeredAt: inbox.answeredAt, doneAt: inbox.doneAt, changedAt: inbox.changedAt }).from(inbox).where(eq(inbox.id, purpose.ref)).get();
@@ -63,10 +68,15 @@ export function purposeEnd(db: DataDatabase, purpose: Purpose): string | null {
  * turn or the end of its latest job. Null for a record that is not there. */
 export function purposeChangedAt(db: DataDatabase, purpose: Purpose): string | null {
   switch (purpose.kind) {
-    case 'review': return db.select({ at: changes.updatedAt }).from(changes).where(eq(changes.id, purpose.ref)).get()?.at ?? null;
+    case 'review': {
+      // A review round filed (its completedAt) changes the review without touching the pull request's own row.
+      const updated = db.select({ at: changes.updatedAt }).from(changes).where(eq(changes.id, purpose.ref)).get()?.at ?? null;
+      const round = db.select({ at: max(changeReviewRounds.completedAt) }).from(changeReviewRounds).where(eq(changeReviewRounds.change, purpose.ref)).get()?.at ?? null;
+      return updated === null ? null : [updated, round].filter((x): x is string => !!x).sort().at(-1)!;
+    }
     case 'approval': {
       const row = db.select({ asked: approvals.askedAt, decided: approvals.decidedAt, used: approvals.usedAt }).from(approvals).where(eq(approvals.id, purpose.ref)).get();
-      return row ? [row.asked, row.decided, row.used].filter((x): x is string => !!x).sort().at(-1)! : null;
+      return row ? [row.asked, row.decided, row.used, lastEvent(db, purpose.ref)].filter((x): x is string => !!x).sort().at(-1)! : null;
     }
     case 'question': return db.select({ at: inbox.changedAt }).from(inbox).where(eq(inbox.id, purpose.ref)).get()?.at ?? null;
     case 'session': {
@@ -75,6 +85,12 @@ export function purposeChangedAt(db: DataDatabase, purpose: Purpose): string | n
       return [last, ended].filter((x): x is string => !!x).sort().at(-1) ?? null;
     }
   }
+}
+
+/** The time of a card's latest event (of one kind, where given), through its own index. */
+function lastEvent(db: DataDatabase, approval: string, event?: 'withdraw'): string | null {
+  return db.select({ at: max(approvalRecord.at) }).from(approvalRecord)
+    .where(event ? and(eq(approvalRecord.approval, approval), eq(approvalRecord.event, event)) : eq(approvalRecord.approval, approval)).get()?.at ?? null;
 }
 
 /** Whether a session (a conversation) is at work now: a job queued or running in it. */

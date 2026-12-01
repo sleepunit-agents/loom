@@ -8,7 +8,7 @@ import { FakeClock } from '../clock.js';
 import { createDataSchema } from '../data/database.js';
 import { OperationResults } from '../data/operation-results.js';
 import { DataWrites } from '../data/writes.js';
-import { agents, approvals, boardChanges, boards, changes, inbox, jobs, memberAgents, members } from '../data/schema.js';
+import { agents, approvalRecord, approvals, boardChanges, boards, changeReviewRounds, changes, inbox, jobs, memberAgents, members } from '../data/schema.js';
 import { Operations } from '../operations/index.js';
 import { CommsMessages } from '../conversations/messages.js';
 import type { Viewer } from '../../policy.js';
@@ -270,5 +270,33 @@ describe('round 1 of #2441', () => {
     f.db.insert(memberAgents).values({ member: 'sam', agent: 'mira' }).run();
     expect(f.store.closeFinished(f.now())).toEqual([]);
     expect(f.isOpen(r)).toBe(true);
+  });
+});
+
+describe('round 2 of #2441', () => {
+  it('marks a review board moved when a review round is filed after the visit, with no change to the pull request', async () => {
+    const f = await household();
+    change(f, 'github:acme/app#9');
+    runJob(f, 'job-review', 'done');
+    f.db.insert(changeReviewRounds).values({ job: 'job-review', change: 'github:acme/app#9', headCommit: 'a'.repeat(40), tier: 'medium', round: 1, requestedAt: f.now() }).run();
+    const a = await f.line('A');
+    const r = (await f.dig(a, 'Review', { purpose: { kind: 'review', ref: 'github:acme/app#9' } })).value.board;
+    await f.member('boards.visit', { board: r });
+    expect((await listed(f, r)).mark).toBeNull();
+    f.clock.advance(5000);
+    f.db.update(changeReviewRounds).set({ verdict: 'BLOCKING', findings: 'f', completedAt: f.now() }).where(eq(changeReviewRounds.job, 'job-review')).run();
+    expect((await listed(f, r)).mark).toBe('moved');
+  });
+  it('closes a board for an approval withdrawn after it opened, at the withdrawal\'s own time', async () => {
+    const f = await household();
+    card(f, 'a-merge');
+    const a = await f.line('A');
+    const c = (await f.dig(a, 'Card', { purpose: { kind: 'approval', ref: 'a-merge' } })).value.board;
+    f.clock.advance(5000);
+    // A withdrawal records no decision; its time is the card's own withdraw event.
+    f.db.update(approvals).set({ state: 'withdrawn', expiresAt: null }).where(eq(approvals.id, 'a-merge')).run();
+    f.db.insert(approvalRecord).values({ at: f.now(), event: 'withdraw', approval: 'a-merge', agent: 'art', note: 'stale head' }).run();
+    expect(f.store.closeFinished(f.now())).toEqual([c]);
+    expect(f.isOpen(c)).toBe(false);
   });
 });
