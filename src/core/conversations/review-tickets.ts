@@ -11,10 +11,11 @@
  * Filing never holds up the round: a ticket that cannot be made is counted, said in the round's words, and the round is
  * filed all the same. */
 import { createHash } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, like, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../data/database.js';
-import { changes, changeTasks, conversationTasks, tasks } from '../data/schema.js';
+import { changes, changeTasks, conversations, conversationTasks, tasks } from '../data/schema.js';
 import { taskService } from '../../apps/tasks.js';
+import { reviewRequest } from './review-place.js';
 
 /** The source a finding's ticket carries, with `findingKey` as its id. */
 export const FINDING_TICKET_SOURCE = 'review-finding';
@@ -61,42 +62,53 @@ export function findingTitle(line: string): string {
   return (space > FINDING_TITLE_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.–—-]+$/u, '') + '…';
 }
 
+/** How much of a finding's words its key holds: well inside what loom keeps of a finding (FINDING_LINE_MAX, 400). */
+export const KEY_WORDS = 200;
 /** One finding of one change, whatever round said it and at whatever lines: the change, the file it cites, and its words
  * in lower case with line numbers, marks and the severity word left out. */
 export function findingKey(change: string, line: string): string {
-  const { path, words } = parts(line);
-  const said = words.toLowerCase().replace(/:\d+(?:-\d+)?\b/g, '').replace(/[^\p{L}\p{N}/._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const { path, words } = parts(line.replace(/ \[cut by loom\]$/, ''));
+  // Only the words' start: a finding loom holds is cut at FINDING_LINE_MAX (review-loop.ts), and a round's whole line
+  // and the same line as held must be one finding.
+  const said = words.toLowerCase().replace(/:\d+(?:-\d+)?\b/g, '').replace(/[^\p{L}\p{N}/._-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, KEY_WORDS);
   return `${change}:${createHash('sha256').update(path + '\n' + said).digest('hex').slice(0, 24)}`;
 }
 
-/** The finding numbers a referee ruled each way (`F2: POLISH`, `F3 to F9, F12: POLISH`), from its ruling lines. */
-export function refereeRulings(lines: readonly string[]): Map<number, 'MUST-FIX' | 'POLISH' | 'WRONG'> {
+/** The finding numbers a referee ruled each way (`F2: POLISH`, `F3 to F9, F12: POLISH`), from its ruling lines, of the
+ * `given` findings it was given. */
+export function refereeRulings(lines: readonly string[], given: number): Map<number, 'MUST-FIX' | 'POLISH' | 'WRONG'> {
   const ruled = new Map<number, 'MUST-FIX' | 'POLISH' | 'WRONG'>();
   for (const line of lines) {
     const ruling = /\b(MUST-FIX|POLISH|WRONG)\b/.exec(line)?.[1] as 'MUST-FIX' | 'POLISH' | 'WRONG' | undefined;
     if (!ruling) continue;
     const head = line.slice(0, line.indexOf(ruling));
     for (const run of head.matchAll(/F(\d+)\*{0,2}(?:\s*(?:to|-|–|—)\s*\*{0,2}F(\d+))?/g)) {
-      const from = Number(run[1]), to = run[2] ? Number(run[2]) : from;
-      for (let n = from; n <= to && n - from < 1000; n++) if (!ruled.has(n)) ruled.set(n, ruling);
+      // Only findings it was given (F1 to F`given`): a run past the list is cut to it, one backwards or wholly outside
+      // it names none, so no ruling line can make this loop longer than the list.
+      const from = Math.max(1, Number(run[1])), to = Math.min(given, run[2] ? Number(run[2]) : Number(run[1]));
+      for (let n = from; n <= to; n++) if (!ruled.has(n)) ruled.set(n, ruling);
     }
   }
   return ruled;
 }
 
+/** What a round says when loom cannot tell which findings to file (a referee's file it can no longer read). */
+export const FINDINGS_UNFILED = 'Loom could not file tickets for the findings that do not block; file them by hand.';
 export interface FindingTickets { filed: string[]; known: string[]; failed: number }
 
 /** Files a ticket for each finding not filed for this change before. Never throws: what fails is counted. */
 export function fileFindingTickets(db: DataDatabase, now: () => string, input: {
-  change: string; head: string; reviewer: string; owner: string; conversation: string; findings: readonly FindingToFile[];
+  change: string; head: string; reviewer: string; asker: string; conversation: string; findings: readonly FindingToFile[];
 }): FindingTickets {
   const result: FindingTickets = { filed: [], known: [], failed: 0 };
   if (!input.findings.length) return result;
-  let change: { repository: string; number: number; project: string | null } | undefined, parent: string | undefined;
+  let change: { repository: string; number: number; project: string | null; agent: string | null } | undefined, parent: string | undefined;
   try {
-    change = db.select({ repository: changes.repository, number: changes.number, project: changes.project }).from(changes).where(eq(changes.id, input.change)).get();
-    // Under the first ticket the review was asked for, else one the change is linked to.
-    const asked = db.select({ task: conversationTasks.task }).from(conversationTasks).where(eq(conversationTasks.conversation, input.conversation)).all().map(row => row.task);
+    change = db.select({ repository: changes.repository, number: changes.number, project: changes.project, agent: changes.agent }).from(changes).where(eq(changes.id, input.change)).get();
+    // Under the first ticket the review was asked for, in the order it named them (handoff-tickets.ts writes them in one
+    // insert, in that order), else one the change is linked to.
+    const asked = db.select({ task: conversationTasks.task }).from(conversationTasks).where(eq(conversationTasks.conversation, input.conversation))
+      .orderBy(sql`rowid`).all().map(row => row.task);
     const linked = db.select({ task: changeTasks.task }).from(changeTasks).where(eq(changeTasks.change, input.change)).all().map(row => row.task);
     const candidates = [...asked, ...linked];
     const known = candidates.length ? new Set(db.select({ id: tasks.id }).from(tasks).where(inArray(tasks.id, candidates)).all().map(row => row.id)) : new Set<string>();
@@ -125,7 +137,8 @@ export function fileFindingTickets(db: DataDatabase, now: () => string, input: {
           `- Round: ${finding.step !== null ? `step ${finding.step}` : 'unknown'}, by ${who}`,
           `- Rated: ${severity}${finding.polish ? ', ruled POLISH by a referee' : ''}; ${origin === 'unsaid' ? 'the reviewer did not say whether this change introduced it' : origin === 'introduced' ? 'introduced by this change' : 'already there before this change'}`,
         ].join('\n'),
-        owner: { kind: 'agent', id: input.owner },
+        // The fix is the change's agent's to make; the agent that asked when loom attributes the change to none.
+        owner: { kind: 'agent', id: change.agent ?? input.asker },
         source: { kind: FINDING_TICKET_SOURCE, id: key },
         ...(parent ? { parent } : {}),
       }, { kind: 'agent', id: input.reviewer });
@@ -143,4 +156,24 @@ export function findingTicketsWords(tickets: FindingTickets): string {
   if (tickets.failed) parts.push(tickets.failed === 1 ? 'Loom could not file a ticket for one finding that does not block; file it by hand.'
     : `Loom could not file tickets for ${tickets.failed} findings that do not block; file them by hand.`);
   return parts.join(' ');
+}
+
+/** Whether a review request of this change asked that its findings become tickets (`fileFindings`): later rounds of the
+ * change and its referee inherit it (handoff.ts, loopFor). */
+export function findingsFiledFor(db: DataDatabase, change: string): boolean {
+  const asked = db.select({ venue: conversations.venue, place: conversations.place }).from(conversations)
+    .where(and(eq(conversations.venue, 'handoff'), like(conversations.place, '["codex-review",%'), sql`instr(${conversations.place}, ${change}) > 0`)).all();
+  return asked.some(cv => { const request = reviewRequest(cv); return request?.target?.change === change && request.loop?.fileFindings === true; });
+}
+
+export interface GivenFinding { n: number; step: number; family: string | null; line: string }
+/** The numbered findings of a referee's file as it was given (review-brief.ts, refereeFindings): its `| F1 (step 1,
+ * codex): …` lines. A note under a finding, and loom's own lines, are not findings. */
+export function givenFindings(file: string): GivenFinding[] {
+  const found: GivenFinding[] = [];
+  for (const line of file.split('\n')) {
+    const m = /^\| F([1-9]\d{0,4}) \(step ([1-9]\d{0,4})(?:, ([^)]{1,40}))?\): (.+)$/.exec(line);
+    if (m) found.push({ n: Number(m[1]), step: Number(m[2]), family: m[3] ?? null, line: m[4] });
+  }
+  return found;
 }

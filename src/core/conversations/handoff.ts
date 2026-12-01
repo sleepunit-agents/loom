@@ -12,6 +12,7 @@ import type {ReviewLoop} from './review-place.js';
 import {COMMIT,mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
 import {linkHandoffTickets} from './handoff-tickets.js';
+import {findingsFiledFor} from './review-tickets.js';
 import {taskVisibility} from '../data/visibility.js';
 import {handoffPeersAssigned,handoffTarget} from './handoff-access.js';
 import {MESSAGE_WORDS_MAX} from './words.js';
@@ -86,6 +87,7 @@ const reviewInput=z.object({
  ]),
  contract:z.string().trim().min(1).max(Math.floor(MESSAGE_WORDS_MAX/2)).describe('What to review against, in your words: the ticket, the spec section or the acceptance criteria. Nothing of your own reasoning about the change.'),
  includeDescription:z.literal(true).optional().describe('Give the reviewer the pull request description too. Left out, it is not given.'),
+ fileFindings:z.literal(true).optional().describe('File a ticket for each finding that does not block (MINOR and NIT on a CLEAR, POLISH on a referee SHIP), in the change\'s project. The findings\' words then become tickets readable by the change\'s project members, so leave it out when the contract or a note holds anything they may not read. Later rounds and the referee of the same pull request inherit it. Only for a pull request.'),
  tier:z.enum(['medium','high']).optional(),
  tickets:z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
  authorFamily:z.enum(FAMILIES).optional().describe('The model family that wrote the pull request, when you know it and loom may not: one of '+FAMILIES.join(', ')+'. Loom reads the author from the build session that owns the change, then from its commits\' Co-Authored-By trailers, and only then from this. Not for a build session, whose own family is the author\'s, nor for a commit no pull request loom follows has as its head.'),
@@ -397,6 +399,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(!COMMIT_SHA.test(row.headCommit))throw new OperationError('conflict','The pull request has no head commit loom has read');
    return {repository:row.repository.replace(/^github:/,''),head:row.headCommit,change:row.id,pull:{number:row.number,baseBranch:row.baseBranch},body:row.body};
   }
+  if(input.fileFindings)throw new OperationError('invalid','`fileFindings` is for a pull request\'s review: a commit has no project to file tickets in.');
   const repository=input.target.repository.toLowerCase(),head=input.target.commit,owner=repository.split('/')[0];
   // A commit is reviewed only in a repository the asker may already read: one a pull request it may read is in, the
   // agent's own house, or one whose owner the household's forge bindings name. Anything else is refused as a
@@ -426,7 +429,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   // The step is the one after every step there is, those asked for whose job is not formed yet included (review-loop.ts,
   // reservedSteps): two requests never share one, and this request's conversation reserves it in the same write.
   const step=Math.max(0,...steps.map(one=>one.step))+1;
-  const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family,steps),sibling:null};
+  // Filing findings as tickets is asked once and holds for the change's later rounds and its referee.
+  const fileFindings=input.fileFindings===true||findingsFiledFor(db,change);
+  const loop:ReviewLoop={kind,step,seat:1,author,families:kind==='referee'?refereeFamilies(author.family,steps):reviewFamilies(author.family,steps),sibling:null,...(fileFindings?{fileFindings:true as const}:{})};
   return {loop,steps,why:next.kind==='referee'?next.why:''};
  };
  const reviewsDone=(steps:readonly Step[])=>steps.filter(step=>step.kind==='review'&&step.outcome!=='NONE'&&!step.pending).length;

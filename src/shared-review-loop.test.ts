@@ -18,6 +18,7 @@ import {change as fixtureChange} from './pieces/changes/change.fixture.js';
 import {changeReviewStore} from './apps/change-reviews.js';
 import {MIGRATION_ASKS} from './core/conversations/review-loop.js';
 import {loopStallId,reportReviewEnd} from './core/conversations/review-result.js';
+import {fileFindingTickets} from './core/conversations/review-tickets.js';
 import {LOOP_SCOPE} from './shared-work-body.js';
 import {jobMemberChain,jobWord} from './shared-place-mail.js';
 
@@ -1567,19 +1568,23 @@ const parentOf=(f:F,id:string)=>f.db.select().from(s.taskLinks).where(and(eq(s.t
 
 it('files a ticket for each MINOR and NIT finding of a CLEAR round, once a finding a change, and nothing for a BLOCKING round (t-2505)',async()=>{
  const f=await fixture();
- // A BLOCKING round's MINOR finding is the author's to fix in the loop: no ticket.
- const one=await round(f,{tickets:[ticket]},'- MAJOR src/pump.ts:10 the rate is wrong.\n- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: BLOCKING','r1');
+ // A second ticket, named first: the parent is the first the review was asked for, in its order, not the lowest id.
+ const first='t-1790';
+ f.db.insert(s.tasks).values({id:first,title:'Pump logging',project:'pond',ownerKind:'household',createdByKind:'member',createdBy:'alice',createdAt:f.now(),changedAt:f.now()}).run();
+ // A BLOCKING round's MINOR finding is the author's to fix in the loop: no ticket. Filing is asked for once, here.
+ const one=await round(f,{tickets:[first,ticket],fileFindings:true},'- MAJOR src/pump.ts:10 the rate is wrong.\n- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: BLOCKING','r1');
  expect(one.words).not.toContain('Loom filed');
  expect(findingTickets(f)).toEqual([]);
  f.push();
- const two=await round(f,{tickets:[ticket]},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\n- NIT src/valve.ts:1 — Pre-existing. A comment spells valve as vlave.\nVERDICT: CLEAR','r2');
+ // A later round of the same pull request inherits it without asking again.
+ const two=await round(f,{tickets:[first,ticket]},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\n- NIT src/valve.ts:1 — Pre-existing. A comment spells valve as vlave.\nVERDICT: CLEAR','r2');
  const filed=findingTickets(f);
  expect(filed.map(t=>t.title)).toEqual(['The log line says the rate twice.','A comment spells valve as vlave.']);
  expect(two.words).toContain(`Loom filed tickets for the findings that do not block: ${filed.map(t=>t.id).join(', ')}.`);
  for(const t of filed){
   // A bug, P3, in the change's project, under the ticket the review was asked for, made by the agent that reviewed.
   expect(t).toMatchObject({type:'bug',priority:3,project:'pond',status:'open',createdByKind:'agent',createdBy:'art',ownerKind:'agent',owner:'art'});
-  expect(parentOf(f,t.id)).toBe(ticket);
+  expect(parentOf(f,t.id)).toBe(first);
   expect(t.description).toContain('- Pull request: acme/app#3 ('+change+')');
   expect(t.description).toContain('- Reviewed head: '+f.head());
  }
@@ -1588,7 +1593,7 @@ it('files a ticket for each MINOR and NIT finding of a CLEAR round, once a findi
  expect(filed[1].description).toContain('already there before this change');
  // A later round repeating a finding, at moved lines, files nothing new: it says the ticket it already has.
  f.push();
- const three=await round(f,{tickets:[ticket]},'- MINOR src/pump.ts:9 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r3');
+ const three=await round(f,{tickets:[first,ticket]},'- MINOR src/pump.ts:9 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r3');
  expect(findingTickets(f)).toHaveLength(2);
  expect(three.words).toContain(`Already filed for this change: ${filed[0].id}.`);
  expect(three.words).not.toContain('Loom filed');
@@ -1596,10 +1601,11 @@ it('files a ticket for each MINOR and NIT finding of a CLEAR round, once a findi
 
 it('files a ticket for each finding a referee ruled POLISH when it rules SHIP, and none for one it ruled WRONG (t-2505)',async()=>{
  const f=await fixture();
- await round(f,{},blocking(2),'r1');
+ await round(f,{fileFindings:true},blocking(2),'r1');
  f.push();
  await round(f,{},elsewhere(2,0,' again'),'r2');
- const ref=await round(f,{},'- F1: POLISH, the rounding is invisible.\n- F2: WRONG, fixed in this commit.\n- F3, F4: POLISH, the same rounding.\nVERDICT: SHIP','r3');
+ // Runs past the list, backwards or out of it name nothing more: loom rules on the four findings it gave.
+ const ref=await round(f,{},'- F1: POLISH, the rounding is invisible.\n- F2: WRONG, fixed in this commit.\n- F3, F4: POLISH, the same rounding.\n- F9 to F3, F5 to F999999: POLISH.\nVERDICT: SHIP','r3');
  const filed=findingTickets(f);
  // F1, F3 and F4: three POLISH findings; F2 was WRONG. F3 and F4 differ only by their line, so they are one ticket.
  expect(filed.map(t=>t.title)).toEqual(['the rate is wrong.','the rate is wrong again.']);
@@ -1612,9 +1618,30 @@ it('files a ticket for each finding a referee ruled POLISH when it rules SHIP, a
 it('files the round all the same when a finding\'s ticket cannot be made, and says so (t-2505)',async()=>{
  const f=await fixture();
  f.db.$client.exec("CREATE TRIGGER refuse_finding_tickets BEFORE INSERT ON tasks WHEN NEW.source_kind='review-finding' BEGIN SELECT RAISE(ABORT,'refused'); END");
- const one=await round(f,{},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r1');
+ const one=await round(f,{fileFindings:true},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r1');
  expect(one.words).toContain('VERDICT CLEAR.');
  expect(one.words).toContain('Loom could not file a ticket for one finding that does not block; file it by hand.');
  expect(findingTickets(f)).toEqual([]);
  expect(changeReviewStore(f.db,f.now).history(change)[0]).toMatchObject({step:1,verdict:'CLEAR'});
+});
+
+it('files no tickets unless the review was asked to: the findings\' words would reach the project\'s members (t-2505)',async()=>{
+ const f=await fixture();
+ const one=await round(f,{},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r1');
+ expect(one.words).toContain('VERDICT CLEAR.');
+ expect(one.words).not.toContain('ticket');
+ expect(findingTickets(f)).toEqual([]);
+ // Asked of a commit, it is refused: a commit has no project to file in.
+ const commit=await f.ownerAsk({target:{repository:'acme/app',commit:f.head()},fileFindings:true},'commit-files');
+ expect(commit.status).toBe(400);
+ expect(JSON.stringify(await commit.json())).toContain('`fileFindings` is for a pull request');
+});
+
+it('gives a finding\'s ticket to the change\'s agent, not the agent that asked for the review (t-2505)',async()=>{
+ const f=await fixture();
+ f.db.update(s.changes).set({agent:'mark'}).where(eq(s.changes.id,change)).run();
+ const filed=fileFindingTickets(f.db,f.now,{change,head:f.head(),reviewer:'art',asker:'art',conversation:'none',
+  findings:[{line:'- MINOR src/pump.ts:4 — The log line says the rate twice.',severity:'minor',step:1,family:'codex'}]});
+ expect(filed.failed).toBe(0);
+ expect(f.db.select().from(s.tasks).where(eq(s.tasks.id,filed.filed[0])).get()).toMatchObject({ownerKind:'agent',owner:'mark',createdBy:'art'});
 });

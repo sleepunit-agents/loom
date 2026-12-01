@@ -45,12 +45,16 @@ export interface ReviewLoop {
   kind: 'review' | 'referee'; step: number; seat: 1 | 2;
   author: { harness: string | null; model: string; family: string | null };
   families: string[]; sibling: string | null;
+  /** The request asked that the findings that do not block become tickets (review-tickets.ts), or an earlier request of
+   * the same change did: the round's findings are then readable by the change's project members. */
+  fileFindings?: true;
 }
 const FAMILY = /^[a-z0-9-]{1,40}$/;
 export function reviewLoop(value: unknown): ReviewLoop | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const v = value as Record<string, unknown>;
-  if (Object.keys(v).sort().join() !== 'author,families,kind,seat,sibling,step') return;
+  if (Object.keys(v).filter(key => key !== 'fileFindings').sort().join() !== 'author,families,kind,seat,sibling,step') return;
+  if (v.fileFindings !== undefined && v.fileFindings !== true) return;
   if (v.kind !== 'review' && v.kind !== 'referee') return;
   if (typeof v.step !== 'number' || !Number.isSafeInteger(v.step) || v.step < 1 || (v.seat !== 1 && v.seat !== 2)) return;
   if (!Array.isArray(v.families) || v.families.length > 10 || !v.families.every(f => typeof f === 'string' && FAMILY.test(f))) return;
@@ -61,7 +65,7 @@ export function reviewLoop(value: unknown): ReviewLoop | undefined {
   if (a.harness !== null && (typeof a.harness !== 'string' || a.harness.length > 100) || typeof a.model !== 'string' || a.model.length > 200
     || a.family !== null && (typeof a.family !== 'string' || !FAMILY.test(a.family))) return;
   return { kind: v.kind, step: v.step, seat: v.seat, author: { harness: a.harness as string | null, model: a.model, family: a.family as string | null },
-    families: [...v.families as string[]], sibling: v.sibling as string | null };
+    families: [...v.families as string[]], sibling: v.sibling as string | null, ...(v.fileFindings === true ? { fileFindings: true as const } : {}) };
 }
 
 /** A distinct child conversation for each request, including parallel requests from one job. A frozen review's

@@ -2331,19 +2331,32 @@ each round), calls a referee when they churn or stop converging, and says when t
 session may merge. Each rule, and why it is so:
 
 - **Findings that do not block become tickets (t-2505).** The reviewer is QA: what
-  it finds is not dropped because it does not stop the merge. When a pull request's
-  round is filed CLEAR, loom files a ticket for each MINOR and NIT finding of that
-  round; when a referee rules SHIP, for each finding it ruled POLISH and each MINOR
-  or NIT it did not rule WRONG or MUST-FIX (`src/core/conversations/review-tickets.ts`).
+  it finds is not dropped because it does not stop the merge. It is asked for: a
+  request with `fileFindings: true` (a pull request's only; a commit's is refused)
+  turns it on for that round, and every later round and referee of the same pull
+  request inherit it (the loop record carries `fileFindings`). The findings' words
+  then become tickets readable by the change's project members, so a request whose
+  contract or notes hold anything they may not read leaves it out; the house
+  practice is to ask for it. When such a pull request's round is filed CLEAR, loom
+  files a ticket for each MINOR and NIT finding of that round; when a referee rules
+  SHIP, for each finding it ruled POLISH and each MINOR or NIT it did not rule WRONG
+  or MUST-FIX, numbered as in the findings file the referee was given (read from its
+  sealed handoff, never rebuilt: when loom can no longer read it, nothing is filed
+  and the round says to file them by hand). A ruling naming a finding outside that
+  list, or a run past its end, names no more than the list
+  (`src/core/conversations/review-tickets.ts`).
   A BLOCKING round files none: its findings are the author's to fix in the loop.
   Each ticket is a bug, P3, in the change's project, under the first ticket the
-  review was asked for (or one the change is linked to), made by the agent that
-  reviewed and owned by the agent whose change it is. Its title is the finding's
+  review was asked for, in the order it named them (or one the change is linked
+  to), made by the agent that reviewed and owned by the change's agent (the agent
+  that asked when loom attributes the change to none). Its title is the finding's
   words; its description quotes the finding and says the pull request, the reviewed
   head, the step and reviewer, the severity and whether the change introduced it.
   A finding is filed once a change: the ticket's source is `review-finding` with a
-  key of the change and the finding's words, line numbers, marks and severity left
-  out, so a reviewer repeating itself at moved lines files nothing new. The round's
+  key of the change, the file it cites and the first 200 characters of its words,
+  line numbers, marks and severity left out (so a finding loom holds cut at 400
+  characters keys as its whole line does), and a reviewer repeating itself at moved
+  lines files nothing new. The round's
   words, in loom's own line before the reviewer's answer, name the tickets filed
   and those already filed. Filing never holds the round up: a ticket that cannot
   be made is counted and said ("file it by hand"), and the round is filed all the

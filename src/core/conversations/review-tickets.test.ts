@@ -1,6 +1,7 @@
 /** The words of a finding's ticket and the key that files it once (review-tickets.ts, t-2505). */
 import { expect, it } from 'vitest';
-import { findingKey, findingOrigin, findingTitle, refereeRulings, FINDING_TITLE_MAX } from './review-tickets.js';
+import { findingKey, findingOrigin, findingTitle, givenFindings, refereeRulings, FINDING_TITLE_MAX } from './review-tickets.js';
+import { FINDING_LINE_MAX } from './review-loop.js';
 
 it('titles a ticket by the finding\'s words, without its marks, severity, citation or origin label', () => {
   expect(findingTitle('- **MINOR** `web/src/menu.tsx:299` — Pre-existing. The live region becomes empty.')).toBe('The live region becomes empty.');
@@ -25,6 +26,26 @@ it('keys a finding by its change and words, whatever its lines, marks or severit
 });
 
 it('reads a referee\'s rulings by finding number, runs and lists among them', () => {
-  const ruled = refereeRulings(['- F1: POLISH, invisible.', '- **F2** WRONG, fixed.', 'F3 to F5, F8: POLISH, the same nit.', '- F6: MUST-FIX, broken.']);
+  const ruled = refereeRulings(['- F1: POLISH, invisible.', '- **F2** WRONG, fixed.', 'F3 to F5, F8: POLISH, the same nit.', '- F6: MUST-FIX, broken.'], 8);
   expect([...ruled.entries()].sort((a, b) => a[0] - b[0])).toEqual([[1, 'POLISH'], [2, 'WRONG'], [3, 'POLISH'], [4, 'POLISH'], [5, 'POLISH'], [6, 'MUST-FIX'], [8, 'POLISH']]);
+});
+
+it('rules only on the findings it was given: runs past the list are cut, backwards or outside ones name none', () => {
+  const start = Date.now();
+  const ruled = refereeRulings(['F1 to F999999999: POLISH.', 'F9 to F3: WRONG.', 'F0, F12: MUST-FIX.'], 4);
+  expect([...ruled.keys()].sort()).toEqual([1, 2, 3, 4]);
+  expect([...ruled.values()].every(r => r === 'POLISH')).toBe(true);
+  expect(Date.now() - start).toBeLessThan(1000);
+});
+
+it('keys a long finding the same whole and as loom holds it, cut', () => {
+  const whole = '- MINOR src/a.ts:4 — ' + 'the log line repeats itself '.repeat(30);
+  const held = whole.slice(0, FINDING_LINE_MAX) + ' [cut by loom]';
+  expect(findingKey('github:o/r#1', held)).toBe(findingKey('github:o/r#1', whole));
+});
+
+it('reads the numbered findings of a referee\'s file as it was given, without notes or loom\'s lines', () => {
+  const file = ['| [loom: step 2\'s findings expired.]', '| F1 (step 1, codex): - MAJOR src/a.ts:3 the rate is wrong.', '|   The session\'s note on F1: fixed',
+    '| F2 (step 3): - MINOR src/b.ts:1 a nit.', '[loom: the CRITICAL or MAJOR findings not in this file: F3.]'].join('\n');
+  expect(givenFindings(file)).toEqual([{ n: 1, step: 1, family: 'codex', line: '- MAJOR src/a.ts:3 the rate is wrong.' }, { n: 2, step: 3, family: null, line: '- MINOR src/b.ts:1 a nit.' }]);
 });

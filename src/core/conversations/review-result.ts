@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { firedOutside, recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
-import { fileFindingTickets, findingTicketsWords, refereeRulings, type FindingToFile } from './review-tickets.js';
+import { fileFindingTickets, findingTicketsWords, FINDINGS_UNFILED, givenFindings, refereeRulings, type FindingToFile } from './review-tickets.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, like, sql } from 'drizzle-orm';
@@ -431,21 +431,24 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
 /** The CRITICAL and MAJOR findings a referee's file left out, as loom named them in the file it sealed in the referee's
  * handoff (review-brief.ts, unseenBlocking); undefined when it left none out, or the handoff is one from before the
  * file (its findings inline, never cut); null when loom can no longer read the handoff. */
-async function refereeUnseen(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
-  // The referee's brief and nothing else: the same row the worker's fetch of the file reads (shared-runtime.ts).
+/** The findings file of a referee as it was given, from its own sealed handoff: null when loom can no longer read it,
+ * undefined when its handoff holds no file. */
+async function refereeGiven(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
   const request=loopRequest(cv);
   if(!request)return null;
   const item=service.db.select({words:inbox.words,at:inbox.at}).from(inbox).where(and(eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),
     eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.sourceId,JSON.stringify([request.parent,request.clientId])))).get();
   if(!item||handoffDeadline(item,commsKeepDays(service.db))<=Date.parse(service.now()))return null;
-  let words:string;
   try{
     const envelope=handoffEnvelope(item.words);
     if(!envelope)return null;
-    words=await service.key.open(Buffer.from(envelope.cipher,'base64'));
+    return refereeParts(await service.key.open(Buffer.from(envelope.cipher,'base64')))?.findings;
   }catch{return null;}
-  const parts=refereeParts(words);
-  return parts?unseenBlocking(parts.findings):undefined;
+}
+async function refereeUnseen(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
+  // The referee's brief and nothing else: the same row the worker's fetch of the file reads (shared-runtime.ts).
+  const file=await refereeGiven(service,cv);
+  return file===null?null:file===undefined?undefined:unseenBlocking(file);
 }
 /** The ruling loom keeps for the CRITICAL and MAJOR findings a referee's file left out (refereeUnseen): MUST-FIX, not seen. */
 export const unseenRuling=(unseen:string)=>`${unseen}: MUST-FIX, not seen: the referee's findings file left them out, so loom files its ruling as FIX.`;
@@ -531,22 +534,28 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     // POLISH ones and the MINOR and NIT it did not rule WRONG. Filed before the round, once a finding a change (a retry
     // finds them filed), and never in the way of the round: what fails is said in its words.
     let ticketWords:string|undefined;
-    if(target.change&&answer!==undefined&&(ending.verdict==='CLEAR'&&!referee||ending.verdict==='SHIP'&&referee&&unseen===undefined)){
+    // Only when the round's request asked for it (`fileFindings`): the findings' words become tickets the change's project
+    // members read.
+    if(target.change&&loop?.fileFindings&&answer!==undefined&&(ending.verdict==='CLEAR'&&!referee||ending.verdict==='SHIP'&&referee&&unseen===undefined)){
       try{
-        let findings:FindingToFile[];
+        let findings:FindingToFile[]|undefined;
         if(referee){
-          const ruled=refereeRulings(refereeLines(answer));
-          const held=(await heldFindings(db,service.key,target.change,service.now())).findings;
-          findings=held.flatMap(h=>{
+          // The numbered list the referee ruled on, as it was given: never rebuilt from what loom holds now, which can
+          // have lost a round to its keep time and so be numbered otherwise.
+          const file=await refereeGiven(service,cv);
+          const held=typeof file==='string'?givenFindings(file):undefined;
+          const ruled=held?refereeRulings(refereeLines(answer),Math.max(0,...held.map(h=>h.n))):undefined;
+          findings=held&&ruled?held.flatMap(h=>{
             const severity=findingLines(h.line)[0]?.severity,ruling=ruled.get(h.n);
             const files=ruling==='POLISH'||(severity==='minor'||severity==='nit')&&ruling!=='WRONG'&&ruling!=='MUST-FIX';
             return files&&severity?[{line:h.line,severity,step:h.step,family:h.family,...(ruling==='POLISH'?{polish:true}:{})}]:[];
-          });
+          }):undefined;
         }
         else findings=(lines??[]).filter(one=>one.severity==='minor'||one.severity==='nit')
           .map(one=>({line:one.full??one.line,severity:one.severity,step:loop?.step??null,family:kept.family,model:before?.model??null}));
-        ticketWords=findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,owner:cv.agent,conversation:cv.id,findings}))||undefined;
-      }catch{ticketWords='Loom could not file tickets for the findings that do not block; file them by hand.';}
+        ticketWords=findings===undefined?FINDINGS_UNFILED
+          :findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,asker:cv.agent,conversation:cv.id,findings}))||undefined;
+      }catch{ticketWords=FINDINGS_UNFILED;}
     }
     const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined,ticketWords),model=before?.model??undefined;
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
