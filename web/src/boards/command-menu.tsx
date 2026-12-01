@@ -14,6 +14,10 @@ import { threadPath, useAgentNames, useThreads } from './agents-data';
 import { brickView } from './bricks';
 import { searchFailed, searchNone, searchWords, ThreadLine, useThreadSearch } from './threads';
 import type { Place } from './brick-kit';
+import { memoryQueries } from '../memory/queries';
+import { useMemoryQuery } from '../memory/query';
+import { contacts } from '../pieces/people/model';
+import { personPlace } from './people-place';
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command';
 
 /** One entry of `bricks.catalogue`, as much of it as the menu reads. `params` is the brick's JSON Schema (input). */
@@ -134,8 +138,10 @@ export function CommandMenu(props: CommandMenuProps) {
   );
 }
 
-type Group = 'bricks' | 'actions' | 'conversations';
-const GROUPS: Record<Group, string> = { bricks: 'Bricks', actions: 'Actions', conversations: 'Conversations' };
+type Group = 'bricks' | 'actions' | 'people' | 'conversations';
+const GROUPS: Record<Group, string> = { bricks: 'Bricks', actions: 'Actions', people: 'People', conversations: 'Conversations' };
+/** At most this many people stand in the menu at once; the rest are in the People brick. */
+const PEOPLE = 8;
 /** One option: its words for matching, how it is drawn, and what choosing it does. A conversation is a link. */
 interface Option { key: string; group: Group; score: number; draw: ReactNode; href?: string; choose(): void }
 /** The second step: the brick, its name, the records it asks for, which one now, and those already given. */
@@ -148,6 +154,9 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   // Comms' search, asked only when its option is chosen, for exactly what was typed then.
   const [searched, setSearched] = useState(''), found = useThreadSearch(searched);
+  // People's directory (memoryPeople), asked only once something is typed in the first step, and matched here by
+  // name: the same one read the People brick makes, and nothing about what was typed is sent.
+  const directory = useMemoryQuery(typed.trim() && !asking ? memoryQueries.people() : undefined);
   const searching = !asking && !!searched && searched === searchWords(typed);
   const fresh = useRef<Record<string, string>>({});
   // cmdk 1.1.1 works out the box's active descendant before it draws the option it has just moved to, so after the
@@ -228,6 +237,17 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     action('needs', 'Show what needs me', () => put('inbox', { folder: 'needs' }));
     if (closeBoard) action('close', 'Close this board', () => { closeBoard(); close(); });
     if (threads.status === 'live') for (const agent of threads.agents) action('new:' + agent, `New conversation with ${name(agent)}`, () => void start(agent));
+    if (typed.trim() && directory.status === 'live' && directory.value) {
+      const people: Option[] = [];
+      for (const { person: p } of contacts(directory.value, 'all', '', '')) {
+        const place = personPlace(p), s = place && score(typed, p.name, p.slug);
+        if (!place || !s) continue;
+        const what = p.kind === 'agent' ? 'agent' : p.ownership ? 'member' : 'person', about = (p.card?.summary ?? '').trim();
+        people.push({ key: 'person:' + p.kind + ':' + p.slug, group: 'people', score: s, choose: () => put(place.brick, place.params as Record<string, string>),
+          draw: <><span>{p.name}</span><small> {what}{about && ` · ${about.length > 60 ? about.slice(0, 59) + '…' : about}`}</small></> });
+      }
+      options.push(...people.sort((a, b) => b.score - a.score).slice(0, PEOPLE));
+    }
     const rows = searching ? (found.status === 'live' ? found.rows : []) : threads.rows;
     for (const t of rows) {
       // What Comms found is its answer to the words: it stands first, in Comms' order.
@@ -238,7 +258,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     const words = searchWords(typed);
     if (words && !searching && threads.status === 'live')
       options.push({ key: 'search', group: 'conversations', score: 0.5, draw: <span>Search all conversations for “{words}”</span>, choose: () => setSearched(words) });
-    const order: Group[] = typed.trim() ? ['bricks', 'actions', 'conversations'] : ['conversations', 'actions', 'bricks'];
+    const order: Group[] = typed.trim() ? ['bricks', 'actions', 'people', 'conversations'] : ['conversations', 'actions', 'bricks'];
     const best = (g: Group) => Math.max(0, ...options.filter((o) => o.group === g).map((o) => o.score));
     return [...order].sort((a, b) => best(b) - best(a)).map((g) => ({ group: g, label: GROUPS[g],
       options: options.filter((o) => o.group === g).sort((a, b) => b.score - a.score) }))

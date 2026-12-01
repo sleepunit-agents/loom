@@ -440,6 +440,30 @@ describe('the menu', () => {
     expect(visit.mock.calls).toEqual([['/app/t/th%3Apin']]);
     expect(place).not.toHaveBeenCalled();
   });
+  it('finds people by name once something is typed, and places their person brick', async () => {
+    const card = (slug: string, name: string, summary: string | null = null) => ({ slug, name, summary, where: [], how: [], may: [] });
+    const person = (id: string, name: string, kind: string, over: object = {}) => {
+      const [source, slug] = id.split(':');
+      return { id, slug, agent: source === 'commons' ? null : source, name, updated: '2026-11-01', synthesizedAt: null, kind, newer: 0, mergedFrom: null, card: card(slug, name), evidence: [], fields: [], projects: [], ownership: null, ...over };
+    };
+    const directory = { status: 'live', data: { memoryPeople: [
+      person('commons:allison-park', 'Allison Park', 'person', { card: card('allison-park', 'Allison Park', 'Runs the pond society.') }),
+      person('art:allison-park', 'Allison Park', 'person'),
+      person('commons:allison', 'Allison Reed', 'person', { ownership: { owner: false, agents: ['art'] } }),
+      person('commons:sam', 'Sam Reed', 'person'),
+      person('commons:Bad Slug', 'Allison Oddly', 'person'),
+    ] } };
+    await open({ ...listed([...threads, row('th:al', { title: 'Lunch with Allison' })]), MemoryPeople: directory });
+    // Nothing typed: the directory is not asked for.
+    expect(f.asked.some((name) => name === 'MemoryPeople')).toBe(false);
+    await typed('allison');
+    expect(drawn()).toEqual([
+      ['People', 'Allison Park person · Runs the pond society.', 'Allison Reed member'],
+      ['Conversations', 'Lunch with Allison Art', 'Search all conversations for “allison”'],
+    ]);
+    await key('ArrowDown'); await key('Enter');
+    expect(place.mock.calls).toEqual([[{ brick: 'person', params: { person: 'member:allison' } }]]);
+  });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });
     expect(text(dialog())).toContain('Loading…');
