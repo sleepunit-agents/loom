@@ -1560,3 +1560,61 @@ it('wakes a build on a later member message passed in a coordinator session note
  expect(wake).toMatchObject({chainStartedAt:fresh.at,onWord:'alice',chain:JSON.stringify([f.thread.conversation,f.build])});
  expect(db.select().from(s.messages).where(eq(s.messages.clientId,'wake:'+approvalWatchId(id))).get()).toMatchObject({thread:f.thread.id,inboxItem:wake!.id});
 });
+
+// The reviewer is QA (t-2505): the findings that do not block become tickets, filed by loom, once a finding a change.
+const findingTickets=(f:F)=>f.db.select().from(s.tasks).where(eq(s.tasks.sourceKind,'review-finding')).orderBy(s.tasks.id).all();
+const parentOf=(f:F,id:string)=>f.db.select().from(s.taskLinks).where(and(eq(s.taskLinks.task,id),eq(s.taskLinks.type,'parent-child'))).get()?.dependsOn;
+
+it('files a ticket for each MINOR and NIT finding of a CLEAR round, once a finding a change, and nothing for a BLOCKING round (t-2505)',async()=>{
+ const f=await fixture();
+ // A BLOCKING round's MINOR finding is the author's to fix in the loop: no ticket.
+ const one=await round(f,{tickets:[ticket]},'- MAJOR src/pump.ts:10 the rate is wrong.\n- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: BLOCKING','r1');
+ expect(one.words).not.toContain('Loom filed');
+ expect(findingTickets(f)).toEqual([]);
+ f.push();
+ const two=await round(f,{tickets:[ticket]},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\n- NIT src/valve.ts:1 — Pre-existing. A comment spells valve as vlave.\nVERDICT: CLEAR','r2');
+ const filed=findingTickets(f);
+ expect(filed.map(t=>t.title)).toEqual(['The log line says the rate twice.','A comment spells valve as vlave.']);
+ expect(two.words).toContain(`Loom filed tickets for the findings that do not block: ${filed.map(t=>t.id).join(', ')}.`);
+ for(const t of filed){
+  // A bug, P3, in the change's project, under the ticket the review was asked for, made by the agent that reviewed.
+  expect(t).toMatchObject({type:'bug',priority:3,project:'pond',status:'open',createdByKind:'agent',createdBy:'art',ownerKind:'agent',owner:'art'});
+  expect(parentOf(f,t.id)).toBe(ticket);
+  expect(t.description).toContain('- Pull request: acme/app#3 ('+change+')');
+  expect(t.description).toContain('- Reviewed head: '+f.head());
+ }
+ expect(filed[0].description).toContain('> - MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.');
+ expect(filed[0].description).toContain('introduced by this change');
+ expect(filed[1].description).toContain('already there before this change');
+ // A later round repeating a finding, at moved lines, files nothing new: it says the ticket it already has.
+ f.push();
+ const three=await round(f,{tickets:[ticket]},'- MINOR src/pump.ts:9 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r3');
+ expect(findingTickets(f)).toHaveLength(2);
+ expect(three.words).toContain(`Already filed for this change: ${filed[0].id}.`);
+ expect(three.words).not.toContain('Loom filed');
+});
+
+it('files a ticket for each finding a referee ruled POLISH when it rules SHIP, and none for one it ruled WRONG (t-2505)',async()=>{
+ const f=await fixture();
+ await round(f,{},blocking(2),'r1');
+ f.push();
+ await round(f,{},elsewhere(2,0,' again'),'r2');
+ const ref=await round(f,{},'- F1: POLISH, the rounding is invisible.\n- F2: WRONG, fixed in this commit.\n- F3, F4: POLISH, the same rounding.\nVERDICT: SHIP','r3');
+ const filed=findingTickets(f);
+ // F1, F3 and F4: three POLISH findings; F2 was WRONG. F3 and F4 differ only by their line, so they are one ticket.
+ expect(filed.map(t=>t.title)).toEqual(['the rate is wrong.','the rate is wrong again.']);
+ expect(filed[0].why).toContain('A referee ruled it POLISH');
+ expect(filed[0].description).toContain('ruled POLISH by a referee');
+ expect(filed[0].description).toContain('step 1, by codex reviewer');
+ expect(ref.words).toContain(`Loom filed tickets for the findings that do not block: ${filed.map(t=>t.id).join(', ')}.`);
+});
+
+it('files the round all the same when a finding\'s ticket cannot be made, and says so (t-2505)',async()=>{
+ const f=await fixture();
+ f.db.$client.exec("CREATE TRIGGER refuse_finding_tickets BEFORE INSERT ON tasks WHEN NEW.source_kind='review-finding' BEGIN SELECT RAISE(ABORT,'refused'); END");
+ const one=await round(f,{},'- MINOR src/pump.ts:4 — Introduced. The log line says the rate twice.\nVERDICT: CLEAR','r1');
+ expect(one.words).toContain('VERDICT CLEAR.');
+ expect(one.words).toContain('Loom could not file a ticket for one finding that does not block; file it by hand.');
+ expect(findingTickets(f)).toEqual([]);
+ expect(changeReviewStore(f.db,f.now).history(change)[0]).toMatchObject({step:1,verdict:'CLEAR'});
+});

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > (2026-04-23) and this release ship together as `0.5.0`.
 
 ## [Unreleased]
+- Review findings that do not block become tickets: when a pull request's review is CLEAR, loom files a bug ticket for each MINOR and NIT finding (and for each finding a referee ruled POLISH on a SHIP), in the change's project under the ticket the review was for, once per finding, and the review's result names them.
 - The command menu searches everything: type a name and the people you know stand in a People group beside the conversations that match, and tickets (epics too), projects and knowledge pages that hold the words follow once you pause; choosing one opens its brick.
 - The command menu is now shadcn's Command in a dialog that floats near the top of the middle of the page, over a dimmed overlay, instead of dropping down from the conversation's header; a press outside closes it.
 - Job usage on a conversation or job page costs much less to keep live. Its trigger baseline finds the conversations that hold the trigger's runs through indexes instead of testing every job, no longer reads the selected conversation twice, and schema 64 adds two indexes, changing no row: a conversation's jobs, and the mail each job took. The observations are unchanged: the baseline is still every earlier complete run of the trigger.

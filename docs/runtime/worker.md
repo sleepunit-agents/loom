@@ -2322,6 +2322,27 @@ whether the rounds converge (the same problems whittled down) or churn (new ones
 each round), calls a referee when they churn or stop converging, and says when the
 session may merge. Each rule, and why it is so:
 
+- **Findings that do not block become tickets (t-2505).** The reviewer is QA: what
+  it finds is not dropped because it does not stop the merge. When a pull request's
+  round is filed CLEAR, loom files a ticket for each MINOR and NIT finding of that
+  round; when a referee rules SHIP, for each finding it ruled POLISH and each MINOR
+  or NIT it did not rule WRONG or MUST-FIX (`src/core/conversations/review-tickets.ts`).
+  A BLOCKING round files none: its findings are the author's to fix in the loop.
+  Each ticket is a bug, P3, in the change's project, under the first ticket the
+  review was asked for (or one the change is linked to), made by the agent that
+  reviewed and owned by the agent whose change it is. Its title is the finding's
+  words; its description quotes the finding and says the pull request, the reviewed
+  head, the step and reviewer, the severity and whether the change introduced it.
+  A finding is filed once a change: the ticket's source is `review-finding` with a
+  key of the change and the finding's words, line numbers, marks and severity left
+  out, so a reviewer repeating itself at moved lines files nothing new. The round's
+  words, in loom's own line before the reviewer's answer, name the tickets filed
+  and those already filed. Filing never holds the round up: a ticket that cannot
+  be made is counted and said ("file it by hand"), and the round is filed all the
+  same. *Why:* Jonathan (2026-12-01): "we don't ignore these findings, we make the
+  reviewer file tickets for corrections. our reviewer is like, real life qa right?
+  qa finds bug, bug goes in ticket."
+
 - **A build session asks only of its own pull request, at its head.** A body in the
   `build` work role (a private handed-off session, `buildSession`) may call
   `conversation.review`, but only with `target: {"change": …, "head": …}`: a

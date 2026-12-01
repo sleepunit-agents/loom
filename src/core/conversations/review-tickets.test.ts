@@ -1,0 +1,30 @@
+/** The words of a finding's ticket and the key that files it once (review-tickets.ts, t-2505). */
+import { expect, it } from 'vitest';
+import { findingKey, findingOrigin, findingTitle, refereeRulings, FINDING_TITLE_MAX } from './review-tickets.js';
+
+it('titles a ticket by the finding\'s words, without its marks, severity, citation or origin label', () => {
+  expect(findingTitle('- **MINOR** `web/src/menu.tsx:299` — Pre-existing. The live region becomes empty.')).toBe('The live region becomes empty.');
+  expect(findingTitle('NIT src/a.ts:3-9: Introduced by this change. A comment has a typo.')).toBe('A comment has a typo.');
+  expect(findingTitle('MINOR the rounding is invisible.')).toBe('the rounding is invisible.');
+  const long = findingTitle('MINOR src/a.ts:1 ' + 'word '.repeat(80));
+  expect(long.length).toBeLessThanOrEqual(FINDING_TITLE_MAX);
+  expect(long.endsWith('…')).toBe(true);
+});
+
+it('says whether the reviewer called a finding introduced or pre-existing', () => {
+  expect(findingOrigin('MINOR a.ts:1 — Pre-existing. x')).toBe('pre-existing');
+  expect(findingOrigin('MINOR a.ts:1 — Introduced. x')).toBe('introduced');
+  expect(findingOrigin('MINOR a.ts:1 x')).toBe('unsaid');
+});
+
+it('keys a finding by its change and words, whatever its lines, marks or severity', () => {
+  const key = findingKey('github:o/r#1', '- MINOR src/a.ts:4 — The log line says the rate twice.');
+  expect(findingKey('github:o/r#1', '* **NIT** `src/a.ts:9-12` — The log line says the rate twice.')).toBe(key);
+  expect(findingKey('github:o/r#2', '- MINOR src/a.ts:4 — The log line says the rate twice.')).not.toBe(key);
+  expect(findingKey('github:o/r#1', '- MINOR src/b.ts:4 — The log line says the rate twice.')).not.toBe(key);
+});
+
+it('reads a referee\'s rulings by finding number, runs and lists among them', () => {
+  const ruled = refereeRulings(['- F1: POLISH, invisible.', '- **F2** WRONG, fixed.', 'F3 to F5, F8: POLISH, the same nit.', '- F6: MUST-FIX, broken.']);
+  expect([...ruled.entries()].sort((a, b) => a[0] - b[0])).toEqual([[1, 'POLISH'], [2, 'WRONG'], [3, 'POLISH'], [4, 'POLISH'], [5, 'POLISH'], [6, 'MUST-FIX'], [8, 'POLISH']]);
+});

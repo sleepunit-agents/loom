@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { firedOutside, recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
+import { fileFindingTickets, findingTicketsWords, refereeRulings, type FindingToFile } from './review-tickets.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, like, sql } from 'drizzle-orm';
@@ -67,11 +68,11 @@ export const storedVerdict = (verdict: FrozenEnding['verdict']): 'CLEAR' | 'BLOC
  * then the reviewer's answer. With no verdict, the reason first, and the answer, if any, said to be none. Bounded like a
  * reply: the answer is cut by its end, never the line. The answer's citations of the container's copy become links to
  * the reviewed commit on the forge (review-citations.ts); the ending was decided before, from the answer as given. */
-export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: FrozenEnding, given?: string, loop?: { kind: 'review' | 'referee'; next: string }): string {
+export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: FrozenEnding, given?: string, loop?: { kind: 'review' | 'referee'; next: string }, tickets?: string): string {
   const answer = given === undefined ? undefined : linkReviewCitations(given, target);
   const what = `${loop?.kind === 'referee' ? 'Referee' : 'Frozen review'} of ${target.repository}@${target.head.slice(0, 12)}`;
   // The loop's line is loom's, and it goes first: the reviewer's answer is cut by its end, never loom's line.
-  const told = loop ? `Review loop: ${loop.next}\n\n` : '';
+  const told = (loop ? `Review loop: ${loop.next}\n\n` : '') + (tickets ? `${tickets}\n\n` : '');
   // With no verdict the reviewer's answer is not relayed at all: loom did not take it, so it reaches no turn as if it
   // were a result (it stays sealed with the review until its keep time, as every answer does).
   const words = ending.verdict !== 'NONE' ? `${what}: VERDICT ${ending.verdict}.\n\n${told}${answer ?? ''}`
@@ -526,7 +527,28 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     if (otherStep && !previous)
       throw new Error('The deciding review step has no filed frozen result');
     const decisionCv=previous?.cv??cv,decisionLoop=previous?loopRequest(previous.cv)?.loop:loop;
-    const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
+    // The findings that do not block become tickets (review-tickets.ts): a CLEAR's MINOR and NIT findings, a SHIP's
+    // POLISH ones and the MINOR and NIT it did not rule WRONG. Filed before the round, once a finding a change (a retry
+    // finds them filed), and never in the way of the round: what fails is said in its words.
+    let ticketWords:string|undefined;
+    if(target.change&&answer!==undefined&&(ending.verdict==='CLEAR'&&!referee||ending.verdict==='SHIP'&&referee&&unseen===undefined)){
+      try{
+        let findings:FindingToFile[];
+        if(referee){
+          const ruled=refereeRulings(refereeLines(answer));
+          const held=(await heldFindings(db,service.key,target.change,service.now())).findings;
+          findings=held.flatMap(h=>{
+            const severity=findingLines(h.line)[0]?.severity,ruling=ruled.get(h.n);
+            const files=ruling==='POLISH'||(severity==='minor'||severity==='nit')&&ruling!=='WRONG'&&ruling!=='MUST-FIX';
+            return files&&severity?[{line:h.line,severity,step:h.step,family:h.family,...(ruling==='POLISH'?{polish:true}:{})}]:[];
+          });
+        }
+        else findings=(lines??[]).filter(one=>one.severity==='minor'||one.severity==='nit')
+          .map(one=>({line:one.full??one.line,severity:one.severity,step:loop?.step??null,family:kept.family,model:before?.model??null}));
+        ticketWords=findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,owner:cv.agent,conversation:cv.id,findings}))||undefined;
+      }catch{ticketWords='Loom could not file tickets for the findings that do not block; file them by hand.';}
+    }
+    const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined,ticketWords),model=before?.model??undefined;
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
     // The verdict is the asking thread's wake: its watch fires with it, once (wakes.ts).
     const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model,'',{facts:{event:'verdict',outcome:ending.verdict,...(target.change?{change:target.change}:{})},job}):prepareSessionResult(service,cv,session!,words);
