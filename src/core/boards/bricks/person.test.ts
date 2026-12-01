@@ -18,7 +18,7 @@ it('person: whether it can be big, what it flags itself for, how it is named, an
 describe('a person can be big', () => {
   it('lets a person take the big place, and still has no action', () => {
     const board = agent(empty(), [
-      { change: 'place', brick: 'question', params: { item: 'i-1' } },
+      { change: 'place', brick: 'agents', params: {} },
       { change: 'place', brick: 'person', params: { person: 'contact:anton' } },
     ]).board;
     expect(bigOf(live(board))?.brick).toBe('person');

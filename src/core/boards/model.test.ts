@@ -189,12 +189,12 @@ describe('blueprints (checks 14, 15)', () => {
 describe('big and small, and flags (checks 24 to 27)', () => {
   const three = () => agent(empty(), [
     { change: 'place', brick: 'lanes', params: { project: 'loom' } },
-    { change: 'place', brick: 'question', params: { item: 'i-1' } },
+    { change: 'place', brick: 'agents', params: {} },
     { change: 'place', brick: 'ticket', params: { ticket: 't-1' } },
   ]).board;
   it('puts the maximized placement in the big one\'s place, and the old big one first among the small', () => {
     const next = applyChanges(three(), [{ change: 'maximize', placement: 'p3' }], 'member', ids());
-    expect(live(next.board).map((p) => [p.brick, p.rank])).toEqual([['ticket', 0], ['lanes', 1], ['question', 2]]);
+    expect(live(next.board).map((p) => [p.brick, p.rank])).toEqual([['ticket', 0], ['lanes', 1], ['agents', 2]]);
     expect(next.rows).toMatchObject([{ change: 'maximize', actorKind: 'member', placement: 'p3', from: 2, to: 0 }]);
     expect(changeSentences(next.board, next.rows)).toEqual(['The member made ticket(ticket=t-1) the big one on board b1.']);
   });
@@ -205,12 +205,11 @@ describe('big and small, and flags (checks 24 to 27)', () => {
   it('takes the big one from rank, skipping small-only bricks, and has none on a board of them', () => {
     const board = agent(empty(), [
       { change: 'place', brick: 'agents', params: {} },
-      { change: 'place', brick: 'question', params: { item: 'i-1' } },
     ]).board;
     expect(bigOf(live(board))).toBeUndefined();
     const later = agent(board, [{ change: 'place', brick: 'lanes', params: { project: 'loom' } }]).board;
     expect(bigOf(live(later))?.brick).toBe('lanes');
-    expect(boardBrief(later, [])).toContain('2. lanes(project=loom) [placement p1] (big)');
+    expect(boardBrief(later, [])).toContain('1. lanes(project=loom) [placement p1] (big)');
     // With no big one to trade with, the first to be maximized goes to the front.
     const first = agent(empty(), [{ change: 'place', brick: 'agents', params: {} }]).board;
     expect(bigOf(live(first))).toBeUndefined();
@@ -218,7 +217,7 @@ describe('big and small, and flags (checks 24 to 27)', () => {
   it('lets only the agent flag, and a flag moves nothing', () => {
     const next = agent(three(), [{ change: 'flag', placement: 'p2' }]);
     expect(next.flagged).toEqual(['p2']);
-    expect(live(next.board).map((p) => [p.brick, p.rank, !!p.flagged])).toEqual([['lanes', 0, false], ['question', 1, true], ['ticket', 2, false]]);
+    expect(live(next.board).map((p) => [p.brick, p.rank, !!p.flagged])).toEqual([['lanes', 0, false], ['agents', 1, true], ['ticket', 2, false]]);
     expect(() => applyChanges(three(), [{ change: 'flag', placement: 'p2' }], 'member', ids())).toThrow(Refused);
   });
 });

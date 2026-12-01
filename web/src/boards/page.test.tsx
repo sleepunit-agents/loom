@@ -112,7 +112,8 @@ const placed = (brick: string, params: object, over: Partial<Made> = {}): Made =
 const board = (id: string, placements: Made[], over: object = {}) => ({ id, thread, title: '', revision: 1, closed: false, trailAt: '2026-11-27T10:00:0' + id.at(-1) + 'Z', placements: placements.map((p, rank) => ({ ...p, rank })), ...over });
 const lanes = (over?: Partial<Made>) => placed('lanes', { project: 'garden' }, over);
 const ticket = (over?: Partial<Made>) => placed('ticket', { ticket: 't-7' }, over);
-// A brick the catalogue gives no big form: the question.
+// A placement given no big form. The page draws whatever canBeBig the board data says, so these fixtures set it
+// themselves; which bricks really can be big is pinned by the catalogue's own tests (src/core/boards/bricks/*.test.ts).
 const question = (over?: Partial<Made>) => placed('question', { item: 'in-3' }, { canBeBig: false, ...over });
 
 let tree: { root: Node; unmount(): void } | undefined;

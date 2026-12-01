@@ -274,14 +274,14 @@ describe.runIf(chrome && existsSync(join(root, 'board.html')))('the boards page 
   it('makes a small brick the big one, and offers that only where the brick can be big', async () => {
     const page = await open(), thread = newThread();
     await visit(page, thread);
-    const id = await board(page, thread, { brick: 'lanes', params: { project: 'pond' } }, { brick: 'ticket', params: { ticket: 't-32' } }, { brick: 'approval', params: { approval: 'ap-none' } });
-    const lanes = placement(page, LANES), ticket = placement(page, TICKET), approval = placement(page, APPROVAL);
+    const id = await board(page, thread, { brick: 'lanes', params: { project: 'pond' } }, { brick: 'ticket', params: { ticket: 't-32' } }, { brick: 'agents', params: {} });
+    const lanes = placement(page, LANES), ticket = placement(page, TICKET), small = placement(page, AGENTS);
     await expect.poll(() => lanes.getAttribute('data-form')).toBe('primary');
     // The big one and the small-only one have one control (remove); the small one that can be big has two.
     await expect.poll(() => frameButtons(ticket).count()).toBe(3);
     expect(await frameButtons(ticket).and(page.getByRole('button', { name: MAXIMIZE })).count()).toBe(1);
-    expect(await frameButtons(approval).count()).toBe(2);
-    expect(await frameButtons(approval).and(page.getByRole('button', { name: MAXIMIZE })).count()).toBe(0);
+    expect(await frameButtons(small).count()).toBe(2);
+    expect(await frameButtons(small).and(page.getByRole('button', { name: MAXIMIZE })).count()).toBe(0);
     expect(await frameButtons(lanes).and(page.getByRole('button', { name: MAXIMIZE })).count()).toBe(0);
     await mark(lanes, 'lanes'); await mark(ticket, 'ticket');
     // The controls are out of the way until the placement is pointed at or holds the keyboard; then they answer.
@@ -299,13 +299,13 @@ describe.runIf(chrome && existsSync(join(root, 'board.html')))('the boards page 
     await expect.poll(() => ticket.getAttribute('data-form')).toBe('primary');
     await expect.poll(() => lanes.getAttribute('data-form')).not.toBe('primary');
     // The old big one is first among the small, in loom's record and on the page.
-    expect(ranks(id)).toEqual(['ticket', 'lanes', 'approval']);
+    expect(ranks(id)).toEqual(['ticket', 'lanes', 'agents']);
     expect(await page.locator(PLACEMENT).evaluateAll((all) => all.filter((el) => el.getAttribute('data-form') !== 'primary').sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((el) => (el as unknown as { kept?: string }).kept ?? ''))).toEqual(['lanes', '']);
     // Moved, not redrawn.
     expect(await marked(lanes)).toBe('lanes'); expect(await marked(ticket)).toBe('ticket');
     await expect.poll(() => frameButtons(ticket).count()).toBe(2);
     await expect.poll(() => frameButtons(lanes).and(page.getByRole('button', { name: MAXIMIZE })).count()).toBe(1);
-    expect(await frameButtons(approval).count()).toBe(2);
+    expect(await frameButtons(small).count()).toBe(2);
     await expect.poll(() => layoutFaults(page)).toEqual([]);
     await holdsNoState(page, [id, thread]);
   });
