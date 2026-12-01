@@ -562,6 +562,12 @@ const upgrades: readonly (readonly string[])[] = [
   // 63: the note a trace step delivers, bound when loom writes it (conversation.sessionNote). Every step kept before
   // has none, so none is attributed to anybody.
   [`ALTER TABLE job_trace ADD COLUMN note_item text`],
+
+  // 64: indexes for the usage reads (runtime/job-usage-queries.ts), which a live query runs again after every write:
+  // a conversation's jobs, and the mail each job took, which held a read of the conversation's whole inbox per job.
+  // No row changes (t-2474).
+  ['CREATE INDEX `jobs_conversation_idx` ON `jobs` (`conversation`);',
+   'CREATE INDEX `inbox_job_idx` ON `inbox` (`job`);'],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

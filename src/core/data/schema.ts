@@ -558,6 +558,9 @@ export const inbox = sqliteTable('inbox', {
   // The rows still holding words, by source (schema 62): the sweep's timer reads them after every write
   // (conversations/lifetime.ts), and they are few beside the rows whose words are gone.
   index('inbox_words_source_idx').on(t.source).where(sql`${t.words} is not null`),
+  // The mail a job took (schema 64): the usage reads find each job's trigger delivery by its job
+  // (runtime/job-usage-queries.ts, firing), as do the trigger and reply checks.
+  index('inbox_job_idx').on(t.job),
 ]);
 
 /** The things an inbox item is about. */
@@ -1173,6 +1176,8 @@ export const jobs = sqliteTable('jobs', {
   index('jobs_account_claimed_idx').on(t.account, t.claimedAt).where(sql`${t.account} is not null`),
   // The usage reads' period (runtime/job-usage-queries.ts, windowFilter) is a range of this column (schema 62).
   index('jobs_queued_at_idx').on(t.queuedAt),
+  // A conversation's jobs: the usage reads take every job of a conversation (runtime/job-usage-queries.ts; schema 64).
+  index('jobs_conversation_idx').on(t.conversation),
 ]);
 
 /** Counts for one attempt. An absent counter is unknown, including for jobs with no report. */
