@@ -469,7 +469,7 @@ describe('the menu', () => {
     const answer = (name: string, rows: object[]) => (variables: Record<string, unknown>) => { sent[name] = variables; return { status: 'live', data: { rows } }; };
     await open({ ...listed(),
       MenuTickets: answer('MenuTickets', [{ id: 't-12', title: 'Mend the pond liner', status: 'in_progress', type: 'task', project: 'garden' }, { id: 't-9', title: 'The pond, end to end', status: 'open', type: 'epic', project: 'garden' }]),
-      MenuProjects: answer('MenuProjects', [{ id: 'pond', name: 'Pond', lifecycle: 'active' }]),
+      MenuProjects: answer('MenuProjects', [{ id: 'pond', name: 'Pond', lifecycle: 'active' }, { id: 'Team/API', name: 'Pond API', lifecycle: 'active' }]),
       MenuPages: answer('MenuPages', [{ slug: 'pond-pump-manual', title: 'Pond pump manual', domain: 'ours/garden' }]) });
     await typed('pond');
     // Not while the member is still typing.
@@ -482,7 +482,8 @@ describe('the menu', () => {
     const groups = drawn();
     // Equal matches keep loom's order, the most recently changed first.
     expect(groups.find((g) => g[0] === 'Tickets')).toEqual(['Tickets', 'Mend the pond liner t-12 · in progress · garden', 'The pond, end to end t-9 · epic · open · garden']);
-    expect(groups.find((g) => g[0] === 'Projects')).toEqual(['Projects', 'Pond project']);
+    // Any id a project brick takes stands, capitals and `/` among them.
+    expect(groups.find((g) => g[0] === 'Projects')).toEqual(['Projects', 'Pond project', 'Pond API project']);
     expect(groups.find((g) => g[0] === 'Knowledge')).toEqual(['Knowledge', 'Pond pump manual ours/garden']);
     const ticket = options().findIndex((o) => text(o).startsWith('Mend the pond liner'));
     for (let i = 0; i < ticket; i++) await key('ArrowDown');
@@ -521,6 +522,15 @@ describe('the menu', () => {
     expect(text(dialog())).not.toContain('Nothing matches');
     await feed({ MenuTickets: empty });
     expect(text(dialog())).toContain('Nothing matches');
+  });
+  it('does not say nothing matches while Comms\' search for the words is still coming', async () => {
+    const empty = { status: 'live', data: { rows: [] } };
+    await open({ ...listed([]), BoardsThreadSearch: { status: 'loading' }, MemoryPeople: { status: 'live', data: { memoryPeople: [] } }, MenuTickets: empty, MenuProjects: empty, MenuPages: empty });
+    await typed('zq');
+    await act(async () => { await new Promise((done) => setTimeout(done, 260)); });
+    await key('Enter'); // the one option: Search all conversations for "zq"
+    expect(text(dialog())).toContain('Searching…');
+    expect(text(dialog())).not.toContain('Nothing matches');
   });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });

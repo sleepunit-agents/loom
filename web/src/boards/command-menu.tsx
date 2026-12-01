@@ -19,7 +19,7 @@ import { useMemoryQuery } from '../memory/query';
 import { contacts } from '../pieces/people/model';
 import { personPlace } from './people-place';
 import { useMenuSearch, useQuiet } from './command-search';
-import { knowledgePageRef } from '../../../src/core/boards/refs';
+import { knowledgePageRef, recordRef, ticketRef } from '../../../src/core/boards/refs';
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command';
 
 /** One entry of `bricks.catalogue`, as much of it as the menu reads. `params` is the brick's JSON Schema (input). */
@@ -142,7 +142,6 @@ export function CommandMenu(props: CommandMenuProps) {
 
 type Group = 'bricks' | 'actions' | 'people' | 'tickets' | 'projects' | 'knowledge' | 'conversations';
 const GROUPS: Record<Group, string> = { bricks: 'Bricks', actions: 'Actions', people: 'People', tickets: 'Tickets', projects: 'Projects', knowledge: 'Knowledge', conversations: 'Conversations' };
-const ticketId = /^t-[1-9][0-9]*$/, projectId = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 /** At most this many people stand in the menu at once; the rest are in the People brick. */
 const PEOPLE = 8;
 /** One option: its words for matching, how it is drawn, and what choosing it does. A conversation is a link. */
@@ -259,10 +258,10 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     // What loom found for the words: it matched them already, so each stands at least as a match anywhere.
     if (typed.trim()) {
       const at = (words: string[]) => Math.max(1, score(typed, ...words));
-      for (const t of sought.tickets.rows) if (ticketId.test(t.id)) options.push({ key: 'ticket:' + t.id, group: 'tickets', score: at([t.id, t.title]),
+      for (const t of sought.tickets.rows) if (ticketRef.test(t.id)) options.push({ key: 'ticket:' + t.id, group: 'tickets', score: at([t.id, t.title]),
         choose: () => put('ticket', { ticket: t.id }),
         draw: <><span>{t.title}</span><small> {t.id} · {t.type === 'task' ? '' : t.type + ' · '}{t.status.replace('_', ' ')}{t.project ? ` · ${t.project}` : ''}</small></> });
-      for (const p of sought.projects.rows) if (projectId.test(p.id)) options.push({ key: 'project:' + p.id, group: 'projects', score: at([p.name, p.id]),
+      for (const p of sought.projects.rows) if (recordRef.test(p.id)) options.push({ key: 'project:' + p.id, group: 'projects', score: at([p.name, p.id]),
         choose: () => put('project', { project: p.id }),
         draw: <><span>{p.name}</span><small> project{p.lifecycle && p.lifecycle !== 'active' ? ` · ${p.lifecycle}` : ''}</small></> });
       for (const g of sought.pages.rows) if (knowledgePageRef.test(g.slug)) options.push({ key: 'page:' + g.slug, group: 'knowledge', score: at([g.title, g.slug, g.domain ?? '']),
@@ -313,7 +312,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
             // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
         <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions and conversations'}>
-          {!asking && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && directory.status !== 'loading' && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
+          {!asking && !searching && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && directory.status !== 'loading' && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
           {groups.map((g, i) => (
             <Fragment key={g.group + g.label}>
               {i > 0 && <CommandSeparator />}
