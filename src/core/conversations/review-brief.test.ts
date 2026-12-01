@@ -188,6 +188,19 @@ it('tells a reviewer CLEAR is expected when nothing material is wrong, and that 
   expect(brief.split('\n').at(-1)).toContain('exactly `VERDICT: CLEAR` or `VERDICT: BLOCKING`');
 });
 
+it('tells reviewers and referees alike that only security and genuinely broken functionality block (2026-12-01)', () => {
+  const review = reviewBrief({ role, target, contract: 'Check t-17.' });
+  const { brief: referee } = refereeBrief({ ...refereeInput, findings: [finding(1)], notes: new Map() });
+  for (const brief of [review, referee]) {
+    expect(brief).toContain('CRITICAL or MAJOR is only for a security hole, or for functionality that is actually broken in ordinary use.');
+    expect(brief).toContain('accessibility gaps, a rare edge case whose result is mild');
+    expect(brief).toContain('A rare edge case whose result is severe (a security compromise, data lost or exposed, control of the machine) is still CRITICAL or MAJOR.');
+  }
+  expect(referee).toContain('Accessibility gaps and rare cases with a mild result are POLISH.');
+  // The answer rule stays last in a reviewer's brief.
+  expect(review.split('\n').at(-1)).toContain('exactly `VERDICT: CLEAR` or `VERDICT: BLOCKING`');
+});
+
 it('tells a referee that unrelated new findings each round are churn, and to weigh each as real and introduced (t-2483)', () => {
   const { brief } = refereeBrief({ ...refereeInput, findings: [finding(1)], notes: new Map() });
   expect(brief).toContain('A reviewer that raises new findings in unrelated places each round is evidence of churn, a reviewer primed to always find something, not evidence that the change is broken.');
