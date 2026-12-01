@@ -92,9 +92,6 @@ button.board-more:is(:hover, :focus-visible) { color: var(--foreground); backgro
 .board-problem { font-size: var(--bk-sm); line-height: 1.45; color: var(--tone-bad); overflow-wrap: anywhere; }
 /* Something said aloud on this page is a line of words where it happened: it does not float (../pair/screen.css gives its own alerts a shadow). */
 .boards-page :is(.board-placement, .boards-talk) [role='alert'] { box-shadow: none; }
-/* Prose that is the thing itself (a report, an answer): in ink, its paragraphs and lists a little apart. */
-.board-prose { color: var(--foreground); overflow-wrap: anywhere; }
-.board-prose :is(p, ul, ol, pre) + :is(p, ul, ol, pre) { margin-top: var(--bk-2); }
 .board-time { font-size: var(--bk-sm); color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .board-placement .font-mono { font-size: .86em; }
 .board-placement :is(p, li, dd) a:not([class]) { color: var(--foreground); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: .18em; }
@@ -263,7 +260,6 @@ button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outl
 .board-session-talk [data-variant='ghost'] > [data-slot='bubble-content'] { color: var(--foreground); }
 .board-session-talk [data-variant='secondary'] > [data-slot='bubble-content'] { border-color: var(--border); color: var(--foreground); }
 .board-session-talk [data-variant='destructive'] > [data-slot='bubble-content'] { color: var(--tone-bad); }
-.board-session-talk .pair-prose :is(code):not(pre code) { font-family: var(--font-mono); font-size: .9em; padding: 0 .3em; border-radius: var(--radius-bar); background: var(--wash); }
 .board-session-talk [data-slot='trace-line'] { font-size: var(--bk-sm); }
 .board-session-talk [data-slot='trace-collapsible-content-inner'] > .board-steps { margin-top: 0; }
 .board-session-run[data-folded='false'] > .board-steps { margin-inline-start: calc(-1 * var(--bk-0)); }
@@ -327,7 +323,6 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 
 /* project */
 .board-project-goal { color: var(--foreground); }
-.board-project-goal :is(p, ul, ol) + :is(p, ul, ol) { margin-top: var(--bk-2); }
 .board-placement[data-form='side'] .board-project-goal { font-size: var(--bk-sm); color: var(--muted-foreground); }
 .board-project-said { display: block; }
 .board-project-said + .board-project-said { margin-top: var(--bk-0); }
@@ -390,7 +385,7 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-patch-hunk:first-child { margin-top: 0; }
 /* file: a file the agent placed (./bricks-file.tsx). An image fitted to the brick, pressed open to its full size in place
    (never wider than the brick: nothing on a board scrolls sideways); text and code numbered by the sheet, wrapping as a
-   patch does; markdown in the chat's own prose. */
+   patch does; markdown as all prose is (../pair/prose.css). */
 .board-file-picture { display: block; width: 100%; padding: 0; border: 0; background: transparent; border-radius: var(--radius-inner); cursor: zoom-in; }
 .board-file-picture[data-size='full'] { cursor: zoom-out; }
 .board-file-picture[data-size='thumb'] { cursor: default; }
@@ -407,12 +402,6 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-file-text > code { display: block; font: inherit; }
 .board-file-line { display: block; position: relative; padding-left: 5ch; counter-increment: board-file-line; }
 .board-file-line::before { content: counter(board-file-line); position: absolute; left: 0; width: 3.5ch; text-align: right; color: var(--faint); user-select: none; }
-.board-file-markdown { overflow-wrap: anywhere; }
-.board-file-markdown :is(h1, h2, h3, h4) { color: var(--foreground); font-weight: 500; line-height: 1.3; margin-top: var(--bk-3); }
-.board-file-markdown :is(h1, h2, h3, h4):first-child { margin-top: 0; }
-.board-file-markdown h1 { font-size: var(--bk-md); letter-spacing: -.005em; }
-.board-file-markdown h2 { font-size: var(--bk-md); color: var(--muted-foreground); }
-.board-file-markdown :is(h3, h4) { font-size: var(--bk-sm); text-transform: none; }
 .board-row-ref { color: var(--faint); margin-left: var(--bk-15); white-space: nowrap; }
 .board-placement[data-form='side'] form[aria-label='File a ticket'] { gap: var(--bk-2); }
 .board-placement[data-form='side'] form[aria-label='File a ticket'] textarea { min-height: 2.2em; }
@@ -453,18 +442,9 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-tempo-failed { color: var(--tone-bad); }
 
 /* ── What the knowledge bricks add ─────────────────────────────────────────────────────────────── */
-/* A knowledge page is read: a comfortable measure, and the markdown's own structure said quietly. */
+/* A knowledge page is read: a comfortable measure; its markdown is prose as everywhere (../pair/prose.css). */
 .board-knowledge-body { max-width: 40rem; color: var(--foreground); line-height: 1.6; overflow-wrap: anywhere; }
 .board-knowledge-body[data-form='side'] { font-size: var(--bk-sm); color: var(--muted-foreground); line-height: 1.5; }
-.board-knowledge-body :is(h1, h2, h3, h4) { margin: var(--bk-4) 0 var(--bk-1); font-size: var(--bk-md); font-weight: 500; line-height: 1.4; color: var(--foreground); }
-.board-knowledge-body :is(h1, h2) { font-size: var(--bk-lg); }
-.board-knowledge-body > :first-child, .board-knowledge-body > * > :first-child { margin-top: 0; }
-.board-knowledge-body :is(p, ul, ol, table, pre, blockquote) + :is(p, ul, ol, table, pre, blockquote) { margin-top: var(--bk-2); }
-.board-knowledge-body li + li { margin-top: var(--bk-0); }
-.board-knowledge-body table { width: 100%; border-collapse: collapse; font-size: var(--bk-sm); }
-.board-knowledge-body :is(th, td) { padding: var(--bk-15) var(--bk-3) var(--bk-15) 0; border: 0; border-bottom: 1px solid var(--surface-edge); text-align: left; vertical-align: baseline; background: none; }
-.board-knowledge-body th { font-size: var(--bk-xs); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
-.board-knowledge-body blockquote { padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); color: var(--muted-foreground); }
 .board-knowledge-add { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-2); }
 .board-knowledge-add .board-input { flex: 1 1 12rem; width: auto; }
 /* A person: a sentence of who they are under the name; an address with what is known of it small beside it. */
@@ -478,7 +458,6 @@ button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justif
 .board-person-note > summary > span::before { content: '›'; display: inline-block; width: 1em; color: var(--faint); }
 .board-person-note[open] > summary > span::before { rotate: 90deg; }
 .board-person-note > p { margin: var(--bk-1) 0 0 1em; }
-.board-knowledge-body[data-form='side'] :is(h1, h2, h3, h4) { margin-top: var(--bk-2); font-size: var(--bk-sm); }
 .board-person-reach .board-time, .board-person-note .board-time { color: inherit; }
 .board-placement[data-form='side'] .board-person-summary { font-size: var(--bk-sm); color: var(--muted-foreground); }
 /* A list's search: one field, and its control beside it. */

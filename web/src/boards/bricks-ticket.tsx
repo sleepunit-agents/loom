@@ -2,7 +2,7 @@
  * bricks"). The rest of what it shows and its edit forms are in ./bricks-ticket-edit.tsx. */
 import { useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, State, Time, Unavailable, actorChip, count, useOwnFlag, words, type BodyProps, type Tone, Input } from './brick-kit';
 import { useTicketMore } from './bricks-ticket-edit';
 import type { Form } from './layout';
@@ -77,9 +77,9 @@ export function Ticket({ params, form, act, raise }: BodyProps) {
       {/* The small form says the goal while the ticket is open, and why it was closed once it is. */}
       {((t.goal && (big || t.status !== 'closed')) || (big && (t.why || t.doneWhen))) && (
         <Facts>
-          {t.goal && (big || t.status !== 'closed') && <Fact wide label="Goal">{big ? <Reply words={t.goal} /> : <Excerpt lines={2}><Reply words={t.goal} /></Excerpt>}</Fact>}
-          {big && t.why && <Fact wide label="Why"><Reply words={t.why} /></Fact>}
-          {big && t.doneWhen && <Fact wide label="Done when"><Reply words={t.doneWhen} /></Fact>}
+          {t.goal && (big || t.status !== 'closed') && <Fact wide label="Goal">{big ? <Prose words={t.goal} /> : <Excerpt lines={2}><Prose words={t.goal} /></Excerpt>}</Fact>}
+          {big && t.why && <Fact wide label="Why"><Prose words={t.why} /></Fact>}
+          {big && t.doneWhen && <Fact wide label="Done when"><Prose words={t.doneWhen} /></Fact>}
         </Facts>
       )}
       {more.facts}

@@ -7,7 +7,7 @@
  * asked for: none of them is a live read (docs/specs/boards.md, "Live reads and their cost"). */
 import { useState, type ReactNode } from 'react';
 import { useDataOnce } from '../data/graphql';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { Action, Actions, Chip, Fact, Fold, Loading, Note, Row, Rows, State, Time, actorChip, type Tone } from './brick-kit';
 import { threadPath } from './agents-data';
 
@@ -81,7 +81,7 @@ function PostPage({ ticket, before, more }: { ticket: string; before: string; mo
   return (
     <>
       <Rows label="Ticket story" beside>{posts.slice(0, PAGE).map((p) => (
-        <Row key={p.id} title={actorChip('agent', p.agent)} end={<Time at={p.at} />}><Reply words={p.words} /></Row>
+        <Row key={p.id} title={actorChip('agent', p.agent)} end={<Time at={p.at} />}><Prose words={p.words} /></Row>
       ))}</Rows>
       {posts.length > PAGE && more(posts[PAGE - 1].id)}
     </>
@@ -118,7 +118,7 @@ function Rounds({ ticket, changes }: { ticket: string; changes: Map<string, numb
     <Rows label="Loom's reviews" beside>{rounds.map((r) => (
       <Row key={r.job} title={`Round ${r.round} · #${changes.get(r.change)} · ${r.headCommit.slice(0, 8)}`}
         end={<><State tone={roundTone(r)}>{roundWord(r)}</State><Time at={r.completedAt ?? r.requestedAt} /></>}>
-        {r.findings ? <Reply words={r.findings} /> : undefined}
+        {r.findings ? <Prose words={r.findings} /> : undefined}
       </Row>
     ))}</Rows>
   );
@@ -135,7 +135,7 @@ function GithubPage({ ticket, before, more }: { ticket: string; before: Cursor; 
         const [word, tone] = githubWords[r.state] ?? [r.state.toLowerCase(), 'neutral' as Tone], href = githubHref(r.url);
         return (
           <Row key={r.id} title={r.login ?? 'GitHub reviewer'} end={<><State tone={tone}>{word}</State><Time at={r.submittedAt} /></>}>
-            {r.body && <Reply words={r.body} />}
+            {r.body && <Prose words={r.body} />}
             {href && <Note><a href={href} target="_blank" rel="noopener noreferrer">Open on GitHub</a></Note>}
           </Row>
         );

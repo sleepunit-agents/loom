@@ -11,6 +11,7 @@ const once = vi.hoisted(() => vi.fn());
 vi.mock('../data/graphql', () => ({ useDataQuery: feed, useDataOnce: once }));
 import { brickView, loadBricks, type Params } from './bricks';
 import type { Form } from './layout';
+import { Prose } from '../pair/prose';
 
 await loadBricks();
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -248,7 +249,8 @@ it('asks for loom\'s reviews only once it is opened, and draws each round with i
     'Round 2 · highCurrent commit aaaaaaaClear',
     'Round 3 · highCurrent commit aaaaaaaPending',
   ]);
-  expect(tree!.root.findAll((node) => node.type === 'pre' && node.props.className === 'board-tail').map(said)).toEqual(['The pump is read once.\nRead it twice.']);
+  // The findings are an agent's words: drawn as all its words are (../pair/prose.tsx), as the ticket's history draws them.
+  expect(tree!.root.findAllByType(Prose).map((p) => p.props.words)).toEqual(['The pump is read once.\nRead it twice.']);
   // Closed, it asks for nothing more and draws none of it.
   const calls = asked('ChangeReviewHistory').length;
   await act(async () => reviewOpener().props.onClick());
@@ -387,7 +389,8 @@ it('draws a frozen review\'s round with its verdict and commit, and a chip to th
   // The round's session is asked for with the rest of it.
   expect(String(asked('ChangeReviewHistory')[0][0])).toContain('conversation');
   expect(rows()).toEqual([
-    'Round 4 · mediumCurrent commit aaaaaaa SessionBlockingFindings- MAJOR src/pump.ts:1 tripled.\nVERDICT: BLOCKING',
+    // A finding in a list is drawn as a list (its item's words, the list's own line breaks around it).
+    'Round 4 · mediumCurrent commit aaaaaaa SessionBlockingFindings\nMAJOR src/pump.ts:1 tripled.\nVERDICT: BLOCKING\n',
     'Round 5 · mediumEarlier commit bbbbbbb SessionNo verdictFindingsThe reviewer did not return a final verdict.',
     'Round 6 · highCurrent commit aaaaaaaClearFindingsVERDICT: CLEAR',
   ]);

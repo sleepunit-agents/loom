@@ -2,7 +2,7 @@
  * "The first bricks"). */
 import { useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { Action, Excerpt, Few, Lead, More, Loading, Note, Problem, Time, Unavailable, useOwnFlag, words, type BodyProps, Input } from './brick-kit';
 import { useTicketAction } from './ticket-action';
 
@@ -35,7 +35,7 @@ export function Comments({ params, form, act, raise }: BodyProps) {
             {notes.map((n) => (
               <li key={n.seq}>
                 <p className="board-meta"><b>{n.actor}</b><Time at={n.at} /></p>
-                {big ? <Reply words={n.text} /> : <Excerpt lines={2}><Reply words={n.text} /></Excerpt>}
+                {big ? <Prose words={n.text} /> : <Excerpt lines={2}><Prose words={n.text} /></Excerpt>}
               </li>
             ))}
           </ol>

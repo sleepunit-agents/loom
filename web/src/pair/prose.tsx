@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import { visit, SKIP } from 'unist-util-visit';
 import type { Root, PhrasingContent } from 'mdast';
 import { SourceBlock } from './highlight';
+import './prose.css';
 
 function ticketReferences() {
   return (tree: Root) => {
@@ -24,9 +25,15 @@ function ticketReferences() {
   };
 }
 
-export function Reply({ words }: { words: string }) {
+/** An agent's or a member's words as the page shows them, wherever it shows them: the chat, a session's
+ * conversation, a ticket, a comment, a knowledge page, a file. Markdown (GitHub's tables and lists, a line break
+ * where the words break), never raw markup: HTML in the words is text, an image is dropped, and a link keeps only
+ * an http(s) address or a ticket's own (t-123, which opens its preview; a GitHub pull request link previews too).
+ * Code blocks are SourceBlocks. Its look is ./prose.css, the one stylesheet for prose; `compact` is a side form's
+ * tighter spacing and quieter headings. */
+export function Prose({ words, compact }: { words: string; compact?: boolean }) {
   return (
-    <div className="pair-prose space-y-3 whitespace-normal [&_a]:underline [&_ol]:list-decimal [&_ul]:list-disc">
+    <div className="loom-prose" data-compact={compact || undefined}>
       <Markdown
         remarkPlugins={[remarkGfm, remarkBreaks, ticketReferences]}
         disallowedElements={['img']}

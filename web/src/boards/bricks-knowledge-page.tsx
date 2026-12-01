@@ -8,7 +8,7 @@ import { knowledgeAnnotations, knowledgeTopicRef } from '../../../src/core/board
 import { memberOperation } from '../data/operation';
 import { memoryQueries, type KnowledgePage as Page } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
-import { Reply } from '../pair/reply';
+import { Prose } from '../pair/prose';
 import { freshWord } from '../pieces/knowledge/model';
 import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, Segmented, State, Time, Unavailable, freshTone, pageChip, words, type Act, type Params, Input } from './brick-kit';
 import type { Form } from './layout';
@@ -66,8 +66,8 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
           {page.checked?.by ? ` · Last check by ${page.checked.by}` : ''}
         </Note>
       )}
-      {big ? <div className="board-knowledge-body" data-form={form}><Reply words={body} /></div>
-        : <Excerpt lines={5}><div className="board-knowledge-body" data-form={form}><Reply words={first} /></div></Excerpt>}
+      {big ? <div className="board-knowledge-body" data-form={form}><Prose words={body} /></div>
+        : <Excerpt lines={5}><div className="board-knowledge-body" data-form={form}><Prose words={first} compact /></div></Excerpt>}
       {may && (
         <Actions>
           <Action disabled={busy || !may.canVerify} onClick={() => void run('verify', 'mind.knowledgeVerify', { slug }, {}, 'Check saved')}>Still true</Action>
