@@ -25,3 +25,7 @@ it('submits an Inbox answer on plain HTTP when only getRandomValues is available
  expect(path).toBe('/api/inbox/answer');
  expect(JSON.parse(request.body).id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });
+it('keeps what loom said when it refused, for the page that shows it',async()=>{
+ vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({ok:false,code:'conflict',message:'A newer turn has failed since.'},{status:409})));
+ await expect(memberOperation('comms.resend',{thread:'th:1',job:'job-1'})).rejects.toMatchObject({message:'Could not save',status:409,code:'conflict',reason:'A newer turn has failed since.'});
+});

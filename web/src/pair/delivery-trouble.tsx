@@ -5,7 +5,7 @@
  * fixed reasons (`commsDeliveryTrouble`): never the conversation's words. */
 import { useState } from 'react';
 import { useDataQuery } from '../data/graphql';
-import { memberOperation } from '../data/operation';
+import { MemberOperationError, memberOperation } from '../data/operation';
 import { Button } from './ui/button';
 
 type Turn = { job: string; stage: string | null; why: string; hint: string | null };
@@ -31,25 +31,21 @@ const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(
 const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /** One press, whatever happens to it: the command is named after the failure it answers, so a second press of the
- * same Resend replays the first one's answer instead of running again. `said` is what loom answered, when it is
- * worth saying: the failure pressed is no longer the latest, or loom started no turn and why. */
+ * same Resend replays the first one's answer instead of running again. A refusal loom explains (the failure pressed
+ * is no longer the latest, or loom started no turn, and why) keeps no receipt; its words are `said`. */
 function useAct() {
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [said, setSaid] = useState<string | null>(null);
-  const run = async (work: () => Promise<string | null | void>) => {
+  const run = async (work: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true); setError(false); setSaid(null);
-    try { setSaid((await work()) ?? null); } catch { setError(true); } finally { setBusy(false); }
+    try { await work(); }
+    catch (refused) { if (refused instanceof MemberOperationError && refused.code === 'conflict' && refused.reason) setSaid(refused.reason); else setError(true); }
+    finally { setBusy(false); }
   };
   return { busy, error, said, run };
 }
-type Resent = { resent: number; job: string | null; started: boolean; stale?: true; declined?: string };
-/** Resend of the failure on screen: its job goes with it, and loom checks it is still the latest (`stale` if not). */
-async function resend(thread: string, failed: string): Promise<string | null> {
-  const answer = await memberOperation<Resent>('comms.resend', { thread, job: failed }, `resend:${failed}`);
-  if (answer?.stale) return 'A newer turn has failed since. Resend that one.';
-  if (answer?.declined) return `loom did not start a turn: ${answer.declined}.`;
-  return null;
-}
+/** Resend of the failure on screen: its job goes with it, and loom checks it is still the latest. */
+const resend = (thread: string, failed: string) => memberOperation('comms.resend', { thread, job: failed }, `resend:${failed}`);
 
 /** The failure line and its control: why the latest turn failed, and Resend; or that loom is already trying again.
  * Beside the most recent failed message, or, when that message is not on the latest page, at the foot of the chat. */
@@ -93,7 +89,7 @@ export function StuckBanner({ thread, agent, trouble }: { thread: string; agent:
         <div className="mt-2 flex flex-wrap gap-2">
           <Button variant="outline" size="xs" disabled={act.busy} onClick={() => void act.run(() => resend(thread, trouble.failed!.job))}>Resend</Button>
           <Button variant="ghost" size="xs" disabled={act.busy}
-            onClick={() => void act.run(async () => { await Promise.all(stuck.map(id => memberOperation('inbox.dismissResult', { id }, `dismiss:${id}`))); })}>
+            onClick={() => void act.run(() => Promise.all(stuck.map(id => memberOperation('inbox.dismissResult', { id }, `dismiss:${id}`))))}>
             Dismiss stuck mail ({stuck.length})
           </Button>
         </div>

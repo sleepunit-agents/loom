@@ -553,7 +553,6 @@ it('lets only the thread\'s member read why delivery failed, resend the stuck ma
   const stuck = { thread: 'th:pump', job: failed };
   f.root.writes.run(() => {
     f.db.insert(agentRunSettings).values({ agent: 'art', houseRepository: 'https://example.org/house', houseFile: 'Housefile', houseBranch: 'main', nestedContainers: false, gpu: false }).run();
-    f.db.insert(agentModels).values({ agent: 'art', model: 'primary', position: 0 }).run();
     for (let n = 0; n < 4; n++) f.db.insert(jobs).values({ id: n === 3 ? failed : `${failed}-${n}`, agent: 'art', conversation: opened.value.conversation, member: 'alice', title: 'Pump', state: 'failed', brief: '', model: 'primary',
       startedByKind: 'agent', startedBy: 'art', houseRepository: 'r', houseFile: 'f', houseBranch: 'b', queuedAt: new Date(Date.parse(at) + n).toISOString(), endedAt: at,
       exitCode: BODY_EXIT.mail, exitBy: 'body', failedReason: 'body-error' }).run();
@@ -579,14 +578,32 @@ it('lets only the thread\'s member read why delivery failed, resend the stuck ma
   expect((await f.post('inbox.dismissResult', { id: sent[0] }, 'bob-dismiss-after', 'bob')).status).toBe(403);
   // Resend goes as the same mail; the same command twice runs once; a second Resend finds the turn under way.
   const messagesBefore = f.db.select().from(messages).all().length, agentMail = () => f.db.select().from(inbox).where(eq(inbox.toKind, 'agent')).all().map(item => item.id);
-  // An older failure's Resend (a tab left open on it) is stale: nothing is sent.
-  expect(await (await f.post('comms.resend', { thread: 'th:pump', job: `${failed}-0` }, `resend:${failed}-0`)).json()).toEqual({ ok: true, value: { resent: 0, job: null, started: false, stale: true } });
+  const receipt = (id: string) => f.db.select().from(operationResults).where(eq(operationResults.id, id)).all();
+  // An older failure's Resend (a tab left open on it) is stale: refused, nothing sent, no receipt kept.
+  const stale = await f.post('comms.resend', { thread: 'th:pump', job: `${failed}-0` }, `resend:${failed}-0`);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ ok: false, code: 'conflict', message: 'A newer turn has failed since. Resend that one.' });
+  expect(receipt(`resend:${failed}-0`)).toEqual([]);
+  // The agent has no model: loom starts no turn, says why, keeps no receipt, and the mail stays with its failure.
+  const held = () => f.db.select({ id: inbox.id, job: inbox.job, state: inbox.state }).from(inbox).where(eq(inbox.toKind, 'agent')).all();
+  const beforeDecline = held();
+  const declined = await f.post('comms.resend', stuck, `resend:${failed}`);
+  expect(declined.status).toBe(409);
+  expect(await declined.json()).toEqual({ ok: false, code: 'conflict', message: 'loom did not start a turn: the agent has no model to run on.' });
+  expect(receipt(`resend:${failed}`)).toEqual([]);
+  expect(held()).toEqual(beforeDecline);
   expect(f.db.select().from(jobs).where(eq(jobs.state, 'queued')).all()).toEqual([]);
+  expect((await f.query(read)).body.data?.commsDeliveryTrouble).toMatchObject({ stuck: [sent[1]], failed: { job: failed } });
+  // Once the agent has a model, the same button, the same command, starts the turn.
+  f.root.writes.run(() => f.db.insert(agentModels).values({ agent: 'art', model: 'primary', position: 0 }).run());
   const first = await (await f.post('comms.resend', stuck, `resend:${failed}`)).json() as { ok: boolean; value: { resent: number; job: string } };
   expect(first).toEqual({ ok: true, value: { resent: 1, job: expect.stringMatching(/^job-/), started: true } });
   expect(await (await f.post('comms.resend', stuck, `resend:${failed}`)).json()).toEqual(first);
   expect(await (await f.post('comms.resend', stuck, 'resend:other')).json()).toEqual({ ok: true, value: { resent: 0, job: first.value.job, started: false } });
   expect(f.db.select().from(jobs).where(eq(jobs.state, 'queued')).all().map(job => job.id)).toEqual([first.value.job]);
+  expect(f.db.select().from(inbox).where(eq(inbox.id, sent[1])).get()).toMatchObject({ state: 'waiting', job: first.value.job });
+  // Mail a turn now holds is not stuck: not even its member may dismiss it under that turn.
+  expect((await f.post('inbox.dismissResult', { id: sent[1] }, 'alice-dismiss-held')).status).toBe(403);
   expect(f.db.select().from(inbox).where(eq(inbox.id, sent[1])).get()).toMatchObject({ state: 'waiting', job: first.value.job });
   expect(f.db.select().from(messages).all()).toHaveLength(messagesBefore);
   expect(agentMail()).toEqual(sent);

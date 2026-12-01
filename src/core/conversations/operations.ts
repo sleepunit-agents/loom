@@ -11,6 +11,7 @@ import { sqlRule } from '../../policy-sql.js';
 import { actionResults, deletedThreads, inbox, threads, type conversations } from '../data/schema.js';
 import { CommsMessages } from './messages.js';
 import { MESSAGE_WORDS_MAX } from './words.js';
+import { stuckMail as leftUndelivered } from '../../runtime/delivery-trouble.js';
 
 type Conversation = typeof conversations.$inferSelect;
 type Thread = typeof threads.$inferSelect;
@@ -30,15 +31,17 @@ export interface ConversationOperationOptions {
   sentFromBoards?(thread: string, board: string | null, at: string): void;
   /** Admit the conversation's stuck mail again, as it is, for the failure `failed` names (runtime/jobs.ts, Jobs.resend).
    * Without it there is no Resend. */
-  resend?(conversation: string, failed: string): z.infer<typeof resendOutput>;
+  resend?(conversation: string, failed: string): ResendOutcome;
 }
 
 const target = z.object({ thread: z.string().min(1) }).strict();
 const acknowledgement = z.object({ saved: z.literal(true) }).strict();
-/** What Resend answers: how much went again and the conversation's job now; `stale` when the failure pressed is no
- * longer the latest, nothing done; `declined` when loom started no turn, with why, the mail left where it was. */
-const resendOutput = z.object({ resent: z.number().int().nonnegative(), job: z.string().nullable(), started: z.boolean(),
-  stale: z.literal(true).optional(), declined: z.string().optional() }).strict();
+/** What Resend answers when it did something or found a turn already there: how much went again and the
+ * conversation's job now. A Resend of a failure that is no longer the latest, and one loom started no turn for, are
+ * refused (`conflict`, with why) and keep no receipt, so the same button may be pressed again once that changes. */
+const resendOutput = z.object({ resent: z.number().int().nonnegative(), job: z.string().nullable(), started: z.boolean() }).strict();
+/** What Jobs.resend says, for the composition to hand over. */
+export interface ResendOutcome extends z.infer<typeof resendOutput> { stale?: true; declined?: string }
 const answerInput = z.object({ item: z.string().min(1), answer: z.enum(inbox.answer.enumValues), words: z.string().max(MESSAGE_WORDS_MAX).optional() }).strict();
 const changeInput = z.discriminatedUnion('change', [
   target.extend({ change: z.literal('rename'), title: threadTitle }),
@@ -159,10 +162,12 @@ export function registerConversationOperations(operations: Operations, service: 
     if (viewer.kind !== 'member') return undefined;
     const item = service.db.select().from(inbox).where(eq(inbox.id, id)).get();
     // What they dismissed already stays theirs to dismiss: a press repeated after it went through says saved again.
-    const theirs = item?.state === 'waiting' || (item?.state === 'resolved' && item.answer === 'dismiss' && item.answeredBy === viewer.id);
-    if (!item?.conversation || item.toKind !== 'agent' || !theirs) return undefined;
+    const dismissed = item?.state === 'resolved' && item.answer === 'dismiss' && item.answeredBy === viewer.id;
+    if (!item?.conversation || item.toKind !== 'agent' || (item.state !== 'waiting' && !dismissed)) return undefined;
     const conversation = cvs.conversation(item.conversation);
     if (conversation.member !== viewer.id || item.to !== conversation.agent) return undefined;
+    // Only mail no job is left to take (delivery-trouble.ts, stuckMail): never mail a turn holds or is about to take.
+    if (!dismissed && !leftUndelivered(service.db, conversation.id, conversation.agent).items.includes(item.id)) return undefined;
     const thread = service.db.select().from(threads).where(eq(threads.conversation, conversation.id)).get();
     return thread && options.authorize(viewer, { action: 'change', change: 'dismiss', thread, conversation }) ? item : undefined;
   };
@@ -197,7 +202,10 @@ export function registerConversationOperations(operations: Operations, service: 
     run(ctx, i) {
       member(ctx.viewer);
       const thread = service.threads.thread(i.thread);
-      const result = resend(thread.conversation, i.job);
+      const { stale, declined, ...result } = resend(thread.conversation, i.job);
+      // Refused, not answered: the transaction rolls back and no receipt is kept for this command.
+      if (stale) throw new OperationError('conflict', 'A newer turn has failed since. Resend that one.');
+      if (declined !== undefined) throw new OperationError('conflict', `loom did not start a turn: ${declined}.`);
       if (result.resent) { changed(ctx, i.thread); ctx.changed('inbox', thread.conversation); ctx.changed('messages', i.thread); }
       if (result.job) ctx.changed('job', result.job);
       return result;

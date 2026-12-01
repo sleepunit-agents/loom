@@ -77,7 +77,8 @@ first read timestamp, returns only `{saved:true}`, and publishes `actionResults`
 after its receipt commits. Ownership is checked again before receipt replay.
 
 The same operation settles stuck mail in the member's own conversation (t-2473): an inbox item addressed to the
-conversation's agent that still waits, in a conversation whose member is the caller (the rule of any change to the
+conversation's agent that still waits with no job left to take it (its last job failed, was lost or finished
+without settling it; never mail a turn holds), in a conversation whose member is the caller (the rule of any change to the
 thread). It is closed as `resolved`, with the answer `dismiss`, `answered_by` the member and the resolution
 "Dismissed by <member>". A repeat by the same member says saved and changes nothing. Nobody else's mail, no
 other kind of item and no other conversation is opened by it: another member with the agent and the household's
@@ -86,12 +87,14 @@ owner are refused.
 `comms.resend({thread, job})` (t-2467, registered when the composition gives `resend`) is Resend for "Delivery
 failed". `job` is the failure the page showed: the job that last left the conversation's mail undelivered (it
 failed, was lost, or finished without settling its mail). In one transaction with the admission (`Jobs.resend`)
-loom checks that it still is. If a newer turn has failed since, or the mail was settled, nothing is done and the
-answer says `stale`. Otherwise that mail is admitted again as it is: the same inbox rows, with their words, chain
-and on-word fields, and no new message, on a new chain of attempts. If admission starts no turn (no model, no run
-settings, a removed agent), the mail goes back to the job that left it and the answer says why (`declined`). While
-the conversation has a job that has not ended, nothing is done and the answer names that job. Who may is who may
-send to the thread. It answers `{resent, job, started, stale?, declined?}`. The page names the command after the
-failure (`resend:<job>`), so a second press replays the receipt. What the page shows
+loom checks that it still is. If a newer turn has failed since, or the mail was settled, the Resend is refused
+(`conflict`, "A newer turn has failed since. Resend that one."). Otherwise that mail is admitted again as it is: the
+same inbox rows, with their words, chain and on-word fields, and no new message, on a new chain of attempts. If
+admission starts no turn (no model, no run settings, a removed agent), the Resend is refused (`conflict`, "loom did
+not start a turn: <why>.") and the mail stays with the job that left it. A refusal rolls the transaction back and
+keeps no receipt, so the same command works once the cause is gone. While the conversation has a job that has not
+ended, nothing is done and the answer names that job. Who may is who may send to the thread. It answers `{resent,
+job, started}`. The page names the command after the failure (`resend:<job>`), so a second press that went through
+replays the receipt. What the page shows
 beside the failure, and the banner for turns failed in a row at one stage, are read from `commsDeliveryTrouble`
 (`src/runtime/delivery-trouble.ts`): loom's fixed exit stages and failure reasons only, for the thread's member only.

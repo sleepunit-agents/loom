@@ -12,9 +12,14 @@ vi.mock('../data/graphql', () => ({
     return name in f.answers ? { status: 'live', data: f.answers[name] } : { status: 'loading' };
   },
 }));
-vi.mock('../data/operation', () => ({
-  memberOperation: vi.fn(async (...args: unknown[]) => { f.sent.push(args); if (f.refuse) throw new Error('Could not save'); return f.answer; }),
-}));
+vi.mock('../data/operation', async (original) => {
+  const { MemberOperationError } = await original<typeof import('../data/operation')>();
+  return { MemberOperationError, memberOperation: vi.fn(async (...args: unknown[]) => {
+    f.sent.push(args);
+    if (f.refuse) throw new Error('Could not save');
+    if (f.answer) throw new MemberOperationError(409, f.answer as { code: string; message: string });
+  }) };
+});
 vi.mock('./ui/message-scroller', () => ({ MessageScrollerItem: ({ children }: { children: ReactNode }) => children }));
 vi.mock('./entity-preview', () => ({ TicketReference: ({ children }: { children: ReactNode }) => children }));
 import { DeliveryFailed, StuckBanner, type DeliveryTrouble } from './delivery-trouble';
@@ -54,14 +59,20 @@ it('says whether trying again is likely to help, and when a resend did not go th
 });
 
 it('says when the failure pressed is no longer the latest, and when loom started no turn, and why', async () => {
-  f.answer = { resent: 0, job: null, started: false, stale: true };
+  f.answer = { ok: false, code: 'conflict', message: 'A newer turn has failed since. Resend that one.' };
   const root = await draw(h(DeliveryFailed, { thread: 'th:1', trouble: stuck }));
   await press(buttons(root)[0]);
   expect(said(root)).toContain('A newer turn has failed since. Resend that one.');
-  f.answer = { resent: 0, job: null, started: false, declined: 'the agent has no model to run on' };
+  f.answer = { ok: false, code: 'conflict', message: 'loom did not start a turn: the agent has no model to run on.' };
   await press(buttons(root)[0]);
   expect(said(root)).toContain('loom did not start a turn: the agent has no model to run on.');
   expect(said(root)).not.toContain('A newer turn');
+  expect(said(root)).not.toContain('Could not resend');
+  // Refused, the same command may be pressed again: loom kept no receipt for it. Once it can, it goes.
+  f.answer = undefined;
+  await press(buttons(root)[0]);
+  expect(said(root)).not.toContain('loom did not start a turn');
+  expect(f.sent.map(call => call[2])).toEqual(['resend:job-4', 'resend:job-4', 'resend:job-4']);
 });
 
 it('shows that loom is trying again instead of the button, and plain words where loom knows nothing', async () => {
