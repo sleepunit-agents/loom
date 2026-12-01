@@ -8,19 +8,14 @@ import { memberOperation } from '../data/operation';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { contacts, type Person } from '../pieces/people/model';
-import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Segmented, State, Unavailable, count, words, type Act, type Params, type Place, Input, Textarea } from './brick-kit';
+import { Action, Actions, Chip, Few, Lead, Loading, More, Note, Problem, Row, Rows, Segmented, State, Unavailable, count, words, type Act, type Params, Input, Textarea } from './brick-kit';
 import type { Form } from './layout';
+import { personPlace } from './people-place';
 
-const slug = /^[a-z0-9][a-z0-9._-]{0,99}$/, agentId = /^[A-Za-z0-9][A-Za-z0-9:._/@-]{0,119}$/;
-/** Where one card's row leads: see `personChip`. A card whose address a board cannot hold leads nowhere. */
-const personPlace = (p: Pick<Person, 'slug' | 'kind' | 'ownership'>): Place | undefined => p.kind === 'agent'
-  ? (agentId.test(p.slug) ? { brick: 'agent', params: { agent: p.slug } } : undefined)
-  : slug.test(p.slug) ? { brick: 'person', params: { person: (p.ownership ? 'member:' : 'contact:') + p.slug } } : undefined;
-/** The chip for one card: an agent's `agent` brick; a member's `person` brick under their member id, which is the
- * slug of a card that says what a member owns; anyone else's under `contact:`. */
+/** The chip for one card, where `personPlace` (./people-place.ts) says it leads; plain words where it leads nowhere. */
 export function personChip(p: Pick<Person, 'slug' | 'name' | 'kind' | 'ownership'>, label: string = p.name) {
-  if (p.kind === 'agent') return agentId.test(p.slug) ? <Chip place={{ brick: 'agent', params: { agent: p.slug } }}>{label}</Chip> : <span>{label}</span>;
-  return slug.test(p.slug) ? <Chip place={{ brick: 'person', params: { person: (p.ownership ? 'member:' : 'contact:') + p.slug } }}>{label}</Chip> : <span>{label}</span>;
+  const place = personPlace(p);
+  return place ? <Chip place={place}>{label}</Chip> : <span>{label}</span>;
 }
 /** What mind.personAdd takes as `channel` (src/pieces/mind/people-actions.ts), in People's words. */
 const channels = [['', 'Not yet'], ['slack', 'slack'], ['discord', 'discord'], ['email', 'email'], ['phone', 'phone'], ['github', 'github']].map(([value, label]) => ({ value, label }));

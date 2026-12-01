@@ -173,16 +173,18 @@ export function knowledgeQueryFields(options: { path?:string; timezone?():string
      }catch{throw new GraphQLError('Knowledge is unavailable');}
     },
    },
-   // One statement, no access stamp: every word must appear in the title, body or domain.
-   memoryKnowledgeSearch:{type:new GraphQLList(new GraphQLNonNull(match)),args:{query:{type:new GraphQLNonNull(GraphQLString)},domain:{type:GraphQLString},first:{type:GraphQLInt}},
-    resolve:(_source,args:{query:string;domain?:string|null;first?:number|null},context)=>{
+   // One statement, no access stamp: every word must appear in the title, body or domain. With `names`, in the
+   // title, slug or domain instead (the boards command menu finds a page by what it is called, before the limit).
+   memoryKnowledgeSearch:{type:new GraphQLList(new GraphQLNonNull(match)),args:{query:{type:new GraphQLNonNull(GraphQLString)},domain:{type:GraphQLString},first:{type:GraphQLInt},names:{type:GraphQLBoolean}},
+    resolve:(_source,args:{query:string;domain?:string|null;first?:number|null;names?:boolean|null},context)=>{
      if(!allowed(context))return null;
      if(failed)throw new GraphQLError('Knowledge is unavailable');
      const first=args.first??10,words=args.query.trim().split(/\s+/).filter(Boolean);
      if(!Number.isInteger(first)||first<1||first>50||!words.length||words.length>20||args.query.length>400)throw new GraphQLError('Search needs 1 to 20 words and first from 1 to 50');
      if(!db)return [];
      const like=(word:string)=>'%'+word.replace(/[\\%_]/g,'\\$&')+'%',clauses=["status='active'"],values:unknown[]=[];
-     for(const word of words){clauses.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR domain LIKE ? ESCAPE '\\')");values.push(like(word),like(word),like(word));}
+     const where=args.names?'slug':'body';
+     for(const word of words){clauses.push(`(title LIKE ? ESCAPE '\\' OR ${where} LIKE ? ESCAPE '\\' OR domain LIKE ? ESCAPE '\\')`);values.push(like(word),like(word),like(word));}
      if(args.domain){clauses.push("(domain=? OR domain LIKE ? ESCAPE '\\')");values.push(args.domain,args.domain.replace(/[\\%_]/g,'\\$&')+'/%');}
      try{return db.prepare('SELECT slug,title,domain,updated,verified_at,freshness_anchor,sla_class,body FROM pages WHERE '+clauses.join(' AND ')+' ORDER BY hit_count DESC,updated DESC,slug LIMIT ?').all(...values,first);}
      catch{throw new GraphQLError('Knowledge is unavailable');}

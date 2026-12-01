@@ -2,13 +2,14 @@
  * shapes of their references. One definition per brick sits beside this file; ../bricks.ts lists them. */
 import { z } from 'zod';
 import { SECRET_VALUE_WORDS, looksLikeSecretValue } from '../value-shape.js';
+import { recordRef, ticketRef } from '../refs.js';
 
 /** Record references are checked for shape only. Whether the record exists, and whether the member looking
  * may read it, is decided by the read that draws the brick. The shape is an id's: ASCII letters, digits and
  * the few marks loom's ids use, so a reference cannot carry a sentence, a look-alike letter or blank space
  * onto a board. The page shows a reference only in its small monospace line, never as a heading. */
-export const ref = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._\/@-]{0,119}$/);
-export const ticket = z.string().regex(/^t-[1-9]\d*$/);
+export const ref = z.string().regex(recordRef);
+export const ticket = z.string().regex(ticketRef);
 export const person = z.string().regex(/^(member|contact):[a-z0-9][a-z0-9._-]{0,99}$/);
 /** A change's id as loom writes it (src/apps/changes.ts): `github:`, the repository as owner/repo in lower case,
  * `#` and the pull request's number. `#` is in no other reference. */

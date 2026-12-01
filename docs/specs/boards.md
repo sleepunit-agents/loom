@@ -670,10 +670,29 @@ ids, making it with `comms.open` if it does not exist.
   - **Actions.** "New conversation with" each agent ("Threads"); "Show pending approvals" (`approvals`, `pending`)
     and "Show what needs me" (`inbox`, `needs`), placed as a brick is; and "Close this board" while an open board is
     on screen, the header's Close.
+  - **People** (2026-12-01, the owner: "if I type allison, can I see conversations with the name having allison in it
+    but also people with all of the Allisons we know about"). Once something is typed in the first step, People's
+    directory (`memoryPeople`, the read the `people` brick makes, asked once and nothing typed sent with it) is
+    matched by name and address as everything else is; up to eight stand in the group, each with what they are
+    (member, person or agent) and the start of their summary. Choosing one places their `person` brick (`member:` or
+    `contact:`), or an agent's `agent` brick, as the `people` brick's rows do. A member who may not read the
+    directory sees no group.
+  - **Tickets, Projects, Knowledge** (2026-12-01, the owner: "I was thinking... anything. epic, ticket, yada yada").
+    Once the typing has rested for 220 ms, the menu asks loom for up to six tickets (epics among them) whose id or
+    title holds the words (`tasks`, the tickets brick's LIKE pattern, most recently changed first), up to six
+    projects by id or name (`projects`), and up to six knowledge pages whose title, address or topic hold every word
+    (`memoryKnowledgeSearch` with `names`, matched by loom before its limit, so a page is found by its address). Each is placed as its brick: `ticket`,
+    `project`, `knowledge-page`. A ticket says its id, its type when it is not a task, its status and its project.
+    Nothing is asked in the second step or with nothing typed; while an answer is coming (People's directory, or a
+    search whose last answer stands until the next arrives) the menu does not say that nothing matches. The option
+    under the keys is the first until the member moves it (a key or the pointer); then it stays theirs for as long as
+    it is drawn, whatever arrives above it, until what is typed changes; once it is gone the choice is forgotten, and
+    it coming back does not take the keys back. The box says "Search everything…". People's directory, once asked in
+    an opening, is not asked again in it.
   - **Conversations.** "Threads" above.
   An option matches when its words (a brick's id too: "subs" finds Subscriptions) hold what was typed, case aside:
   one whose name begins with it first, then one with a word that begins with it, then any. The groups stand in the
-  order of their best match, Bricks, Actions, Conversations on a tie; with nothing typed, Conversations, Actions,
+  order of their best match, Bricks, Actions, People, Tickets, Projects, Knowledge, Conversations on a tie; with nothing typed, Conversations, Actions,
   Bricks, as the keys opened the conversations before. The first option is the one under the keys, so Ctrl+K,
   "subs", Enter puts Subscriptions on the board. Arrow keys move and wrap, Home and End go to the ends, Enter
   chooses, Escape closes, the pointer chooses by click (a modified click on a conversation is the browser's), and

@@ -1,5 +1,10 @@
 /** Shapes and fixed lists the brick catalogue (bricks.ts) and the page that draws the bricks both read. Plain values:
  * the page imports this file without the catalogue or its schema library. */
+/** A record reference's shape (bricks/kit.ts, `ref`): an id's ASCII letters, digits and the few marks loom's ids use,
+ * up to 120. The command menu holds a project it found to it before offering the project's brick. */
+export const recordRef = /^[A-Za-z0-9][A-Za-z0-9:._\/@-]{0,119}$/;
+/** A ticket's id (bricks/kit.ts, `ticket`). */
+export const ticketRef = /^t-[1-9]\d*$/;
 /** A knowledge page's slug, as Knowledge addresses a page (memoryKnowledgePage, mind.knowledgeVerify). Loom makes one
  * from a title as lowercase letters, digits and `-`, up to 128 long; older pages hold `_`, `.` and `/`. Longer than
  * the shared reference, and with no `:` or `@`. A page whose slug holds anything else cannot be placed. */
