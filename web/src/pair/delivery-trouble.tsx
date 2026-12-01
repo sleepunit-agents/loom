@@ -31,20 +31,28 @@ const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(
 const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /** One press, whatever happens to it: the command is named after the failure it answers, so a second press of the
- * same Resend replays the first one's answer instead of running again. */
+ * same Resend replays the first one's answer instead of running again. `said` is what loom answered, when it is
+ * worth saying: the failure pressed is no longer the latest, or loom started no turn and why. */
 function useAct() {
-  const [busy, setBusy] = useState(false), [error, setError] = useState(false);
-  const run = async (work: () => Promise<unknown>) => {
+  const [busy, setBusy] = useState(false), [error, setError] = useState(false), [said, setSaid] = useState<string | null>(null);
+  const run = async (work: () => Promise<string | null | void>) => {
     if (busy) return;
-    setBusy(true); setError(false);
-    try { await work(); } catch { setError(true); } finally { setBusy(false); }
+    setBusy(true); setError(false); setSaid(null);
+    try { setSaid((await work()) ?? null); } catch { setError(true); } finally { setBusy(false); }
   };
-  return { busy, error, run };
+  return { busy, error, said, run };
 }
-const resend = (thread: string, trouble: DeliveryTrouble) =>
-  memberOperation('comms.resend', { thread }, `resend:${trouble.failed?.job ?? trouble.stuck[0]}`);
+type Resent = { resent: number; job: string | null; started: boolean; stale?: true; declined?: string };
+/** Resend of the failure on screen: its job goes with it, and loom checks it is still the latest (`stale` if not). */
+async function resend(thread: string, failed: string): Promise<string | null> {
+  const answer = await memberOperation<Resent>('comms.resend', { thread, job: failed }, `resend:${failed}`);
+  if (answer?.stale) return 'A newer turn has failed since. Resend that one.';
+  if (answer?.declined) return `loom did not start a turn: ${answer.declined}.`;
+  return null;
+}
 
-/** Beside the most recent failed message: why it failed, and Resend; or that loom is already trying again. */
+/** The failure line and its control: why the latest turn failed, and Resend; or that loom is already trying again.
+ * Beside the most recent failed message, or, when that message is not on the latest page, at the foot of the chat. */
 export function DeliveryFailed({ thread, trouble }: { thread: string; trouble: DeliveryTrouble | null }) {
   const act = useAct();
   if (trouble?.retrying) {
@@ -56,13 +64,15 @@ export function DeliveryFailed({ thread, trouble }: { thread: string; trouble: D
     );
   }
   if (trouble?.working) return <small role="status" data-delivery="working">Delivery failed. A new turn is under way.</small>;
-  if (!trouble?.stuck.length) return <small>Delivery failed</small>;
+  const failed = trouble?.failed;
+  if (!trouble?.stuck.length || !failed) return <small>Delivery failed</small>;
   return (
     <small role="status" data-delivery="failed" className="flex flex-wrap items-center gap-2">
-      <span>Delivery failed{trouble.failed ? `: ${trouble.failed.why}.` : '.'}{trouble.failed?.hint ? ` ${trouble.failed.hint}` : ''}</span>
-      <Button variant="outline" size="xs" disabled={act.busy} onClick={() => void act.run(() => resend(thread, trouble))}>
+      <span>Delivery failed: {failed.why}.{failed.hint ? ` ${failed.hint}` : ''}</span>
+      <Button variant="outline" size="xs" disabled={act.busy} onClick={() => void act.run(() => resend(thread, failed.job))}>
         {act.busy ? 'Resending…' : 'Resend'}
       </Button>
+      {act.said && <span role="alert">{act.said}</span>}
       {act.error && <span role="alert">Could not resend. Try again.</span>}
     </small>
   );
@@ -79,15 +89,16 @@ export function StuckBanner({ thread, agent, trouble }: { thread: string; agent:
     <div role="alert" data-stuck-turns={streak.count} className="m-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
       <p className="font-medium">{agentName(agent)}'s last {streak.count} turns failed{where}.</p>
       <p>{sentence(streak.why)}{streak.hint ? ` ${streak.hint}` : ''}</p>
-      {trouble.retrying ? <p>loom is trying again by itself.</p> : trouble.working ? <p>A new turn is under way.</p> : stuck.length > 0 && (
+      {trouble.retrying ? <p>loom is trying again by itself.</p> : trouble.working ? <p>A new turn is under way.</p> : stuck.length > 0 && trouble.failed && (
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button variant="outline" size="xs" disabled={act.busy} onClick={() => void act.run(() => resend(thread, trouble))}>Resend</Button>
+          <Button variant="outline" size="xs" disabled={act.busy} onClick={() => void act.run(() => resend(thread, trouble.failed!.job))}>Resend</Button>
           <Button variant="ghost" size="xs" disabled={act.busy}
-            onClick={() => void act.run(() => Promise.all(stuck.map(id => memberOperation('inbox.dismissResult', { id }, `dismiss:${id}`))))}>
+            onClick={() => void act.run(async () => { await Promise.all(stuck.map(id => memberOperation('inbox.dismissResult', { id }, `dismiss:${id}`))); })}>
             Dismiss stuck mail ({stuck.length})
           </Button>
         </div>
       )}
+      {act.said && <p role="status">{act.said}</p>}
       {act.error && <p role="status">That did not go through. Try again.</p>}
     </div>
   );

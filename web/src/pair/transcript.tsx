@@ -75,7 +75,7 @@ function RunDetails({ id }: { id: string }) {
     </Trace>
   );
 }
-/** `failure`: what the most recent failed message says beside its failure line (delivery-trouble.tsx). */
+/** `failure`: the failure line and its control, on the most recent failed message (delivery-trouble.tsx). */
 function Entry({ m, failure }: { m: EventMessage; failure?: ReactNode }) {
   const mine = m.kind === 'message' || m.kind === 'answer';
   let words = m.words;
@@ -121,7 +121,7 @@ function Entry({ m, failure }: { m: EventMessage; failure?: ReactNode }) {
           </BubbleContent>
         </Bubble>
         {m.kind === 'reply' && m.run && <RunDetails id={m.run} />}
-        {m.delivery === 'failed' && (failure ?? <small>Delivery failed</small>)}
+        {failure ?? (m.delivery === 'failed' && <small>Delivery failed</small>)}
       </MessageContent>
     </Message>
   );
@@ -186,7 +186,12 @@ export function TranscriptPage({
       <p role="status">{read.status === 'loading' ? 'Opening conversation…' : 'Conversation unavailable.'}</p>
     ) : null;
   if (!visible) return null;
-  const lastFailed = before === undefined ? rows.findLast((m) => m.delivery === 'failed')?.seq : undefined;
+  // Where the failure line and its control go: the most recent failed message. While loom retries, that message's
+  // delivery reads held again, so then it is the most recent one held or failed. When it is not on this latest page
+  // (older pages are paused reads), the control goes at the foot of the chat, so it can always be reached.
+  const failing = trouble?.retrying ? ['failed', 'held'] : ['failed'];
+  const lastFailed = before === undefined ? rows.findLast((m) => m.kind === 'message' && failing.includes(m.delivery ?? ''))?.seq : undefined;
+  const footFailure = before === undefined && lastFailed === undefined && !!trouble && (!!trouble.retrying || trouble.stuck.length > 0);
   const latestTerminal = rows.findLast(
     (m) => m.kind === 'card' && m.tool?.endsWith('Terminal') && m.cardState !== 'running',
   )?.seq;
@@ -220,6 +225,7 @@ export function TranscriptPage({
           )}
         </MessageScrollerItem>
       ))}
+      {footFailure && <div data-delivery-foot className="px-2"><DeliveryFailed thread={id} trouble={trouble} /></div>}
       {!before && <StuckBanner thread={id} agent={read.data.thread.agent} trouble={trouble} />}
       {!before && <span hidden data-tail-seq={last} />}
     </>

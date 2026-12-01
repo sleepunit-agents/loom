@@ -74,7 +74,7 @@ export function sharedConversations(db: DataDatabase, clock: Clock, key: WordsKe
         // A thread is its member's alone, to read, send to or manage (docs/specs/comms.md, rule 2). Resend starts work, as sending does.
         return access.conversation.member === viewer.id && mayAct(viewer, scope(access.conversation), sharing,
           access.action === 'send' || (access.action === 'change' && access.change === 'resend') ? 'give-work' : 'act');
-      }, resend: conversation => { const { resent, admission } = new Jobs(db, now).resend(conversation); return { resent, job: admission.job?.id ?? null }; } });
+      }, resend: (conversation, failed) => new Jobs(db, now).resend(conversation, failed) });
     },
   };
 }

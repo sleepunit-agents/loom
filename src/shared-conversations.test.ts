@@ -550,7 +550,7 @@ it('lets only the thread\'s member read why delivery failed, resend the stuck ma
   const sent = [];
   for (const words of ['FIRST', 'SECOND']) sent.push((await (await f.post('comms.send', { thread: 'th:pump', clientId: words, words }, 'send-' + words)).json() as { value: { item: string } }).value.item);
   const at = new Date(f.clock.now()).toISOString(), failed = 'job-failed-at-mail';
-  const stuck = { thread: 'th:pump' };
+  const stuck = { thread: 'th:pump', job: failed };
   f.root.writes.run(() => {
     f.db.insert(agentRunSettings).values({ agent: 'art', houseRepository: 'https://example.org/house', houseFile: 'Housefile', houseBranch: 'main', nestedContainers: false, gpu: false }).run();
     f.db.insert(agentModels).values({ agent: 'art', model: 'primary', position: 0 }).run();
@@ -579,10 +579,13 @@ it('lets only the thread\'s member read why delivery failed, resend the stuck ma
   expect((await f.post('inbox.dismissResult', { id: sent[0] }, 'bob-dismiss-after', 'bob')).status).toBe(403);
   // Resend goes as the same mail; the same command twice runs once; a second Resend finds the turn under way.
   const messagesBefore = f.db.select().from(messages).all().length, agentMail = () => f.db.select().from(inbox).where(eq(inbox.toKind, 'agent')).all().map(item => item.id);
+  // An older failure's Resend (a tab left open on it) is stale: nothing is sent.
+  expect(await (await f.post('comms.resend', { thread: 'th:pump', job: `${failed}-0` }, `resend:${failed}-0`)).json()).toEqual({ ok: true, value: { resent: 0, job: null, started: false, stale: true } });
+  expect(f.db.select().from(jobs).where(eq(jobs.state, 'queued')).all()).toEqual([]);
   const first = await (await f.post('comms.resend', stuck, `resend:${failed}`)).json() as { ok: boolean; value: { resent: number; job: string } };
-  expect(first).toEqual({ ok: true, value: { resent: 1, job: expect.stringMatching(/^job-/) } });
+  expect(first).toEqual({ ok: true, value: { resent: 1, job: expect.stringMatching(/^job-/), started: true } });
   expect(await (await f.post('comms.resend', stuck, `resend:${failed}`)).json()).toEqual(first);
-  expect(await (await f.post('comms.resend', stuck, 'resend:other')).json()).toEqual({ ok: true, value: { resent: 0, job: first.value.job } });
+  expect(await (await f.post('comms.resend', stuck, 'resend:other')).json()).toEqual({ ok: true, value: { resent: 0, job: first.value.job, started: false } });
   expect(f.db.select().from(jobs).where(eq(jobs.state, 'queued')).all().map(job => job.id)).toEqual([first.value.job]);
   expect(f.db.select().from(inbox).where(eq(inbox.id, sent[1])).get()).toMatchObject({ state: 'waiting', job: first.value.job });
   expect(f.db.select().from(messages).all()).toHaveLength(messagesBefore);

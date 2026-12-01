@@ -28,12 +28,17 @@ export interface ConversationOperationOptions {
   authorize(viewer: Viewer, access: ConversationAccess): boolean;
   /** The member sent from the page that shows boards, with this board on screen or none. Throws to refuse the send. */
   sentFromBoards?(thread: string, board: string | null, at: string): void;
-  /** Admit the conversation's stuck mail again, as it is (runtime/jobs.ts, Jobs.resend). Without it there is no Resend. */
-  resend?(conversation: string): { resent: number; job: string | null };
+  /** Admit the conversation's stuck mail again, as it is, for the failure `failed` names (runtime/jobs.ts, Jobs.resend).
+   * Without it there is no Resend. */
+  resend?(conversation: string, failed: string): z.infer<typeof resendOutput>;
 }
 
 const target = z.object({ thread: z.string().min(1) }).strict();
 const acknowledgement = z.object({ saved: z.literal(true) }).strict();
+/** What Resend answers: how much went again and the conversation's job now; `stale` when the failure pressed is no
+ * longer the latest, nothing done; `declined` when loom started no turn, with why, the mail left where it was. */
+const resendOutput = z.object({ resent: z.number().int().nonnegative(), job: z.string().nullable(), started: z.boolean(),
+  stale: z.literal(true).optional(), declined: z.string().optional() }).strict();
 const answerInput = z.object({ item: z.string().min(1), answer: z.enum(inbox.answer.enumValues), words: z.string().max(MESSAGE_WORDS_MAX).optional() }).strict();
 const changeInput = z.discriminatedUnion('change', [
   target.extend({ change: z.literal('rename'), title: threadTitle }),
@@ -183,15 +188,16 @@ export function registerConversationOperations(operations: Operations, service: 
     },
   }));
 
-  // Resend (t-2467): the thread's mail that its last turn failed to deliver goes to the agent again, as it is. The
-  // page names the command after the failure it answers, so a second press of the same Resend replays this receipt.
+  // Resend (t-2467) of one failure: `job` is the failed job the page showed, checked in the admission's own transaction,
+  // so an old tab's Resend never sends a newer failure's mail. The page names the command after that failure too, so a
+  // second press of the same Resend replays this receipt.
   const resend = options.resend;
-  if (resend) operations.register(operation({ ...common, name: 'comms.resend', input: target, output: z.object({ resent: z.number().int().nonnegative(), job: z.string().nullable() }).strict(),
+  if (resend) operations.register(operation({ ...common, name: 'comms.resend', input: target.extend({ job: z.string().min(1).max(200) }), output: resendOutput,
     may: (v, i) => threadAccess(v, i.thread, 'resend'),
     run(ctx, i) {
       member(ctx.viewer);
       const thread = service.threads.thread(i.thread);
-      const result = resend(thread.conversation);
+      const result = resend(thread.conversation, i.job);
       if (result.resent) { changed(ctx, i.thread); ctx.changed('inbox', thread.conversation); ctx.changed('messages', i.thread); }
       if (result.job) ctx.changed('job', result.job);
       return result;

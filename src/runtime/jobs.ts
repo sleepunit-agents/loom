@@ -25,6 +25,7 @@ import { CONTACT_PROBE_MS, REPORT_MS, SILENCE_MS, WORKER_FAILURE_OBSERVATION_MS 
 import { LOG_TAIL_MAX } from './log-tail.js';
 import { bodyExitFailure, failsAgain, jobFailure, type JobFailure } from './job-failure.js';
 import { limitHold } from './limit-hold.js';
+import { stuckMail, UNSETTLED_NOTE } from './delivery-trouble.js';
 
 export type Job = typeof jobs.$inferSelect;
 /** Join condition: this job is the one working in the conversation row, that is, its one job that has not ended. */
@@ -49,8 +50,6 @@ export const INPUT_RETRY_MS = [30_000, 2 * 60_000, 5 * 60_000];
  * "A queued job has one deadline, whatever keeps it queued". It counts from the end of the latest hold the job
  * waited on, where there was one (held_until): a hold is a known end, not a stuck queue. */
 export const QUEUE_DEADLINE_MS = 24 * 3_600_000;
-/** What loom records on a job that reported success with mail of its own still unconfirmed. */
-const UNSETTLED_NOTE = 'Finished without settling its mail';
 /** What loom records on a job of somebody who is not an owner that it set aside, before any machine took it, because
  * an owner's mail came to wait in its conversation (Jobs.admission). Not a failure: nothing ran, and its mail waits. */
 export const SET_ASIDE_NOTE = 'Set aside before any machine took it: mail on the owners\' word came to this conversation, and the owners\' job goes first. Its mail waits for a job of its own.';
@@ -71,6 +70,18 @@ export interface Admission {
   /** Whether this call told the agent's owners so for the first time, or told them of mail it dropped
    * because the person on whose word it was sent is no longer known (wordUnknown). */
   noticed?: boolean;
+}
+/** What a Resend did (Jobs.resend). */
+export interface Resend {
+  /** How many pieces of mail went to the agent again. */
+  resent: number;
+  /** The conversation's job now: the turn this Resend started, or the one already there. */
+  job: string | null;
+  started: boolean;
+  /** The failure resent is no longer the latest: nothing was done. */
+  stale?: true;
+  /** Why no turn started, in loom's words: the mail stays where it was. */
+  declined?: string;
 }
 export class Jobs {
   private readonly mail: Conversations;
@@ -301,23 +312,33 @@ export class Jobs {
     }, { behavior: 'immediate' });
   }
 
-  /** A person's Resend (t-2467): the conversation's mail for its agent that waits with no job left to take it,
-   * because the last job holding it failed or was lost, is admitted again as it is: the same inbox rows, with
-   * their words, chain and on-word fields untouched, and no new message. That mail counts as fresh again, as if
-   * its asker had just written, so it starts a new chain of attempts (admission). Nothing is done while the
-   * conversation has a job that has not ended: loom is already trying, or a turn is under way. */
-  resend(conversationId: string): { resent: number; admission: Admission } {
-    return this.db.transaction(() => {
+  /** A person's Resend (t-2467) of one failure: `failed`, the job the page showed as the one that last left the
+   * conversation's mail undelivered (delivery-trouble.ts, stuckMail: it failed, was lost or finished without settling
+   * it). That mail is admitted again as it is: the same inbox rows, with their words, chain and on-word fields
+   * untouched, and no new message. It counts as fresh again, as if its asker had just written, so it starts a new
+   * chain of attempts (admission).
+   *
+   * Checked in the same transaction as the admission, so a Resend is never of something other than what was shown:
+   * - while the conversation has a job that has not ended (loom is trying, or a turn is under way), nothing is done;
+   * - when `failed` is no longer the job that last left mail (a newer turn failed since, or the mail was settled),
+   *   nothing is done and the answer says it is `stale`;
+   * - when admission starts no turn (the agent has no model, no run settings, is removed...), the mail stays with
+   *   the job that left it, as it was, and the answer says why (`declined`). */
+  resend(conversationId: string, failed: string): Resend {
+    return this.db.transaction((): Resend => {
       const conversation = this.db.select().from(conversations).where(eq(conversations.id, conversationId)).get();
       if (!conversation) throw new Error('Conversation not found');
       const existing = this.db.select().from(jobs).where(and(eq(jobs.conversation, conversationId), inArray(jobs.state, unendedJobStates))).get();
-      if (existing) return { resent: 0, admission: { job: existing } };
-      const stuck = this.db.select({ id: inbox.id }).from(inbox).innerJoin(jobs, eq(jobs.id, inbox.job))
-        .where(and(eq(inbox.conversation, conversationId), eq(inbox.toKind, 'agent'), eq(inbox.to, conversation.agent), eq(inbox.state, 'waiting'), ne(inbox.volume, 'mute'), inArray(jobs.state, ['failed', 'lost'])))
-        .all().map(row => row.id);
-      if (!stuck.length) return { resent: 0, admission: {} };
-      this.db.update(inbox).set({ job: null, changedAt: this.now() }).where(and(inArray(inbox.id, stuck), eq(inbox.state, 'waiting'))).run();
-      return { resent: stuck.length, admission: this.admission(conversationId) };
+      if (existing) return { resent: 0, job: existing.id, started: false };
+      const stuck = stuckMail(this.db, conversationId, conversation.agent);
+      if (!stuck.items.length || stuck.holder !== failed) return { resent: 0, job: null, started: false, stale: true };
+      const held = this.db.select({ id: inbox.id, job: inbox.job }).from(inbox).where(inArray(inbox.id, stuck.items)).all();
+      this.db.update(inbox).set({ job: null, changedAt: this.now() }).where(and(inArray(inbox.id, stuck.items), eq(inbox.state, 'waiting'))).run();
+      const admission = this.admission(conversationId);
+      if (admission.started && admission.job) return { resent: stuck.items.length, job: admission.job.id, started: true };
+      // No turn started: the mail goes back to the job that left it, so it is still shown, and resent, as that failure.
+      for (const item of held) this.db.update(inbox).set({ job: item.job }).where(and(eq(inbox.id, item.id), eq(inbox.state, 'waiting'), isNull(inbox.job))).run();
+      return { resent: 0, job: admission.job?.id ?? null, started: false, declined: admission.declined ?? 'loom did not start a turn for it' };
     }, { behavior: 'immediate' });
   }
 

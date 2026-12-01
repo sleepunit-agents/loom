@@ -60,18 +60,37 @@ export interface DeliveryTrouble {
   retrying: { job: string; at: string | null; after: FailedTurn | null } | null;
   /** A turn is under way, or queued, and it is not one of loom's own retries. */
   working: boolean;
-  /** The conversation's mail for its agent that waits with no job left to take it: its last job failed or was
-   * lost. Ids only. What Resend sends again, and what Dismiss settles. */
+  /** The conversation's mail for its agent that waits with no job left to take it: its last job failed, was lost
+   * or finished without settling it (leftMail). Ids only. What Resend sends again, and what Dismiss settles. */
   stuck: string[];
-  /** The ended job that last failed holding stuck mail. */
+  /** The ended job that last left stuck mail: the failure a Resend answers (its `job` goes with the Resend). */
   failed: FailedTurn | null;
   /** The conversation's latest turns, all failed at one stage, when there are STUCK_TURNS or more of them. */
   streak: (FailedTurn & { count: number }) | null;
 }
 
-const stageOf = (row: Row) => row.state === 'lost' ? 'lost' : exitStage(row.exitCode, row.exitBy);
+/** What loom records on a job that reported success with mail of its own still unconfirmed (Jobs.finish). Its mail
+ * waits, held by that job, as a failed job's does; when it has no attempt left its messages say delivery failed. */
+export const UNSETTLED_NOTE = 'Finished without settling its mail';
+/** A job that ended and left the mail it holds undelivered: it failed, was lost, or finished without settling it. */
+export const leftMail = (row: Pick<Row, 'state' | 'endedNote'>): boolean =>
+  row.state === 'failed' || row.state === 'lost' || (row.state === 'done' && row.endedNote === UNSETTLED_NOTE);
+const stageOf = (row: Row) => row.state === 'lost' ? 'lost' : row.state === 'done' ? 'unsettled' : exitStage(row.exitCode, row.exitBy);
+const UNSETTLED = ['mail', 'the agent finished its turn without taking its mail'] as const;
+
+/** The conversation's mail for its agent that waits with no job left to take it, and the job that last left it so:
+ * what Resend sends again (Jobs.resend), read the same way by the page. */
+export function stuckMail(db: DataDatabase, conversationId: string, agent: string): { items: string[]; holder: string | null } {
+  const rows = db.select({ id: inbox.id, job: jobs.id, state: jobs.state, endedNote: jobs.endedNote, queuedAt: jobs.queuedAt, rowid: sql<number>`${jobs}.rowid` })
+    .from(inbox).innerJoin(jobs, eq(jobs.id, inbox.job))
+    .where(and(eq(inbox.conversation, conversationId), eq(inbox.toKind, 'agent'), eq(inbox.to, agent), eq(inbox.state, 'waiting'), ne(inbox.volume, 'mute')))
+    .orderBy(asc(inbox.seq)).all().filter(leftMail);
+  const latest = rows.reduce<(typeof rows)[number] | undefined>((best, row) => !best || row.queuedAt > best.queuedAt || (row.queuedAt === best.queuedAt && row.rowid > best.rowid) ? row : best, undefined);
+  return { items: rows.map(row => row.id), holder: latest?.job ?? null };
+}
+
 function describe(row: Row, zone: string): FailedTurn {
-  const stage = stageOf(row), named = stage === 'lost' ? LOST : stage ? STAGES[stage] : undefined;
+  const stage = stageOf(row), named = stage === 'lost' ? LOST : stage === 'unsettled' ? UNSETTLED : stage ? STAGES[stage] : undefined;
   const failure = failureOf(row);
   // A reason that only repeats the stage (the body's own check failed, the body lost loom) adds nothing to its words.
   const reason = failure && !onlyItsStage(failure, stage === 'body contact') ? failureWords(failure, zone) : undefined;
@@ -94,27 +113,23 @@ export function deliveryTrouble(db: DataDatabase, conversationId: string): Deliv
     startedByKind: jobs.startedByKind, retryOf: jobs.retryOf, retryAt: jobs.retryAt, endedNote: jobs.endedNote };
   const unended = db.select(columns).from(jobs).where(and(eq(jobs.conversation, conversationId), inArray(jobs.state, unendedJobStates))).get();
   const zone = householdTimezone(db);
-  const waiting = db.select({ id: inbox.id, job: inbox.job, state: jobs.state }).from(inbox).leftJoin(jobs, eq(jobs.id, inbox.job))
-    .where(and(eq(inbox.conversation, conversationId), eq(inbox.toKind, 'agent'), eq(inbox.to, conversation.agent), eq(inbox.state, 'waiting'), ne(inbox.volume, 'mute')))
-    .orderBy(asc(inbox.seq)).all();
-  const stuck = waiting.filter(item => item.state === 'failed' || item.state === 'lost');
+  const stuck = stuckMail(db, conversationId, conversation.agent);
   const recent = db.select(columns).from(jobs).where(and(eq(jobs.conversation, conversationId), ne(jobs.startedByKind, 'program')))
     .orderBy(desc(jobs.queuedAt), desc(sql`${jobs}.rowid`)).limit(STREAK_LOOKBACK).all();
-  const holding = new Set(stuck.map(item => item.job));
-  const last = recent.find(row => holding.has(row.id));
+  const last = stuck.holder ? db.select(columns).from(jobs).where(eq(jobs.id, stuck.holder)).get() : undefined;
   // The run of failures counts the latest ended turns; a retry queued on top of them is not yet a turn.
   const ended = recent.filter(row => !(unendedJobStates as readonly string[]).includes(row.state));
   const before = unended?.retryOf ? db.select(columns).from(jobs).where(eq(jobs.id, unended.retryOf)).get() : undefined;
   let count = 0;
-  const key = (row: Row) => row.state === 'lost' ? 'lost' : `${row.exitBy}:${row.exitCode}`;
+  const key = (row: Row) => row.state === 'failed' ? `${row.exitBy}:${row.exitCode}` : row.state;
   for (const row of ended) {
-    if ((row.state !== 'failed' && row.state !== 'lost') || key(row) !== key(ended[0])) break;
+    if (!leftMail(row) || key(row) !== key(ended[0])) break;
     count++;
   }
   return {
     retrying: unended?.retryOf ? { job: unended.id, at: unended.retryAt, after: before ? describe(before, zone) : null } : null,
     working: !!unended && !unended.retryOf,
-    stuck: stuck.map(item => item.id),
+    stuck: stuck.items,
     failed: last ? describe(last, zone) : null,
     streak: count >= STUCK_TURNS ? { ...describe(ended[0], zone), count } : null,
   };
