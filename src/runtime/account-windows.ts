@@ -6,7 +6,7 @@ import { eq, lte } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
 import { accountCalendarReadings, accountWeekReadings, modelAccounts, modelAccountWindows } from '../core/data/schema.js';
 import { accountUsageUnavailable } from './account-usage.js';
-import { accountCapacity, windowsFor, type QuotaWindow } from './quota.js';
+import { accountCapacity, levelChangesAt, windowsFor, type QuotaWindow } from './quota.js';
 
 type Identity = { account: string; owner: string; provider: string };
 export type UsageProvider = (identity: Readonly<Identity>) => Promise<readonly QuotaWindow[]>;
@@ -129,6 +129,12 @@ export function reportedAccountCapacity(hasRoom: boolean, readings: readonly Win
     const capacity = accountCapacity(windowsFor(readings, model).map(quotaWindow), now);
     return { ...capacity, hasRoom: hasRoom && capacity.hasRoom };
   } catch { return accountCapacity([], now); }
+}
+
+/** When the account's level can next change with no write, from its own windows (as reportedAccountCapacity
+ * reads them with no model): a reading turning current, a day old, or its window resetting. */
+export function reportedLevelChangesAt(readings: readonly WindowReading[], now: string) {
+  return levelChangesAt(windowsFor(readings).map(quotaWindow), now);
 }
 
 export async function refreshAccountWindows(db: DataDatabase, account: string, provider: UsageProvider, now: () => string) {

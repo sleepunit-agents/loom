@@ -25,7 +25,8 @@ const keys = { alice: 'a'.repeat(64), bob: 'b'.repeat(64), guest: 'g'.repeat(64)
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const selection = `modelAccounts { ... on RuntimeAccount { label level }
   ... on RuntimeAccountDetail { id owner provider usage usageReadAt resetsAt hasRoom signedInOn { id name } windows { window usage resetsAt } } }`;
-function fixture(fields?: Parameters<typeof nextData>[4]) {
+/** Two accounts, each read successfully and, unless `signedIn` is false, signed in on the private box (claude-code, host). */
+function fixture(fields?: Parameters<typeof nextData>[4], { signedIn = true } = {}) {
   const statements: string[] = [];
   // The live-scope tracker's own reads (LOOM_LIVE_SCOPE=shadow) are not the statements these counts are about.
   const client = new Database(':memory:', { verbose: value => { if (!trackerStatement(String(value))) statements.push(String(value)); } }); clean.push(() => { if (client.open) client.close(); });
@@ -37,7 +38,8 @@ function fixture(fields?: Parameters<typeof nextData>[4]) {
   db.insert(boxes).values({ id: 'private-box-id', name: 'Private worker name', owner: 'house', sameMachineAsLoom: false, hostsAny: false, reportOnly: false, alwaysOn: false, enrolledAt: now() }).run();
   const reset = new Date(clock.now() + 3.5 * 86400_000).toISOString();
   for (const [id, owner, usage] of [['private-a', 'alice', 0.2], ['private-b', 'bob', 0.58]] as const) {
-    db.insert(modelAccounts).values({ id, owner, label: id === 'private-a' ? 'Main subscription' : 'Other subscription', provider: 'private-provider', usage, usageReadAt: now(), resetsAt: reset, hasRoom: true }).run();
+    db.insert(modelAccounts).values({ id, owner, label: id === 'private-a' ? 'Main subscription' : 'Other subscription', provider: 'private-provider', usage, usageReadAt: now(), resetsAt: reset, hasRoom: true, usageReadSucceeded: true }).run();
+    if (signedIn) db.insert(modelAccountLogins).values({ account: id, box: 'private-box-id', harness: 'claude-code', place: 'host', state: 'signed-in', since: now(), checkedAt: now(), learnedFrom: 'check' }).run();
     db.insert(modelAccountWindows).values({ account: id, window: 'week', usage, usageReadAt: now(), resetsAt: reset, durationMs: 7 * 86400_000 }).run();
     db.insert(modelAccountBoxes).values({ account: id, box: 'private-box-id' }).run();
   }
@@ -46,6 +48,11 @@ function fixture(fields?: Parameters<typeof nextData>[4]) {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + keys[who] }, body: JSON.stringify({ query, variables }),
   });
   return { client, clock, now, db, data, post, statements };
+}
+/** A sign-in of the account on the fixture's machine, as a worker would report it. */
+function signIn(f: ReturnType<typeof fixture>, account: string, over: Partial<typeof modelAccountLogins.$inferInsert> = {}) {
+  f.data.writes.run(() => f.db.insert(modelAccountLogins).values({ account, box: 'private-box-id', harness: 'claude-code', place: 'host', state: 'signed-in',
+    expiresAt: null, since: f.now(), checkedAt: f.now(), learnedFrom: 'check', ...over }).run());
 }
 const coarse = [{ label: 'Main subscription', level: 'plenty' }, { label: 'Other subscription', level: 'getting full' }];
 it('projects only label and coarse level for unrelated members and agents, even agents owned by household owners', async () => {
@@ -84,15 +91,76 @@ it('reports measured usage on the household date, preserving both repeated hours
   expect(await read('house')).toEqual([{label:'Main subscription',calendarUsage:[expected]},{label:'Other subscription',calendarUsage:[]}]);
   expect(await read('guest')).toEqual([{label:'Main subscription'},{label:'Other subscription'}]);
 });
-it('uses current shared capacity for coarse levels without fabricating a fresh reading at reset', async () => {
+it('says the coarse level from what was read and recorded, apart from room, without fabricating a fresh reading at reset', async () => {
   const f = fixture();
+  const guest = async () => (await (await f.post('guest')).json()).data.modelAccounts;
   f.data.writes.run(() => f.db.update(modelAccountWindows).set({ usage: 0.9 }).where(eq(modelAccountWindows.account, 'private-a')).run());
-  expect((await (await f.post('guest')).json()).data.modelAccounts[0].level).toBe('almost full');
+  expect((await guest())[0].level).toBe('almost full');
+  // Room closed while the last read succeeded (a reserve, say): the word is still the reading, and room stays closed.
   f.data.writes.run(() => f.db.update(modelAccounts).set({ hasRoom: false }).where(eq(modelAccounts.id, 'private-b')).run());
-  expect((await (await f.post('guest')).json()).data.modelAccounts[1].level).toBe('almost full');
+  expect((await guest())[1].level).toBe('getting full');
+  expect((await (await f.post('bob')).json()).data.modelAccounts[1]).toMatchObject({ level: 'getting full', hasRoom: false });
+  // A refresh failed after a 97% reading: what the windows still hold is not a reading.
+  f.data.writes.run(() => {
+    f.db.update(modelAccountWindows).set({ usage: 0.97 }).where(eq(modelAccountWindows.account, 'private-b')).run();
+    f.db.update(modelAccounts).set({ usageReadSucceeded: false }).where(eq(modelAccounts.id, 'private-b')).run();
+  });
+  expect((await guest())[1].level).toBe('no reading');
   const readAt = f.now(), resetAt = new Date(f.clock.now() + 3.5 * 86400_000).toISOString(); f.clock.advance(3.5 * 86400_000);
   const detail = (await (await f.post('alice')).json()).data.modelAccounts[0];
-  expect(detail).toMatchObject({ level: 'almost full', usage: 0.2, usageReadAt: readAt, resetsAt: resetAt, hasRoom: false });
+  expect(detail).toMatchObject({ level: 'no reading', usage: 0.2, usageReadAt: readAt, resetsAt: resetAt, hasRoom: false });
+});
+it('says an account whose sign-ins are no longer valid is "not signed in", even with a current reading and room', async () => {
+  const f = fixture();
+  const read = async () => (await (await f.post('alice')).json()).data.modelAccounts[0];
+  expect(await read()).toMatchObject({ level: 'plenty', hasRoom: true });
+  // Its one sign-in ends: room is placement's and unchanged here; the word is not signed in.
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: f.now() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
+  // A sign-in checked at a time still to come is not one placement would use, so not one here either.
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: null, checkedAt: new Date(f.clock.now() + 60_000).toISOString() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
+  f.clock.advance(60_000);
+  expect((await read()).level).toBe('plenty');
+  // A sign-in on a machine that has been revoked is not one: placement never uses that machine.
+  f.data.writes.run(() => f.db.update(boxes).set({ revokedAt: f.now() }).run());
+  expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
+});
+it('turns a live summary\'s level to "plenty" when a sign-in checked ahead of loom\'s clock comes due, with no write', async () => {
+  const f = fixture();
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ checkedAt: new Date(f.clock.now() + 1000).toISOString() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  const query = '{modelAccounts{... on RuntimeAccount{label level}}}';
+  const ws = await openSocket(f, 'guest');
+  const first = nextPayload(ws, 'due');
+  ws.send(JSON.stringify({ type: 'subscribe', id: 'due', payload: { query:
+    `subscription { observe(query:${JSON.stringify(query)}) { revision patches { path value } } }` } }));
+  expect(JSON.stringify(await first)).toContain('"level":"not signed in"');
+  const due = nextPayload(ws, 'due');
+  f.clock.advance(1000);
+  expect((await due).data.observe).toMatchObject({ patches: [{ path: ['modelAccounts', 0, 'level'], value: 'plenty' }] });
+});
+it('says a subscription signed in nowhere is "not signed in", to every reader, with placement as before', async () => {
+  const f = fixture();
+  // A new subscription: no windows, no sign-ins. It has no room, and is not full.
+  f.db.insert(modelAccounts).values({ id: 'private-new', owner: 'alice', label: 'New subscription', provider: 'private-provider', hasRoom: false }).run();
+  const level = async (who: keyof typeof keys) => (await (await f.post(who)).json()).data.modelAccounts.find((row: { label: string }) => row.label === 'New subscription');
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'not signed in' });
+  expect(await level('alice')).toMatchObject({ level: 'not signed in', hasRoom: false });
+  // Signed out everywhere, or signed in only until a time already passed: still not signed in.
+  signIn(f, 'private-new', { state: 'signed-out' });
+  signIn(f, 'private-new', { place: 'containers', expiresAt: new Date(f.clock.now() - 1).toISOString() });
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'not signed in' });
+  // Signed in somewhere but never read: "no reading", still without room.
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: null }).where(eq(modelAccountLogins.place, 'containers')).run());
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'no reading' });
+  expect(await level('alice')).toMatchObject({ level: 'no reading', hasRoom: false });
+  // Once a read succeeds and its current reading is high, it is "almost full".
+  const reset = new Date(f.clock.now() + 3.5 * 86400_000).toISOString();
+  f.data.writes.run(() => {
+    f.db.insert(modelAccountWindows).values({ account: 'private-new', window: 'week', usage: 0.97, usageReadAt: f.now(), resetsAt: reset, durationMs: 7 * 86400_000 }).run();
+    f.db.update(modelAccounts).set({ usageReadSucceeded: true }).where(eq(modelAccounts.id, 'private-new')).run();
+  });
+  expect(await level('guest')).toEqual({ label: 'New subscription', level: 'almost full' });
 });
 it('reports an account\'s level from its own windows only, never from one model\'s scoped limit', async () => {
   const f = fixture();
@@ -320,6 +388,7 @@ it('refuses buffered private data when a selected account disappears without a r
   const pending = f.post('house', `{ ${selection} hold }`); await began.promise;
   f.db.transaction(() => {
     f.db.delete(modelAccountBoxes).where(eq(modelAccountBoxes.account, 'private-a')).run();
+    f.db.delete(modelAccountLogins).where(eq(modelAccountLogins.account, 'private-a')).run();
     f.db.delete(modelAccountWindows).where(eq(modelAccountWindows.account, 'private-a')).run();
     f.db.delete(modelAccounts).where(eq(modelAccounts.id, 'private-a')).run();
   }); gate.resolve();
@@ -403,7 +472,7 @@ it('shows an account\'s name and level to whoever is in the household now, by a 
 });
 
 it('offers sign-in only for a reporting machine the viewer may manage',async()=>{
-  const f=fixture();
+  const f=fixture(undefined,{signedIn:false});
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();
   f.db.insert(modelAccountLogins).values({account:'private-a',box:'private-box-id',harness:'codex',place:'containers',state:'signed-out',since:f.now(),checkedAt:f.now(),learnedFrom:'check'}).run();
   const query='{ modelAccounts { ... on RuntimeAccountDetail { logins { reporting needsSignIn canRequest } } } }';
@@ -415,7 +484,7 @@ it('offers sign-in only for a reporting machine the viewer may manage',async()=>
 });
 
 it('wakes an open sign-in observation at the warning and silence boundaries without another write',async()=>{
-  const f=fixture(), start=f.clock.now();
+  const f=fixture(undefined,{signedIn:false}), start=f.clock.now();
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();
   f.db.insert(modelAccountLogins).values({account:'private-a',box:'private-box-id',harness:'claude',place:'host',
     state:'signed-in',since:f.now(),checkedAt:f.now(),learnedFrom:'check',expiresAt:new Date(start+LOGIN_ENDING_MS+SILENCE_MS).toISOString()}).run();
@@ -434,8 +503,43 @@ it('wakes an open sign-in observation at the warning and silence boundaries with
   expect((await offline).data.observe).toMatchObject({patches:expect.arrayContaining(['reporting','needsSignIn','canRequest'].map(field=>patch(field,false)))});
 });
 
+it('turns a live summary\'s level to "not signed in" when the last sign-in ends, with no write and nothing private selected', async () => {
+  const f = fixture();
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: new Date(f.clock.now() + 1000).toISOString() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  const query = '{modelAccounts{... on RuntimeAccount{label level}}}';
+  const ws = await openSocket(f, 'guest');
+  const first = nextPayload(ws, 'level');
+  ws.send(JSON.stringify({ type: 'subscribe', id: 'level', payload: { query:
+    `subscription { observe(query:${JSON.stringify(query)}) { revision patches { path value } } }` } }));
+  expect(JSON.stringify(await first)).toContain('"level":"plenty"');
+  const ended = nextPayload(ws, 'level');
+  f.clock.advance(1000);
+  const patches = (await ended).data.observe as { patches: unknown[] };
+  expect(patches).toMatchObject({ patches: [{ path: ['modelAccounts', 0, 'level'], value: 'not signed in' }] });
+  // The wake says only "read again": nothing private rides on it.
+  expect(JSON.stringify(patches)).not.toMatch(/private|expires|claude-code/);
+});
+for (const [moment, until, setup] of [
+  ['its window resets', 3_600_000, { resetsAt: 'soon' }],
+  ['its reading turns a day old', 86_400_000, {}],
+] as const) it(`turns a live summary's "almost full" to "no reading" when ${moment}, with no write`, async () => {
+  const f = fixture();
+  f.data.writes.run(() => f.db.update(modelAccountWindows).set({ usage: 0.9,
+    ...('resetsAt' in setup ? { resetsAt: new Date(f.clock.now() + until).toISOString() } : {}) }).where(eq(modelAccountWindows.account, 'private-a')).run());
+  const query = '{modelAccounts{... on RuntimeAccount{label level}}}';
+  const ws = await openSocket(f, 'guest');
+  const first = nextPayload(ws, 'reading');
+  ws.send(JSON.stringify({ type: 'subscribe', id: 'reading', payload: { query:
+    `subscription { observe(query:${JSON.stringify(query)}) { revision patches { path value } } }` } }));
+  expect(JSON.stringify(await first)).toContain('"level":"almost full"');
+  const stale = nextPayload(ws, 'reading');
+  f.clock.advance(until);
+  // Both fixture accounts were read at the same moment, so a day later both are stale; only private-a's window resets.
+  const changed = 'resetsAt' in setup ? [0] : [0, 1];
+  expect((await stale).data.observe).toMatchObject({ patches: changed.map(index => ({ path: ['modelAccounts', index, 'level'], value: 'no reading' })) });
+});
 it('reports the observed sign-in and its effective expiry separately at the coordinator deadline',async()=>{
-  const f=fixture();
+  const f=fixture(undefined,{signedIn:false});
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();
   f.db.insert(modelAccountLogins).values({account:'private-a',box:'private-box-id',harness:'claude',place:'containers',
     state:'signed-in',since:f.now(),checkedAt:f.now(),learnedFrom:'check',expiresAt:new Date(f.clock.now()+1000).toISOString()}).run();

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {FakeClock} from '../dist/core/clock.js';
 import {exampleHome} from '../dist/example-home.js';
 import {startSharedHome} from '../dist/shared-startup.js';
-import {httpWorkerControl,readWorkerAccountBasis,reportWorkerAccountUsage} from '../dist/runtime/worker-http.js';
+import {httpWorkerControl,readWorkerAccountBasis,reportWorkerAccountLogins,reportWorkerAccountUsage} from '../dist/runtime/worker-http.js';
 
 export async function subscriptionCapacity({browser,home}) {
  const example=await exampleHome(home);
@@ -34,6 +34,8 @@ export async function subscriptionCapacity({browser,home}) {
   }
   const spare=await command('accountCreate',{label:'Garden spare',provider});
   await command('accountSignedIn',{account:spare.id,box});
+  // A level is a reading only for a subscription signed in somewhere: the worker says both are, in its houses.
+  await reportWorkerAccountLogins(worker,[{account,harness:'claude',place:'containers',state:'signed-in'},{account:spare.id,harness:'claude',place:'containers',state:'signed-in'}]);
   async function report(account,fiveHour,week) {
    clock.advance(1000);
    const identity={account,provider,owner:'alex'};

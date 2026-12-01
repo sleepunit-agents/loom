@@ -4,11 +4,11 @@ import {householdTimezone} from '../core/data/household-settings.js';
 import { GraphQLInt, GraphQLBoolean, GraphQLFloat, GraphQLInterfaceType, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString, GraphQLUnionType, type GraphQLFieldConfigMap, type GraphQLOutputType } from 'graphql/index.js';
 import { sharedSharing } from '../shared-sharing.js';
 import { SILENCE_MS } from './silence.js';
-import { LOGIN_ENDING_MS, loginMachineReporting } from './account-logins.js';
+import { LOGIN_ENDING_MS, loginMachineReporting, signInChangesAt, signedInAnywhere } from './account-logins.js';
 import { holds, rules, type Viewer } from '../policy.js';
 import type { DataDatabase } from '../core/data/database.js';
-import { reportedAccountCapacity } from './account-windows.js';
-import { windowsFor } from './quota.js';
+import { reportedAccountCapacity, reportedLevelChangesAt } from './account-windows.js';
+import { accountLevel, windowsFor } from './quota.js';
 import { allowedModelAccounts, modelAccountAuthority, readAccountCapacityRows, readModelAccounts } from '../core/data/model-account-read.js';
 
 import {weeklyWindowEstimates} from './account-weekly-usage.js';
@@ -62,9 +62,20 @@ const detail = new GraphQLObjectType({ name: 'RuntimeAccountDetail', interfaces:
 // shared interface lets clients select label/level with one common fragment.
 const view = new GraphQLUnionType({ name: 'RuntimeAccountView', types: [summary, detail] });
 
-function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string) {
+function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string, wake?: (at: number) => void) {
   const capacity = reportedAccountCapacity(row.hasRoom, row.modelAccountWindowsByAccount, at);
-  return { label: row.label, level: capacity.hasRoom ? capacity.level : 'almost full', hasRoom: capacity.hasRoom };
+  // The level can change with no write: a sign-in ends or its check time comes (signInChangesAt), or a reading turns
+  // current, a day old, or its window resets (reportedLevelChangesAt, the rule accountCapacity uses). Every reader
+  // of the level, summary or detail, has the coordinator wake at the first of these; the wake says only "read again".
+  // A sign-in on a revoked machine is not one: placement never uses that machine.
+  const logins = row.modelAccountLoginsByAccount.filter(login => login.boxRow && !login.boxRow.revokedAt);
+  const changes = Math.min(signInChangesAt(logins, Date.parse(at)) ?? Infinity,
+    reportedLevelChangesAt(row.modelAccountWindowsByAccount, at) ?? Infinity);
+  if (Number.isFinite(changes)) wake?.(changes);
+  // The level is the one word a summary reader gets, from sign-ins, the recorded read outcome and what the
+  // account's own windows observed (quota.ts, accountLevel). Room is worked out apart and unchanged.
+  const level = accountLevel(capacity.level, { signedIn: signedInAnywhere(logins, Date.parse(at)), readSucceeded: row.usageReadSucceeded });
+  return { label: row.label, level, hasRoom: capacity.hasRoom };
 }
 
 type AccountWindows = ReturnType<typeof readAccountCapacityRows>[number]['modelAccountWindowsByAccount'];
@@ -131,7 +142,7 @@ export function modelAccountQueries(db: DataDatabase, now: () => string, usageSc
       });
       let sharing: ReturnType<typeof sharedSharing> | undefined;
       return selected.rows.map(row => {
-        const {label, level, hasRoom} = subscriptionCapacity(row, at);
+        const {label, level, hasRoom} = subscriptionCapacity(row, at, wakeForLogins);
         const publicFields = { label, level };
         const privateRow = selected.privateRows.get(row.id);
         if (!privateRow) return { __typename: summary.name, ...publicFields };
@@ -185,7 +196,7 @@ export function modelAccountQueries(db: DataDatabase, now: () => string, usageSc
       if (!account) return null;
       const [row] = readAccountCapacityRows(db, viewer, account);
       if (!row) return null;
-      const {label, level} = subscriptionCapacity(row, now());
+      const {label, level} = subscriptionCapacity(row, now(), wakeForLogins);
       return {label, level};
     },
   } };

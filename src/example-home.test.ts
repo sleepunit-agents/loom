@@ -80,7 +80,8 @@ it('builds fictitious data through services, then normal startup signs in and qu
   const ordinary=app.writes.run(()=>app!.services.signin.issue({kind:'owner',member:'robin',label:'Example ordinary member',expiresAt:new Date(Date.now()+60_000).toISOString()})).value;
   try{
    const response=await fetch(app.url+'/graphql',{method:'POST',headers:{authorization:'Bearer '+ordinary.token,'content-type':'application/json'},body:JSON.stringify({query:'{currentJobs(agent:"moss"){id} modelAccounts{__typename ...on RuntimeAccountDetail{id usage signedInOn{id}} ...on RuntimeAccountSummary{label level}}}'})});
-   expect(response.status).toBe(200);expect((await response.json()).data).toEqual({currentJobs:[{id:manifest.runtime.publicJob.id}],modelAccounts:[{__typename:'RuntimeAccountSummary',label:'Example model subscription',level:'plenty'}]});
+   // No worker reports a sign-in of the example subscription, so it is not signed in, whatever its 25% reading.
+   expect(response.status).toBe(200);expect((await response.json()).data).toEqual({currentJobs:[{id:manifest.runtime.publicJob.id}],modelAccounts:[{__typename:'RuntimeAccountSummary',label:'Example model subscription',level:'not signed in'}]});
   }finally{app.writes.run(()=>app!.services.signin.revoke(ordinary.fingerprint));}
   const command=async(name:string,input:unknown,id:string)=>{expect(await post('/api/'+name.replace('.','/'),{id,input})).toMatchObject({ok:true});};
   const trigger=()=>read('query Watch($id:String!){triggers(where:{id:{eq:$id}}){state lastFiredAt} triggerLog(where:{trigger:{eq:$id}}){event}}',{id:manifest.trigger});

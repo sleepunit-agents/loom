@@ -20,9 +20,14 @@ export interface WindowCapacity {
   hasRoom: boolean;
   reserveLent: boolean;
 }
-export type AccountLevel = 'plenty' | 'getting full' | 'almost full';
+/** The one coarse word every reader of an account gets. It is said from what was observed, never from room:
+ * "almost full" only when a current reading observed 85% or more. "no reading": no current, usable reading says
+ * how full it is (never read, a day old, past its reset, or the last provider read failed). "not signed in": no
+ * valid sign-in of it anywhere (accountLevel). Room and placement are worked out apart from the word. */
+export type AccountLevel = 'plenty' | 'getting full' | 'almost full' | 'no reading' | 'not signed in';
 export interface AccountCapacity {
   hasRoom: boolean;
+  /** What the current readings observed: plenty, getting full, almost full, or no reading. Not room. */
   level: AccountLevel;
   /** Private diagnostics; the query door exposes only label/level to others. */
   windows: WindowCapacity[];
@@ -34,6 +39,28 @@ function time(value: string): number {
   return result;
 }
 
+/** The one staleness rule for a window's reading, shared by accountCapacity (room and level) and by the wake of
+ * anything that shows the level (levelChangesAt), so the two cannot drift. A reading is usable from its read time,
+ * inside its window, until it is a day old or the window resets. `changesAt` is the next moment that can change
+ * with no write: the read time or window start still to come, the day's end, or the reset. */
+export function currentReading(window: Pick<QuotaWindow, 'usage' | 'readAt' | 'resetsAt' | 'durationMs'>, current: number): { usable: boolean; changesAt: number | null } {
+  if (window.resetsAt === null || window.readAt === null || window.usage === null) return { usable: false, changesAt: null };
+  const reset = time(window.resetsAt), read = time(window.readAt), start = reset - window.durationMs;
+  const usable = read <= current && current - read < DAY_MS && current < reset && current >= start;
+  const ahead = [read, start, read + DAY_MS, reset].filter(at => at > current);
+  return { usable, changesAt: ahead.length ? Math.min(...ahead) : null };
+}
+
+/** The next moment an account's level can change with no write because a reading turns current or stale
+ * (currentReading), or undefined when none is ahead or the windows cannot be read (then the level is fixed too). */
+export function levelChangesAt(windows: readonly QuotaWindow[], now: string): number | undefined {
+  try {
+    const current = time(now);
+    const next = Math.min(...windows.map(window => currentReading(window, current).changesAt ?? Infinity));
+    return Number.isFinite(next) ? next : undefined;
+  } catch { return undefined; }
+}
+
 /** Pure calculation; the shared schema owns storage and the caller owns refresh.
  * Project the observed average rate forward, so an aging observation does not
  * keep granting its old headroom. The reserve starts at 5%; in the final 10%
@@ -43,7 +70,10 @@ function time(value: string): number {
  */
 export function accountCapacity(windows: readonly QuotaWindow[], now: string): AccountCapacity {
   const current = time(now);
+  // Each window's observed usage while its reading is current, else null: the display level's input (no projection).
+  const observed: (number | null)[] = [];
   const results = windows.map((window): WindowCapacity => {
+    observed.push(null);
     const reserve = window.reserve ?? 0.05;
     const reset = window.resetsAt === null ? null : time(window.resetsAt);
     if (!window.name || !Number.isFinite(window.durationMs) || window.durationMs <= 0
@@ -56,7 +86,8 @@ export function accountCapacity(windows: readonly QuotaWindow[], now: string): A
     const read = window.readAt === null ? null : time(window.readAt);
     if (read !== null && (read < start || read >= reset)) throw new Error('Quota observation outside its window');
     const unavailable: WindowCapacity = { name: window.name, estimatedUsage: null, forecast: null, hasRoom: false, reserveLent: false };
-    if (read === null || window.usage === null || read > current || current - read >= DAY_MS || current >= reset || current < start) return unavailable;
+    if (!currentReading(window, current).usable || read === null || window.usage === null) return unavailable;
+    observed[observed.length - 1] = window.usage;
     const elapsed = read - start;
     // At the very beginning no elapsed sample exists to establish a rate.
     // The observed amount is usable, but cannot justify lending a reserve.
@@ -72,9 +103,20 @@ export function accountCapacity(windows: readonly QuotaWindow[], now: string): A
     return { name: window.name, estimatedUsage, forecast, hasRoom: normalRoom || reserveLent, reserveLent };
   });
   const hasRoom = results.length > 0 && results.every(window => window.hasRoom);
-  const usage = results.reduce((maximum, window) => Math.max(maximum, window.estimatedUsage ?? 1), 0);
-  const level: AccountLevel = !results.length || usage >= 0.85 ? 'almost full' : usage >= 0.5 ? 'getting full' : 'plenty';
+  // The word is what was observed, not the projection placement uses: a high current reading is "almost full"
+  // whatever else is unknown; otherwise one window without a current reading (or none at all) is "no reading".
+  const usage = observed.reduce<number>((maximum, value) => Math.max(maximum, value ?? 0), 0);
+  const unread = !observed.length || observed.some(value => value === null);
+  const level: AccountLevel = usage >= 0.85 ? 'almost full' : unread ? 'no reading' : usage >= 0.5 ? 'getting full' : 'plenty';
   return { hasRoom, level, windows: results };
+}
+
+/** The word said of an account, from its sign-ins, the recorded outcome of its last provider read, and what its
+ * current readings observed (accountCapacity's level). Room plays no part, and is not changed here. */
+export function accountLevel(readingLevel: AccountLevel, state: { signedIn: boolean; readSucceeded: boolean }): AccountLevel {
+  if (!state.signedIn) return 'not signed in';
+  if (!state.readSucceeded) return 'no reading';
+  return readingLevel;
 }
 
 /** The windows that bind work on one model: the account's own, and those scoped to that model or its series.

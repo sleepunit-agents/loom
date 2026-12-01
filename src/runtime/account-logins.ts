@@ -36,6 +36,23 @@ export function loginMachineReporting(lastSeenAt:string|null,now:number,silenceM
   const silence=now-Date.parse(lastSeenAt??'');
   return Number.isFinite(silence)&&silence>=0&&silence<=silenceMs;
 }
+/** Whether any sign-in of an account is valid on any machine, as placement counts one (placement.ts): signed in,
+ * checked no later than now, and not past its end. None is the account's "not signed in". */
+export function signedInAnywhere(logins: readonly Pick<Login, 'state' | 'expiresAt' | 'checkedAt'>[], now: number) {
+  return logins.some(login => login.state === 'signed-in' && Date.parse(login.checkedAt) <= now
+    && !(login.expiresAt != null && Date.parse(login.expiresAt) <= now));
+}
+/** The next time signedInAnywhere can change with no write: a signed-in row's check time still to come, or its
+ * end. Undefined when no such time is ahead. */
+export function signInChangesAt(logins: readonly Pick<Login, 'state' | 'expiresAt' | 'checkedAt'>[], now: number) {
+  let next = Infinity;
+  for (const login of logins) {
+    if (login.state !== 'signed-in') continue;
+    for (const at of [Date.parse(login.checkedAt), login.expiresAt == null ? NaN : Date.parse(login.expiresAt)])
+      if (at > now && at < next) next = at;
+  }
+  return next === Infinity ? undefined : next;
+}
 type Key = Pick<Login, 'account' | 'box' | 'harness' | 'place'>;
 // One notice per time a sign-in is found gone, and one per end date: a notice already closed under an id is
 // never sent again (Conversations.send), so each id names the occasion and not only the sign-in.

@@ -156,7 +156,7 @@ it('removes a job from a retained socket selection when project sharing ends', a
 it('keeps public, account and bridge selections mounted and refuses runner reads', async () => {
   const f = fixture();
   const response = await f.post('bob', '{ currentJobs(agent:"mark") { id } projects { id } modelAccounts { ... on RuntimeAccount { label level } } bridgeConnections { id } }');
-  expect(await response.json()).toEqual({ data: { currentJobs: [{ id: 'project' }], projects: [{ id: 'p' }], modelAccounts: [{ label: 'Account', level: 'plenty' }], bridgeConnections: [] } });
+  expect(await response.json()).toEqual({ data: { currentJobs: [{ id: 'project' }], projects: [{ id: 'p' }], modelAccounts: [{ label: 'Account', level: 'not signed in' }], bridgeConnections: [] } });
   const rejected = await f.post('worker'); expect(rejected.status).toBe(403); expect(await rejected.text()).not.toContain('Title');
 });
 it('rejects a held socket publication when selected project access ends', async () => {

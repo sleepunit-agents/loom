@@ -17,8 +17,10 @@ export function readAccountCapacityRows(db: DataDatabase, viewer: Viewer, accoun
   if (!sqlHolds(db, rules.accountSummary, viewer)) return [];
   return db.query.modelAccounts.findMany({
     where: account === undefined ? undefined : f => eq(f.id, account),
-    columns: { id: true, label: true, hasRoom: true }, orderBy: f => asc(f.label),
-    with: { modelAccountWindowsByAccount: { columns: { window: true, usage: true, usageReadAt: true, resetsAt: true, durationMs: true, reserve: true, scope: true } } },
+    columns: { id: true, label: true, hasRoom: true, usageReadSucceeded: true }, orderBy: f => asc(f.label),
+    with: { modelAccountWindowsByAccount: { columns: { window: true, usage: true, usageReadAt: true, resetsAt: true, durationMs: true, reserve: true, scope: true } },
+      // Only whether it is signed in anywhere reaches a reader, as the coarse level (account-query.ts).
+      modelAccountLoginsByAccount: { columns: { state: true, expiresAt: true, checkedAt: true }, with: { boxRow: { columns: { revokedAt: true } } } } },
   }).sync();
 }
 export function readModelAccounts(db: DataDatabase, viewer: Viewer, detailId?: string) {
