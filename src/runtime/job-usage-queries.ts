@@ -1,8 +1,9 @@
 /** Read-time usage projections. All reads enter through the job's current SQL visibility. */
-import { and, desc, eq, getTableColumns, isNull, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, isNull, isNotNull, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { GraphQLFloat, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql/index.js';
 import { conversations, inbox, inboxRefs, jobs, jobUsage, programFirings, terminalRuns, triggers } from '../core/data/schema.js';
 import { jobUnended } from '../core/data/job-states.js';
+import { alias } from 'drizzle-orm/sqlite-core';
 import type { JobSummaries } from './job-summary.js';
 
 const additive = ['tokensIn','tokensOut','cacheRead','cacheWritten','modelCalls','toolCalls','wallMs'] as const;
@@ -282,19 +283,34 @@ function records(s:JobSummaries, selected:Row[]) {
   const wanted = new Set(selected.flatMap(row=>localRuns.get(row.id)?.trigger ?? []));
   // The same trigger can open a different wake place after its member changes, or deliver into
   // another named conversation. Only trigger-bearing conversations can contribute to its baseline.
+  // The baseline is the median of every earlier complete run of the trigger, and which run a job
+  // belongs to can depend on older jobs of its conversation (the attempt a retry continues, the delivery a wake follows),
+  // so it reads each such conversation whole; no newest-N or period bound gives the same answer (t-2474).
   let expensive = new Set<string>();
   if (wanted.size) {
+    const list = JSON.stringify([...wanted]);
+    const wake = (cv:Record<'venue'|'place'|'member',AnyColumn>) => sql`(${cv.venue} = 'wake' and (
+      ${among(sql`${cv.place}`,wanted)} or exists (select 1 from json_each(${list}) where ${cv.place} = value || ':for:' || ${cv.member})))`;
+    // Every job the test below can pass, found through indexes instead of by testing every job: those
+    // in a matching wake place, those a firing of a wanted trigger ran, and those that took mail
+    // naming one. The test stays the same, so the conversations are the same.
+    const peerJob = alias(jobs,'peer_job'), peerConversation = alias(conversations,'peer_conversation');
+    const reachable = sql`${jobs.id} in (
+      select ${peerJob.id} from ${conversations} ${peerConversation} join ${jobs} ${peerJob} on ${peerJob.conversation} = ${peerConversation.id} where ${wake(peerConversation)}
+      union all select ${programFirings.job} from ${programFirings} where ${among(sql`${programFirings.trigger}`,wanted)}
+      union all select ${inbox.job} from ${inboxRefs} cross join ${inbox} on ${inbox.id} = ${inboxRefs.item}
+        where ${inbox.source} = 'trigger' and ${among(sql`${inboxRefs.ref}`,wanted)})`;
     const peers = s.db.selectDistinct({id:jobs.conversation}).from(jobs)
       .leftJoin(programFirings,eq(programFirings.job,jobs.id)).leftJoin(conversations,eq(conversations.id,jobs.conversation))
-      .where(and(s.allowed(),sql`(
-        (${conversations.venue} = 'wake' and (
-          ${among(sql`${conversations.place}`,wanted)} or exists (
-            select 1 from json_each(${JSON.stringify([...wanted])}) where
-            ${conversations.place} = value || ':for:' || ${conversations.member})))
+      .where(and(reachable,s.allowed(),sql`(${wake(conversations)}
         or ${among(sql`${programFirings.trigger}`,wanted)}
         or ${among(sql`json_extract(${firing}, '$[0]')`,wanted)})`)).all();
-    const ids = peers.flatMap(row=>row.id ? [row.id] : []);
-    const history = ids.length ? rows(s,among(jobs.conversation,ids)) : [];
+    const ids = new Set(peers.flatMap(row=>row.id ? [row.id] : []));
+    // Usually every such conversation is one already read whole for `local`, under the same rules and
+    // in the same order, so the history is those of its jobs and is not read again.
+    const read = new Set(selected.flatMap(row=>row.conversation ? [row.conversation] : []));
+    const history = [...ids].every(id=>read.has(id)) ? local.filter(row=>row.conversation !== null && ids.has(row.conversation))
+      : rows(s,among(jobs.conversation,ids));
     expensive = expensiveRuns(history,assignRuns(history));
   }
   return selected.map(row=>{

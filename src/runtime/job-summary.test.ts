@@ -181,6 +181,98 @@ it('counts complete firings in a reused wake conversation, with all retries and 
   expect(JSON.stringify(jobs)).not.toContain('median');
 });
 
+// The baseline is the median of every earlier complete run, so no run is too old to count. The reads stay
+// proportional: the conversation is read once through its index, each job's mail through inbox_job_idx (t-2474).
+it('compares a trigger’s latest run with every earlier run, however old, reading its conversation once through indexes', async () => {
+  const f = fixture();
+  f.db.insert(conversations).values({id:'cv',agent:'art',venue:'wake',place:'lane',label:'Night shift',startedAt:f.at,lastAt:f.at,turnCount:0}).run();
+  const run = (n:number, at:string, tokens:number) => {
+    f.add('job'+String(n).padStart(2,'0'),'done',{conversation:'cv',queuedAt:at});
+    f.db.insert(jobUsage).values({job:'job'+String(n).padStart(2,'0'),source:'report',tokensIn:tokens,tokensOut:0,toolCalls:1}).run();
+    f.db.insert(inbox).values({id:'mail'+n,job:'job'+String(n).padStart(2,'0'),conversation:'cv',toKind:'agent',to:'art',source:'trigger',
+      sourceId:'lane:'+n,fromKind:'schedule',state:'done',at,changedAt:at}).run();
+    f.db.insert(inboxRefs).values({item:'mail'+n,ref:'lane'}).run();
+  };
+  // Eleven cheap runs a year back, ten dearer ones this month, then the latest. Of all 21 earlier runs the
+  // median is 10, and 150 is at least twice it; the newest ten or twenty alone have a median of 100.
+  for (let n = 0; n < 11; n++) run(n, `2025-11-${String(n+1).padStart(2,'0')}T01:00:00Z`, 10);
+  for (let n = 11; n < 21; n++) run(n, `2026-11-${String(n-10).padStart(2,'0')}T01:00:00Z`, 100);
+  run(21, '2026-11-13T01:00:00Z', 150);
+  const schema = new GraphQLSchema({query:new GraphQLObjectType({name:'Query',fields:jobSummaryFields(f.summaries)})});
+  const seen: string[] = [], prepare = f.client.prepare.bind(f.client);
+  f.client.prepare = ((source: string) => { seen.push(source); return prepare(source); }) as typeof f.client.prepare;
+  const read = await graphql({schema,source:'{conversationJobUsage(conversation:"cv"){id observations}}'});
+  f.client.prepare = prepare;
+  const usage = read.data?.conversationJobUsage as {id:string;observations:string[]}[];
+  expect(usage).toHaveLength(22);
+  expect(usage.filter(row=>row.observations.length)).toEqual([{id:'job21',observations:['This trigger’s latest run used at least twice its earlier median tokens.']}]);
+  // A cheaper oldest run still moves the answer: at 90 tokens the eleven oldest make the median 90, and 150 is not twice that.
+  f.db.update(jobUsage).set({tokensIn:90}).where(sql`${jobUsage.job} < 'job11'`).run();
+  expect(((await graphql({schema,source:'{conversationJobUsage(conversation:"cv"){observations}}'})).data?.conversationJobUsage as {observations:string[]}[])
+    .flatMap(row=>row.observations)).toEqual([]);
+  const plan = (source: string) => (prepare('EXPLAIN QUERY PLAN ' + source).all(...Array((source.match(/\?/g) ?? []).length).fill('["cv"]')) as {detail:string}[]).map(row=>row.detail);
+  // The conversation's jobs are read whole once, and its history is not read again for the baseline.
+  const whole = seen.filter(source=>/^select "jobs"\."id", "terminal_parent"\."id"/.test(source) && source.includes('"jobs"."conversation" in (select value from json_each(?))'));
+  expect(whole).toHaveLength(1);
+  expect(plan(whole[0]).join('\n')).toMatch(/SEARCH jobs USING INDEX jobs_conversation_idx \(conversation=\?\)/);
+  expect(plan(whole[0]).join('\n')).toMatch(/SEARCH inbox USING INDEX inbox_job_idx \(job=\?\)/);
+  // The conversations that hold the trigger's runs are found from its places, firings and mail, not by testing every job.
+  const peers = seen.filter(source=>source.startsWith('select distinct "jobs"."conversation"'));
+  expect(peers).toHaveLength(1);
+  expect(plan(peers[0]).filter(detail=>/^SCAN (jobs|inbox)\b/.test(detail))).toEqual([]);
+  for (const source of [...whole, ...peers]) expect(plan(source).join('\n')).not.toMatch(/inbox_conversation_seq_idx/);
+});
+
+it('takes the baseline from every conversation that holds the trigger’s runs, and from none other', async () => {
+  const f = fixture();
+  const place = (id:string, venue:'wake'|'loom', where:string, member?:string) => f.db.insert(conversations)
+    .values({id,agent:'art',venue,place:where,member,label:id,startedAt:f.at,lastAt:f.at,turnCount:0}).run();
+  place('cv-lane','wake','lane'); place('cv-mine','wake','lane:for:owner','owner'); place('cv-named','loom','named');
+  place('cv-program','loom','program'); place('cv-other','wake','other'); place('cv-quiet','loom','quiet');
+  let n = 0;
+  const job = (conversation:string, day:number, tokens:number, extra: Partial<typeof jobs.$inferInsert> = {}) => {
+    const id = `job${String(++n).padStart(2,'0')}`, at = `2026-11-${String(day).padStart(2,'0')}T01:00:00Z`;
+    f.add(id,'done',{conversation,queuedAt:at,...extra});
+    f.db.insert(jobUsage).values({job:id,source:'report',tokensIn:tokens,tokensOut:0,toolCalls:1}).run();
+    return {id,at};
+  };
+  const mail = (conversation:string, day:number, tokens:number, trigger:string) => {
+    const {id,at} = job(conversation,day,tokens);
+    f.db.insert(inbox).values({id:'mail-'+id,job:id,conversation,toKind:'agent',to:'art',source:'trigger',sourceId:`${trigger}:${id}`,
+      fromKind:'schedule',state:'done',at,changedAt:at}).run();
+    f.db.insert(inboxRefs).values({item:'mail-'+id,ref:trigger}).run();
+    return id;
+  };
+  // Earlier runs of `lane`: in its wake place, in the wake place it opened for a member, as mail in a named
+  // conversation, and as a program firing. Another trigger's runs, and a conversation `lane` never reached, do not count.
+  mail('cv-lane',1,10,'lane'); job('cv-mine',2,10); mail('cv-named',3,10,'lane');
+  const program = job('cv-program',4,10);
+  f.db.insert(triggers).values({id:'lane',ownerKind:'agent',owner:'art',sourceKind:'time',lifespan:'until-stopped',
+    targetKind:'inbox',toKind:'agent',to:'art',note:'lane',enabled:true,state:'standing',createdAt:f.at,changedAt:f.at}).run();
+  f.db.insert(programFirings).values({id:'lane:program',trigger:'lane',at:program.at,job:program.id,
+    program:{...testProgramPin,name:'check',args:[],timeoutMs:60_000,secrets:{}},status:'done'}).run();
+  for (let day = 5; day < 12; day++) mail('cv-other',day,1000,'other');
+  mail('cv-named',5,1000,'other');
+  job('cv-quiet',6,1000);
+  f.db.insert(inbox).values({id:'quiet-note',job:'job01',conversation:'cv-quiet',toKind:'agent',to:'art',source:'thread',fromKind:'person',state:'done',at:f.at,changedAt:f.at}).run();
+  const latest = mail('cv-lane',20,25,'lane');
+  const schema = new GraphQLSchema({query:new GraphQLObjectType({name:'Query',fields:jobSummaryFields(f.summaries)})});
+  const seen: {source:string;params:unknown[]}[] = [], prepare = f.client.prepare.bind(f.client);
+  f.client.prepare = ((source: string) => {
+    const statement = prepare(source), all = statement.all.bind(statement);
+    statement.all = ((...params: unknown[]) => { seen.push({source,params}); return all(...params); }) as typeof statement.all;
+    return statement;
+  }) as typeof f.client.prepare;
+  const read = await graphql({schema,source:`{jobUsage(id:"${latest}"){observations}}`});
+  f.client.prepare = prepare;
+  // Median of the four earlier `lane` runs is 10, and 25 is at least twice it; any 1000-token run would have made it more.
+  expect(read).toEqual({data:{jobUsage:{observations:['This trigger’s latest run used at least twice its earlier median tokens.']}}});
+  const whole = seen.filter(({source})=>/^select "jobs"\."id", "terminal_parent"\."id"/.test(source) && source.includes('"jobs"."conversation" in (select value from json_each(?))'));
+  // One read for the selected job's own conversation, then one for every conversation of the trigger.
+  expect(whole.map(({params})=>(JSON.parse(params.find(param=>typeof param === 'string' && param.startsWith('["')) as string) as string[]).sort())).toEqual([
+    ['cv-lane'], ['cv-lane','cv-mine','cv-named','cv-program']]);
+});
+
 it('keeps ordinary sweep work outside trigger totals', async () => {
   const f = fixture();
   f.db.insert(conversations).values({id:'sweep',agent:'art',venue:'wake',place:'sweep:art',label:'The sweep',startedAt:f.at,lastAt:f.at,turnCount:0}).run();
