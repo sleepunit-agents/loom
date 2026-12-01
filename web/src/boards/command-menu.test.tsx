@@ -234,7 +234,8 @@ describe('the menu', () => {
     await open();
     const listbox = dialog().findAll((n) => n.props.role === 'listbox' && typeof n.type === 'string')[0];
     expect(box().props['aria-controls']).toBe(listbox.props.id);
-    expect(box().props['aria-label']).toBe('Search bricks, actions and conversations');
+    expect(box().props['aria-label']).toBe('Search bricks, actions, people, tickets, projects, knowledge and conversations');
+    expect(box().props.placeholder).toBe('Search everything…');
     expect(box().props['aria-autocomplete']).toBe('list');
     const groups = listbox.findAll((n) => n.props.role === 'group' && typeof n.type === 'string');
     expect(groups.map((g) => text(listbox.findAll((n) => n.props.id === g.props['aria-labelledby'] && typeof n.type === 'string')[0]))).toEqual(['Conversations', 'Actions', 'Bricks']);
@@ -531,6 +532,17 @@ describe('the menu', () => {
     await key('Enter'); // the one option: Search all conversations for "zq"
     expect(text(dialog())).toContain('Searching…');
     expect(text(dialog())).not.toContain('Nothing matches');
+  });
+  it('forgets the member\'s option once it is gone, so it coming back does not take the keys back', async () => {
+    await open();
+    await key('ArrowDown');
+    expect(active()).toEqual(['The pond MiraWorkingUnread']);
+    await feed(listed(threads.filter((t) => t.id !== 'th:new')));
+    expect(active()).toEqual(['Standing orders Art']);
+    await feed(listed());
+    expect(active()).toEqual(['Standing orders Art']);
+    await key('Enter');
+    expect(visit.mock.calls).toEqual([['/app/t/th%3Apin']]);
   });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });

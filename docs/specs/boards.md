@@ -686,7 +686,9 @@ ids, making it with `comms.open` if it does not exist.
     Nothing is asked in the second step or with nothing typed; while an answer is coming (People's directory, or a
     search whose last answer stands until the next arrives) the menu does not say that nothing matches. The option
     under the keys is the first until the member moves it (a key or the pointer); then it stays theirs for as long as
-    it is drawn, whatever arrives above it, until what is typed changes.
+    it is drawn, whatever arrives above it, until what is typed changes; once it is gone the choice is forgotten, and
+    it coming back does not take the keys back. The box says "Search everything…". People's directory, once asked in
+    an opening, is not asked again in it.
   - **Conversations.** "Threads" above.
   An option matches when its words (a brick's id too: "subs" finds Subscriptions) hold what was typed, case aside:
   one whose name begins with it first, then one with a word that begins with it, then any. The groups stand in the

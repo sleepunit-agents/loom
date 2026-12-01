@@ -161,7 +161,10 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   const [searched, setSearched] = useState(''), found = useThreadSearch(searched);
   // People's directory (memoryPeople), asked only once something is typed in the first step, and matched here by
   // name: the same one read the People brick makes, and nothing about what was typed is sent.
-  const directory = useMemoryQuery(typed.trim() && !asking ? memoryQueries.people() : undefined);
+  // Once asked in an opening it stays asked, so clearing the box or a second step does not read it again.
+  const [people, setPeople] = useState(false);
+  if (!people && typed.trim() && !asking) setPeople(true);
+  const directory = useMemoryQuery(people ? memoryQueries.people() : undefined);
   // Tickets, projects and knowledge pages, asked of loom once the typing rests (./command-search.ts).
   const quiet = useQuiet(asking ? '' : typed), sought = useMenuSearch(quiet);
   const searching = !asking && !!searched && searched === searchWords(typed);
@@ -244,7 +247,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     action('needs', 'Show what needs me', () => put('inbox', { folder: 'needs' }));
     if (closeBoard) action('close', 'Close this board', () => { closeBoard(); close(); });
     if (threads.status === 'live') for (const agent of threads.agents) action('new:' + agent, `New conversation with ${name(agent)}`, () => void start(agent));
-    if (typed.trim() && directory.status === 'live' && directory.value) {
+    if (typed.trim() && !asking && directory.status === 'live' && directory.value) {
       const people: Option[] = [];
       for (const { person: p } of contacts(directory.value, 'all', '', '')) {
         const place = personPlace(p), s = place && score(typed, p.name, p.slug);
@@ -290,7 +293,10 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   // drawn, whatever arrives above it (conversations or what loom found coming in after the menu opened). What was
   // typed changing starts again from the first. cmdk's own picks are not the member's and are not kept.
   const first = flat[0]?.key ?? '';
-  const current = chosen && flat.some((o) => o.key === chosen) ? chosen : first;
+  const held = !!chosen && flat.some((o) => o.key === chosen);
+  // A choice whose option has gone is forgotten, so the option coming back later does not take the keys back.
+  if (chosen && !held) setChosen('');
+  const current = held ? chosen : first;
   const choose = (o: Option) => { if (!busy) o.choose(); };
   // The box keeps two keys of the second step: Enter with nothing listed gives what was typed (and hears why it does
   // not fit), and Backspace in an empty box goes back.
@@ -301,17 +307,17 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   // A modified click on a conversation is the browser's; a plain one is the menu's, chosen by cmdk's select.
   const follow = (e: MouseEvent) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) e.stopPropagation(); else e.preventDefault(); };
   const ask = asking?.asks[asking.at];
-  const label = asking && ask ? askWords(asking.title, ask) : 'Search bricks, actions and conversations';
+  const label = asking && ask ? askWords(asking.title, ask) : 'Search bricks, actions, people, tickets, projects, knowledge and conversations';
   return (
     <>
       <Command shouldFilter={false} loop vimBindings={false} label={label} value={current} onValueChange={(key) => { if (steering.current) setChosen(key); }}
         onKeyDownCapture={(e) => { if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(e.key)) steer(); }} onPointerMoveCapture={steer}>
-        <CommandInput ref={input} aria-label={label} placeholder={asking ? label + '…' : 'Bricks, actions, conversations…'} value={typed} onValueChange={retype}
+        <CommandInput ref={input} aria-label={label} placeholder={asking ? label + '…' : 'Search everything…'} value={typed} onValueChange={retype}
           maxLength={200} spellCheck={false} aria-busy={busy || undefined} onKeyDown={keys}
           before={asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={() => back()}
             // Enter and Space on Back are Back's own: cmdk's keys would choose the option under them instead.
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>‹</button>} />
-        <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions and conversations'}>
+        <CommandList ref={list} label={asking ? asking.title : 'Bricks, actions, people, tickets, projects, knowledge and conversations'}>
           {!asking && !searching && typed.trim() && catalogue !== 'loading' && threads.status !== 'loading' && quiet === typed.trim() && directory.status !== 'loading' && ![sought.tickets, sought.projects, sought.pages].some((f) => f.status === 'loading') && <CommandEmpty>Nothing matches “{typed.trim()}”.</CommandEmpty>}
           {groups.map((g, i) => (
             <Fragment key={g.group + g.label}>
