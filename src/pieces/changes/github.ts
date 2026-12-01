@@ -199,7 +199,7 @@ export function githubReviewBase(secrets:Secrets, request:typeof fetch=fetch) {
 export const REVIEW_COMMITS = 20;
 const reviewCommitsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:${REVIEW_COMMITS}){nodes{commit{oid message}}}}}}`;
 const reviewCommitsAnswer = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ commits: z.object({
-  nodes: z.array(z.object({ commit: z.object({ oid: z.string().regex(/^[0-9a-f]{40}$/i), message: z.string() }) })).max(REVIEW_COMMITS) }) }) }) }) });
+  nodes: z.array(z.object({ commit: z.object({ oid: z.string().refine(oid => COMMIT.test(oid.toLowerCase())), message: z.string() }) })).max(REVIEW_COMMITS) }) }) }) }) });
 /** The last REVIEW_COMMITS commits of a pull request, oldest first, each its id and message (conversation.review reads
  * the author's family from their trailers, review-loop.ts `authorOf`). One fixed GraphQL query to GitHub's fixed
  * endpoint, with the same credential, bounds and redaction as `githubReviewBase`: no redirect followed, at most
