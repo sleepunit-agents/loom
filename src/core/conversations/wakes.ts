@@ -336,6 +336,14 @@ export function setHandoffWatch(db: DataDatabase, at: string, parent: Pick<typeo
   if (chain) recordTriggerChain(db, at, id, chain);
 }
 
+/** The once-only watch a verdict's wake into the build session that asked is filed under when the cap holds it
+ * (review-result.ts, prepareSessionResult): that mail has no watch of its own, and a hold needs one to be logged on. */
+export const verdictWatchId = (session: string, mail: string): string =>
+  'wake-' + createHash('sha256').update('verdict\0' + session + '\0' + mail).digest('hex').slice(0, 32);
+/** Whether a watch's firing was held at the cap (CAPPED_LOG), or woke its conversation (WOKE_LOG). */
+export const triggerLogged = (db: DataDatabase, trigger: string, event: typeof CAPPED_LOG | typeof WOKE_LOG): boolean =>
+  !!db.select({ seq: triggerLog.seq }).from(triggerLog).where(and(eq(triggerLog.trigger, trigger), eq(triggerLog.event, event))).limit(1).get();
+
 export const approvalWatchId = (approval: string): string =>
   'wake-' + createHash('sha256').update('approval\0' + approval).digest('hex').slice(0, 32);
 
