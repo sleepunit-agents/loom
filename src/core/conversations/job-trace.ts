@@ -16,7 +16,7 @@ import type { DataDatabase } from '../data/database.js';
 import { selectedQueryFields } from '../data/queries.js';
 import { keepReadUntil } from '../data/read-lease.js';
 import { markUnscoped, readsOnlyTables } from '../data/table-tracker.js';
-import { conversations, jobs, jobTrace } from '../data/schema.js';
+import { conversations, inbox, jobs, jobTrace } from '../data/schema.js';
 import { unlinkHandoffTickets } from './handoff-tickets.js';
 import { isCleanLine } from '../line-name.js';
 import { OperationError } from '../operations/index.js';
@@ -28,7 +28,8 @@ import type { WordsKey } from './words.js';
 
 type Step = typeof jobTrace.$inferSelect;
 /** The receipt `conversation.sessionNote` (handoff.ts) writes a note's step and its inbox item under; a body may not
- * use it (body-output.ts). */
+ * use it (body-output.ts). The receipt alone attributes nothing: a body could use it before the door refused it, and a
+ * legacy step under one may outlive the note's own (see `noteSenders`). */
 export const SESSION_NOTE_RECEIPT = 'session-note:';
 /** What a step is (schema 55). `tool`: a tool call or its result, as every step was before. `words`: what the agent
  * said between its tool calls, its own message text. `reasoning`: its reasoning, where the harness gives it readably.
@@ -51,9 +52,12 @@ export const TRACE_TOOL_MAX = 200;
 export const TRACE_PAGE_DEFAULT = 100;
 export const TRACE_PAGE_MAX = 200;
 
+/** What binds a step to the note it delivers: the note's inbox item, written in the same transaction. Only
+ * `conversation.sessionNote` (handoff.ts) passes one; the body door (body-output.ts) commits with none. */
+export type TraceNote = { noteItem: string };
 /** Seal one step before the operation transaction; the returned commit writes it. Only a handoff whose result
  * returns to a member's open private thread keeps a trace: any other is refused as it was before. */
-export async function prepareJobTrace(service: CommsMessages, cv: typeof conversations.$inferSelect, job: string, card: TraceCard): Promise<() => { seq: number }> {
+export async function prepareJobTrace(service: CommsMessages, cv: typeof conversations.$inferSelect, job: string, card: TraceCard): Promise<(note?: TraceNote) => { seq: number }> {
   const { db } = service;
   // Checked here, on the server, each time: the job is this conversation's own, and the conversation is a handoff
   // with a member whose result returns to that member's own open thread.
@@ -75,14 +79,14 @@ export async function prepareJobTrace(service: CommsMessages, cv: typeof convers
   if (old) return () => old;
   room();
   const words = await service.key.seal(card.words);
-  return () => {
+  return (note?: TraceNote) => {
     if (!origin()) throw new OperationError('not-found', NO_TRACE);
     const retry = saved();
     if (retry) return retry;
     room();
     const at = service.now();
     const seq = (db.select({ seq: max(jobTrace.seq) }).from(jobTrace).where(eq(jobTrace.conversation, cv.id)).get()?.seq ?? 0) + 1;
-    db.insert(jobTrace).values({ conversation: cv.id, seq, job, at, tool, cardState: kind === 'tool' ? card.cardState : 'done', clientId, words, keepUntil: traceKeepUntil(at), kind }).run();
+    db.insert(jobTrace).values({ conversation: cv.id, seq, job, at, tool, cardState: kind === 'tool' ? card.cardState : 'done', clientId, words, keepUntil: traceKeepUntil(at), kind, noteItem: note?.noteItem ?? null }).run();
     return { seq };
   };
 }
@@ -178,6 +182,27 @@ export class JobTraceQueries {
     });
   }
 
+  /** Who sent the notes among these steps, by seq: a member's name for each step loom bound, when it wrote the step,
+   * to the inbox item of a note that member sent to this session (`conversation.sessionNote`). The step must hold
+   * that item's id, which no body writes, and the item must still be the server's record of a member's note to this
+   * conversation under the very receipt the step was written with. Anything else (a step under a `session-note:`
+   * receipt but no bound item, as every step before schema 63 and any a body wrote; an item that is gone, of another
+   * conversation, or not a member's note) is attributed to nobody, and drawn as the tool step it is stored as. One
+   * read of at most a page of items, by key. The rows must be ones `steps` gave this viewer. */
+  noteSenders(viewer: Viewer, conversation: string, rows: readonly Step[]): Map<number, string> {
+    const bound = rows.filter(row => row.noteItem && row.conversation === conversation);
+    const senders = new Map<number, string>();
+    if (viewer.kind !== 'member' || !bound.length) return senders;
+    const items = new Map(this.db.select({ id: inbox.id, sourceId: inbox.sourceId, fromId: inbox.fromId }).from(inbox)
+      .where(and(inArray(inbox.id, [...new Set(bound.map(row => row.noteItem!))]), eq(inbox.conversation, conversation), eq(inbox.source, 'handoff'),
+        eq(inbox.fromKind, 'person'), eq(inbox.toKind, 'agent'), like(inbox.sourceId, SESSION_NOTE_RECEIPT + '%'))).all().map(item => [item.id, item]));
+    for (const row of bound) {
+      const item = items.get(row.noteItem!);
+      if (item?.fromId && item.sourceId && row.clientId === row.job + ':' + item.sourceId) senders.set(row.seq, item.fromId);
+    }
+    return senders;
+  }
+
   keepUntil(row: Step): string | null {
     const deadline = row.words ? traceDeadline(row) : NaN;
     return Number.isFinite(deadline) && deadline > Date.parse(this.now()) ? new Date(deadline).toISOString() : null;
@@ -186,13 +211,21 @@ export class JobTraceQueries {
 
 export function jobTraceFields(service: JobTraceQueries): GraphQLFieldConfigMap<unknown, { viewer: Viewer }> {
   const text = { type: new GraphQLNonNull(GraphQLString) };
-  const step = new GraphQLObjectType<Step & { text?: string | null }, { viewer: Viewer }>({ name: 'SessionTraceStep', fields: {
+  const step = new GraphQLObjectType<Step & { text?: string | null; noteFrom?: string | null }, { viewer: Viewer }>({ name: 'SessionTraceStep', fields: {
     conversation: text, job: text, at: text, tool: text, cardState: text, clientId: text,
     kind: { type: new GraphQLNonNull(GraphQLString), description: 'tool, words (the agent\'s own words between its tool calls) or reasoning (its reasoning, where the harness gave it readably). Every step before schema 55 is tool.' },
     seq: { type: new GraphQLNonNull(GraphQLInt) },
     words: { type: GraphQLString, resolve: row => row.text ?? null },
     wordsKeepUntil: { type: GraphQLString, resolve: row => service.keepUntil(row) },
+    noteFrom: { type: GraphQLString, resolve: row => row.noteFrom ?? null,
+      description: 'The member who sent this note to the session, where loom bound the step to that member\'s note when it wrote it (conversation.sessionNote). Null for every other step, whatever its receipt.' },
   } });
+  type TraceArgs = { conversation: string; job?: string | null; kind?: string | null; limit?: number | null; after?: number | null; before?: number | null };
+  const senders = <R extends Step>(viewer: Viewer, args: TraceArgs, rows: R[], info: Parameters<typeof selectedQueryFields>[0]) => {
+    if (!selectedQueryFields(info).has('noteFrom')) return rows;
+    const from = service.noteSenders(viewer, args.conversation, rows);
+    return rows.map(row => ({ ...row, noteFrom: from.get(row.seq) ?? null }));
+  };
   // Inspected for live scoping (t-2431): the trace and its count read only the shared connection, and the steps'
   // keeping time is when the conversation lifetime sweep writes them (lifetime.ts). Whether a job's steps have
   // all expired turns on its age alone, which nothing writes at: that one reads the clock.
@@ -202,8 +235,8 @@ export function jobTraceFields(service: JobTraceQueries): GraphQLFieldConfigMap<
         kind: { type: GraphQLString, description: 'Only steps of this kind: tool, words or reasoning.' }, limit: { type: GraphQLInt, defaultValue: TRACE_PAGE_DEFAULT },
         after: { type: GraphQLInt, description: 'Only steps after this seq, earliest first. A stored step never changes, so a reader that has some asks only for newer ones.' },
         before: { type: GraphQLInt, description: 'Only steps before this seq: the latest page of them, oldest first. How a reader loads earlier steps.' } },
-      resolve: (_row, args: { conversation: string; job?: string | null; kind?: string | null; limit?: number | null; after?: number | null; before?: number | null }, context, info) =>
-        selectedQueryFields(info).has('words') ? service.opened(context.viewer, args, until => keepReadUntil(context, until)) : service.steps(context.viewer, args) },
+      resolve: async (_row, args: TraceArgs, context, info) =>
+        senders(context.viewer, args, selectedQueryFields(info).has('words') ? await service.opened(context.viewer, args, until => keepReadUntil(context, until)) : service.steps(context.viewer, args), info) },
     sessionTraceCount: { type: new GraphQLNonNull(GraphQLInt), args: { conversation: text, job: { type: GraphQLString } },
       description: 'How many steps the trace holds in all; nought for anybody who may not read it.',
       resolve: (_row, args: { conversation: string; job?: string | null }, context) => service.total(context.viewer, args) } }),

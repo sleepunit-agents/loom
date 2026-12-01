@@ -1446,13 +1446,19 @@ did; the compact form is unchanged.
 still harder to read than it would have been in the conversation view"). The log is drawn as the thread's own pane
 is: on a surface of its own, in the chat's size, the agent's words in the foreground colour, the asker's bubbles
 filled and edged. It is drawn in turns, one speaker's each (`sessionTurns`): the asker (the brief), the agent (its
-words, reasoning, tool steps and report), and loom (why the session failed), each turn set apart from the next. Every
-message says who and when. No step is attributed to anybody by what it holds: a note sent to the session
-(`conversation.sessionNote`, tool `Session note`) and the body program's own lines (tool `Session`: that the job started
-fresh, that its session was not kept, that its words were cut off) are drawn as the tool steps they are stored as,
-under no sender's name, since nothing the page reads proves who wrote a step (a body may name one anything). The body's
-door refuses a `session-note:` receipt, which only the server writes. Showing a note as its sender's message is
-deferred to a follow-up with server-bound provenance (a lookup the retention sweep cannot turn onto another step). A run of fewer than three tool steps (`FOLD_AT`) is drawn as
+words, reasoning, tool steps and report), a member who sent it a note, and loom (why the session failed), each turn set
+apart from the next. Every message says who and when. A note a member sends with "Note to this session"
+(`conversation.sessionNote`) is that member's message, "Note from <member>", on the asker's side, its words as sent
+(t-2490). It is attributed by one link alone: as loom writes the note's step it records on the step the note's inbox
+item (`job_trace.note_item`, schema 63), in the same transaction, and no door a body reaches writes that column. The
+read (`sessionTrace.noteFrom`) names the sender from that item, the server's own record, and only while the item is
+still a member's note to this conversation under the receipt the step was written with; one keyed read of at most a
+page of items. No step is attributed to anybody by what it holds: a step under a `session-note:` receipt with no bound
+item (every step kept before schema 63, and any a body wrote before the body's door began refusing that receipt), a
+step whose item is gone, and the body program's own lines (tool `Session`: that the job started fresh, that its session
+was not kept, that its words were cut off) are drawn as the tool steps they are stored as, under no sender's name. A
+genuine note's step that the retention sweep deletes takes its link with it, so a legacy step reusing its receipt is
+still nobody's. A coordinator's note is no member's and is drawn as a tool step. A run of fewer than three tool steps (`FOLD_AT`) is drawn as
 its steps; a longer one is one "N tool steps" line with the chat's tool icon, how many failed and when the first was,
 that opens in place. Each step carries the chat's icon for its kind (terminal, subagent, tool) in the colour of where
 it stands, and a command or an output opens in the chat's code block (`pair/ui/code-block.tsx`) with its copy button,

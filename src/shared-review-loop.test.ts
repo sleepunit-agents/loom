@@ -1317,6 +1317,54 @@ it('delivers a member and coordinator note as quoted mail and sealed trace entri
  expect((await f.op('conversation.sessionNote',{conversation:f.build,words:'Late'},'late',bodyCredentials.member)).status).toBe(409);
 });
 
+it('names a note\'s sender only by the inbox item loom bound its step to, never by its receipt (t-2490)',async()=>{
+ const f=await fixture();
+ f.db.update(s.jobs).set({state:'running',endedAt:null,heardAt:f.now()}).where(eq(s.jobs.id,'job')).run();
+ const read=async()=>{
+  const resp=await f.root.http.request('/graphql',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bodyCredentials.member},
+   body:JSON.stringify({query:'query($c:String!){sessionTrace(conversation:$c){seq clientId tool noteFrom words}}',variables:{c:f.build}})});
+  const body=await resp.json() as {data?:{sessionTrace:{seq:number;clientId:string;tool:string;noteFrom:string|null;words:string|null}[]};errors?:unknown};
+  expect(body.errors).toBeUndefined();
+  return body.data!.sessionTrace;
+ };
+ const send=async(token:string,words:string)=>{
+  const sent=await f.op('conversation.sessionNote',{conversation:f.build,words},words,token);
+  expect(sent.status,JSON.stringify(sent.body)).toBe(200);
+  return f.db.select().from(s.inbox).where(eq(s.inbox.id,String(sent.body.value?.item))).get()!;
+ };
+ const member=await send(bodyCredentials.member,'Member update');
+ const coordinator=await send(bodyCredentials.body,'Coordinator update');
+ const step=(item:typeof member)=>f.db.select().from(s.jobTrace).where(eq(s.jobTrace.clientId,'build-job:'+item.sourceId)).get()!;
+ // loom bound each step to its note's item as it wrote it.
+ expect(step(member).noteItem).toBe(member.id);expect(step(coordinator).noteItem).toBe(coordinator.id);
+ // The member's note is hers; the coordinator's is no member's, and stays a tool step.
+ expect(await read()).toMatchObject([{tool:'Session note',noteFrom:'alice'},{tool:'Session note',noteFrom:null}]);
+ const row=step(member),at=row.at;
+ const put=(seq:number,clientId:string,noteItem:string|null,conversation=f.build)=>
+  f.db.insert(s.jobTrace).values({...row,conversation,seq,clientId,noteItem,at,keepUntil:row.keepUntil}).run();
+ // A step a body wrote before the door refused the receipt: a member's note item exists under that very receipt, but
+ // the step is bound to none.
+ const legacy=f.root.services.conversations.send({conversation:f.build,toKind:'agent',to:'art',source:'handoff',sourceId:'session-note:legacy',fromKind:'person',fromId:'alice',member:'alice',project:'pond',agent:'art',words:member.words},'done');
+ put(10,'build-job:session-note:legacy',null);
+ // Another job's receipt: a step of this job under the receipt of a note sent to another, bound to nothing.
+ put(11,'other-job:'+member.sourceId,null);
+ // A step bound to the genuine item but under another receipt, and one bound to an item that is not a note at all.
+ put(12,'build-job:session-note:elsewhere',member.id);
+ put(13,'build-job:pair.13',legacy.id);
+ expect((await read()).filter(r=>r.seq>=10).map(r=>r.noteFrom)).toEqual([null,null,null,null]);
+ // The genuine note's step expires, and a legacy step reuses its receipt: it is not the step loom bound, so it is
+ // nobody's, even as the only step under that receipt.
+ f.db.delete(s.jobTrace).where(eq(s.jobTrace.seq,row.seq)).run();
+ put(row.seq+20,row.clientId,null);
+ expect((await read()).find(r=>r.clientId===row.clientId)).toMatchObject({noteFrom:null});
+ // A bound step whose item is gone is nobody's either.
+ f.db.delete(s.jobTrace).where(eq(s.jobTrace.seq,row.seq+20)).run();
+ put(row.seq+21,row.clientId,member.id);
+ expect((await read()).find(r=>r.clientId===row.clientId)).toMatchObject({noteFrom:'alice'});
+ f.db.delete(s.inbox).where(eq(s.inbox.id,member.id)).run();
+ expect((await read()).find(r=>r.clientId===row.clientId)).toMatchObject({noteFrom:null});
+});
+
 it('queues a session note between build turns while the review or its verdict mail is pending',async()=>{
  const f=await fixture();
  const response=await f.ask({},'awaited-review');

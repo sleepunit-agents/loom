@@ -558,6 +558,10 @@ const upgrades: readonly (readonly string[])[] = [
    'CREATE INDEX `messages_words_keep_until_idx` ON `messages` (`keep_until`) WHERE "messages"."words" is not null;',
    'CREATE INDEX `inbox_words_source_idx` ON `inbox` (`source`) WHERE "inbox"."words" is not null;',
    'CREATE INDEX `conversation_sessions_started_at_idx` ON `conversation_sessions` (`started_at`);'],
+
+  // 63: the note a trace step delivers, bound when loom writes it (conversation.sessionNote). Every step kept before
+  // has none, so none is attributed to anybody.
+  [`ALTER TABLE job_trace ADD COLUMN note_item text`],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

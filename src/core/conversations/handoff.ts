@@ -189,7 +189,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   run(ctx,input,prepared){
    const child=noteSession(ctx.viewer,input.conversation);
    if(!child)throw new OperationError('denied','Session unavailable');
-   const p=prepared as {job:string;sourceId:string;sealed:string;trace:()=>unknown};
+   const p=prepared as {job:string;sourceId:string;sealed:string;trace:(note:{noteItem:string})=>unknown};
    const job=sessionNoteJob(db,child);
    if(!job)throw new OperationError('conflict','That session has ended');
    if(job.id!==p.job)throw new OperationError('conflict','The session started another turn. Send the note again.');
@@ -202,7 +202,8 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    const chain=origin&&work?onward(origin,work.cv.id):member&&ctx.viewer.id===child.member?briefChain(db,child.id):undefined;
    const item=cvs.send({conversation:child.id,toKind:'agent',to:child.agent,source:'handoff',sourceId:p.sourceId,fromKind:member?'person':'agent',
     fromId:member?ctx.viewer.id:child.agent,...(chain?chainColumns(chain,child.member!):word?{onWordKind:word.kind,onWord:word.id}:{}),member:child.member,project:child.project,agent:child.agent,words:p.sealed});
-   p.trace();ctx.changed('inbox',item.id);ctx.changed('jobTrace',child.id);
+   // The step is bound to this item as it is written: the one link the page attributes a note by (job-trace.ts).
+   p.trace({noteItem:item.id});ctx.changed('inbox',item.id);ctx.changed('jobTrace',child.id);
    return {item:item.id};
   },
  }));

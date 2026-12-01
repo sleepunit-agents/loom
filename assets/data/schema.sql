@@ -1532,6 +1532,7 @@ CREATE TABLE `job_trace` (
 	`words` blob,
 	`keep_until` text NOT NULL,
 	`kind` text DEFAULT 'tool' NOT NULL,
+	`note_item` text,
 	PRIMARY KEY(`conversation`, `seq`),
 	FOREIGN KEY (`conversation`) REFERENCES `conversations`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE no action,
