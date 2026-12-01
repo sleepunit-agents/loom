@@ -1086,7 +1086,10 @@ it in the desktop's words.
     heading "Loom's reviews" (`Fold`), asked only while that is open and live while it is (relaxed, like every brick read), and
     forgotten, with the opened files, when the brick leaves its big form or its change or head commit moves. Each round:
     "Round N · tier", the verdict in the desktop's words (Pending, Clear, Blocking, No verdict), "Current commit" or
-    "Earlier commit" with the commit's first seven characters, and its findings as plain text. A frozen review's
+    "Earlier commit" with the commit's first seven characters, and its findings drawn as every agent's words are
+    (`web/src/pair/prose.tsx`, `Prose`): markdown, so a reviewer's list of findings reads as a list, the same as the
+    ticket's Reviews draw the same findings; markup in them is shown as text, no image is drawn and a link keeps only
+    an http(s) or ticket address (t-2494: one renderer for every agent's words). A frozen review's
     round (`conversation.review`, `docs/runtime/worker.md`, "Frozen reviews") also has a `session` chip, "Session",
     beside its commit, opening the session that reviewed it: the round's `conversation`, the child conversation id the
     review's receipt returned, read in the same query. A cold review's round has none. A round with no verdict line
@@ -1231,7 +1234,7 @@ read offered as they type; an id that is not one of them is not sent.
     is a `session` chip; any other is named by its venue. One the member may not read is not drawn.
   - *Reviews*, big only and only for a ticket with a pull request the member may read, as on the desktop: loom's
     rounds (`taskReviewHistory`) for those pull requests, each "Review N · #number · head", its verdict and its
-    findings; then GitHub's reviews (`taskGithubReviews`), who, the verdict, the body and "Open on GitHub" for a
+    findings (drawn by `Prose`, as the pull request's "Loom's reviews" draws them); then GitHub's reviews (`taskGithubReviews`), who, the verdict, the body and "Open on GitHub" for a
     `https://github.com/` link alone.
   - *Story*, big only: the agents' activity posts about it (`ticketActivityPosts`), each by its agent as an `agent`
     chip, with when and its words.
