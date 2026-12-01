@@ -819,6 +819,19 @@ it files a ticket. A brick for one item already folds away when the item is done
 each room a link to its board, with the board's title on hover or focus. Moving between boards slides in that
 direction (none where motion is reduced). The address still names one board.
 
+**What the map says at a glance.** The owner: "lets make sure the map makes it obvious whats moved since I last was
+there, what needs attention, yada yada". Each room carries, in order of weight, one mark the eye finds first:
+- **Needs you:** a brick on the board is waiting on the member (an approval or question to answer, a flag the agent
+  raised for them, a session asking for a word). The strongest mark, the same tone as the page's waiting state.
+- **Moved since you were there:** something on the board changed (a placement, a brick's data the brick flags as new,
+  a session that ended or failed) after the member last had it on screen (`shown_at`). A quieter dot.
+- **Working:** a session or job shown on the board is running.
+- **Done:** the board's purpose is over and loom is about to close it, or it failed: a brief closing mark.
+A column shows the strongest mark of any room in it on its ground-floor room, so a dig that needs the member is seen
+from anywhere on the map. The marks come from what the page already reads for the trail and the bricks' own flags,
+with no new read per room; each mark has words for assistive technology ("needs you", "changed since you were
+here"), never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
+
 **Records.** `boards.parent`: the board it was dug from, or null for a line of work. A nullable column, set when a
 board is opened from another and never changed; schema change, on an owner approval card. `boards.open` takes
 `dig: true` to open above the board on screen (closing any dig already above it), and opens a line of work
