@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { firedOutside, recordWatch, logTrigger } from '../tempo/triggers.js';
 import { BUILD_ROLE } from './review-place.js';
 import { refereeLines } from './review-evidence.js';
+import { cutFindings, fileFindingTickets, findingTicketsWords, FINDINGS_UNFILED, givenFindings, refereeRulings, stepsAsked, type FindingToFile } from './review-tickets.js';
 import { refereeParts, unseenBlocking } from './review-brief.js';
 import { DAY_MS } from '../day.js';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, like, sql } from 'drizzle-orm';
@@ -67,11 +68,11 @@ export const storedVerdict = (verdict: FrozenEnding['verdict']): 'CLEAR' | 'BLOC
  * then the reviewer's answer. With no verdict, the reason first, and the answer, if any, said to be none. Bounded like a
  * reply: the answer is cut by its end, never the line. The answer's citations of the container's copy become links to
  * the reviewed commit on the forge (review-citations.ts); the ending was decided before, from the answer as given. */
-export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: FrozenEnding, given?: string, loop?: { kind: 'review' | 'referee'; next: string }): string {
+export function frozenReviewWords(target: Pick<ReviewTarget,'repository'|'head'>, ending: FrozenEnding, given?: string, loop?: { kind: 'review' | 'referee'; next: string }, tickets?: string): string {
   const answer = given === undefined ? undefined : linkReviewCitations(given, target);
   const what = `${loop?.kind === 'referee' ? 'Referee' : 'Frozen review'} of ${target.repository}@${target.head.slice(0, 12)}`;
   // The loop's line is loom's, and it goes first: the reviewer's answer is cut by its end, never loom's line.
-  const told = loop ? `Review loop: ${loop.next}\n\n` : '';
+  const told = (loop ? `Review loop: ${loop.next}\n\n` : '') + (tickets ? `${tickets}\n\n` : '');
   // With no verdict the reviewer's answer is not relayed at all: loom did not take it, so it reaches no turn as if it
   // were a result (it stays sealed with the review until its keep time, as every answer does).
   const words = ending.verdict !== 'NONE' ? `${what}: VERDICT ${ending.verdict}.\n\n${told}${answer ?? ''}`
@@ -430,21 +431,41 @@ export async function reportReviewEnd(service:CommsMessages, id:string, allowed:
 /** The CRITICAL and MAJOR findings a referee's file left out, as loom named them in the file it sealed in the referee's
  * handoff (review-brief.ts, unseenBlocking); undefined when it left none out, or the handoff is one from before the
  * file (its findings inline, never cut); null when loom can no longer read the handoff. */
-async function refereeUnseen(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
-  // The referee's brief and nothing else: the same row the worker's fetch of the file reads (shared-runtime.ts).
+/** The finding lines of a review step's other filed seats (their sealed `openFindings`), with who reviewed them. A seat
+ * whose lines loom no longer holds gives none. */
+async function stepSeatLines(service:CommsMessages,change:string,step:number,except:string):Promise<{family:string|null;lines:string[]}[]>{
+  const rows=service.db.select({job:changeReviewRounds.job,family:changeReviewRounds.family,openFindings:changeReviewRounds.openFindings,completedAt:changeReviewRounds.completedAt})
+    .from(changeReviewRounds).where(and(eq(changeReviewRounds.change,change),eq(changeReviewRounds.kind,'review'),eq(changeReviewRounds.step,step))).all();
+  const seats:{family:string|null;lines:string[]}[]=[];
+  for(const row of rows){
+    if(row.job===except||row.completedAt===null||!row.openFindings)continue;
+    const sealed=handoffEnvelope(row.openFindings);
+    if(!sealed||Date.parse(sealed.keepUntil)<=Date.parse(service.now()))continue;
+    try{
+      const parsed:unknown=JSON.parse(await service.key.open(Buffer.from(sealed.cipher,'base64')));
+      seats.push({family:row.family,lines:Array.isArray(parsed)?parsed.filter((line):line is string=>typeof line==='string'):[]});
+    }catch{/* A seat loom cannot open gives none. */}
+  }
+  return seats;
+}
+/** The findings file of a referee as it was given, from its own sealed handoff: null when loom can no longer read it,
+ * undefined when its handoff holds no file. */
+async function refereeGiven(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
   const request=loopRequest(cv);
   if(!request)return null;
   const item=service.db.select({words:inbox.words,at:inbox.at}).from(inbox).where(and(eq(inbox.conversation,cv.id),eq(inbox.source,'handoff'),
     eq(inbox.toKind,'agent'),eq(inbox.to,cv.agent),eq(inbox.sourceId,JSON.stringify([request.parent,request.clientId])))).get();
   if(!item||handoffDeadline(item,commsKeepDays(service.db))<=Date.parse(service.now()))return null;
-  let words:string;
   try{
     const envelope=handoffEnvelope(item.words);
     if(!envelope)return null;
-    words=await service.key.open(Buffer.from(envelope.cipher,'base64'));
+    return refereeParts(await service.key.open(Buffer.from(envelope.cipher,'base64')))?.findings;
   }catch{return null;}
-  const parts=refereeParts(words);
-  return parts?unseenBlocking(parts.findings):undefined;
+}
+async function refereeUnseen(service:CommsMessages,cv:typeof conversations.$inferSelect):Promise<string|null|undefined>{
+  // The referee's brief and nothing else: the same row the worker's fetch of the file reads (shared-runtime.ts).
+  const file=await refereeGiven(service,cv);
+  return file===null?null:file===undefined?undefined:unseenBlocking(file);
 }
 /** The ruling loom keeps for the CRITICAL and MAJOR findings a referee's file left out (refereeUnseen): MUST-FIX, not seen. */
 export const unseenRuling=(unseen:string)=>`${unseen}: MUST-FIX, not seen: the referee's findings file left them out, so loom files its ruling as FIX.`;
@@ -526,7 +547,59 @@ async function reportFrozenReviewEnd(service:CommsMessages,ended:typeof jobs.$in
     if (otherStep && !previous)
       throw new Error('The deciding review step has no filed frozen result');
     const decisionCv=previous?.cv??cv,decisionLoop=previous?loopRequest(previous.cv)?.loop:loop;
-    const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined),model=before?.model??undefined;
+    // The findings that do not block become tickets (review-tickets.ts): a CLEAR's MINOR and NIT findings, a SHIP's
+    // POLISH ones and the MINOR and NIT it did not rule WRONG. Filed before the round, once a finding a change (a retry
+    // finds them filed), and never in the way of the round: what fails is said in its words.
+    let ticketWords:string|undefined;
+    // Only findings whose own round's request asked for it (`fileFindings`): their words become tickets the change's
+    // project members read. A review step files once its outcome is known: when its last seat files and every seat said
+    // CLEAR, with every seat's findings. A referee's SHIP files the findings of the file it was given.
+    const stepNow=loop&&steps?steps.find(one=>one.step===loop.step):undefined;
+    const clearStep=!referee&&ending.verdict==='CLEAR'&&stepNow?.outcome==='CLEAR'&&!stepNow.pending;
+    // Nothing at all when no request of the change asked: its findings stay sealed, and nothing is said of them.
+    // The round's own request must have asked (directly, or carried on in its conversation: handoff.ts, loopFor), and
+    // then each finding's own round too: a referee's asker who did not ask files nobody's findings.
+    const asked=target.change&&loop?.fileFindings&&(clearStep||ending.verdict==='SHIP'&&referee&&unseen===undefined)?stepsAsked(db,target.change):undefined;
+    if(target.change&&loop&&answer!==undefined&&asked){
+      try{
+        const headOf=new Map((steps??[]).map(one=>[one.step,one.head] as const));
+        // Who reviewed each step: the agent of its review job, credited with its findings' tickets.
+        const reviewerOf=new Map(db.select({step:changeReviewRounds.step,agent:jobs.agent}).from(changeReviewRounds).innerJoin(jobs,eq(jobs.id,changeReviewRounds.job))
+          .where(and(eq(changeReviewRounds.change,target.change),eq(changeReviewRounds.kind,'review'))).all().flatMap(row=>row.step===null?[]:[[row.step,row.agent] as const]));
+        let findings:FindingToFile[]|undefined,unasked=0,cut:string|undefined;
+        const eligible=(line:string,step:number,family:string|null,polish:boolean):FindingToFile[]=>{
+          const severity=findingLines(line)[0]?.severity;
+          if(!severity)return [];
+          if(asked.get(step)!==true){unasked++;return [];}
+          return [{line,severity,step,family,...(polish?{polish:true}:{}),...(headOf.has(step)?{head:headOf.get(step)}:{}),...(reviewerOf.has(step)?{reviewer:reviewerOf.get(step)}:{})}];
+        };
+        if(referee){
+          // The numbered list the referee ruled on, as it was given: never rebuilt from what loom holds now, which can
+          // have lost a round to its keep time and so be numbered otherwise.
+          const file=await refereeGiven(service,cv);
+          const held=typeof file==='string'?givenFindings(file):undefined;
+          const ruled=held?refereeRulings(refereeLines(answer),Math.max(0,...held.map(h=>h.n))):undefined;
+          if(typeof file==='string')cut=cutFindings(file);
+          findings=held&&ruled?held.flatMap(h=>{
+            const severity=findingLines(h.line)[0]?.severity,ruling=ruled.get(h.n);
+            const files=ruling==='POLISH'||(severity==='minor'||severity==='nit')&&ruling!=='WRONG'&&ruling!=='MUST-FIX';
+            return files?eligible(h.line,h.step,h.family,ruling==='POLISH'):[];
+          }):undefined;
+        }
+        else{
+          // Every seat of this step, read from the step's own rounds (never from what loom holds since the last CLEAR,
+          // which a later step filed first can have passed): the others as filed, this one as it files now, its whole lines.
+          const seats=await stepSeatLines(service,target.change,loop.step,job.id);
+          findings=[...seats,{family:kept.family,lines:(lines??[]).map(one=>one.full??one.line)}].flatMap(seat=>seat.lines.flatMap(line=>{
+            const severity=findingLines(line)[0]?.severity;
+            return severity==='minor'||severity==='nit'?eligible(line,loop.step,seat.family,false):[];
+          }));
+        }
+        ticketWords=findings===undefined?FINDINGS_UNFILED
+          :findingTicketsWords(fileFindingTickets(db,()=>service.now(),{change:target.change,head:target.head,reviewer:job.agent,asker:cv.agent,conversation:cv.id,findings}),{unasked,...(cut?{cut}:{})})||undefined;
+      }catch{ticketWords=FINDINGS_UNFILED;}
+    }
+    const words=frozenReviewWords(target,ending,answer,told&&loop?{kind:loop.kind,next:told.next}:undefined,ticketWords),model=before?.model??undefined;
     // The sweep's relay is a courtesy: one that cannot be prepared does not keep the round pending.
     // The verdict is the asking thread's wake: its watch fires with it, once (wakes.ts).
     const prepare=()=>thread?prepareReviewResult(service,cv,job.id,words,model,'',{facts:{event:'verdict',outcome:ending.verdict,...(target.change?{change:target.change}:{})},job}):prepareSessionResult(service,cv,session!,words);
