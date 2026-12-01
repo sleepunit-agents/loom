@@ -109,7 +109,8 @@ blueprint makes a board. Changing the board does not change the blueprint.
 _Avoid_: template, layout, saved view
 
 **Trail**:
-a thread's open boards, left to right, in the order they last joined it.
+a thread's open boards, left to right, in the order they last joined it. To be replaced by the map (see
+"The map", t-2506).
 
 **Layout**:
 how a board arranges its placements, one of a fixed list, chosen when the board is made and never changed: **focus**
@@ -188,8 +189,9 @@ brick and the same params. A board may have no live placements. Removed placemen
 looked up by id to name one in a sentence. Visibility follows the
 board.
 
-**`board_changes`**: `board`; `revision`; `seq` (order within one revision, from 0); `at`; `actor_kind` (`agent` or
-`member`); `change` (`open`, `place`, `remove`, `rank`, `title`, `close`, `reopen`, `act`, `maximize`, `flag`);
+**`board_changes`**: `board`; `revision`; `seq` (order within one revision, from 0); `at`; `actor_kind` (`agent`,
+`member`, or `loom` for a close loom makes when a board's purpose ends, on the board and on each board above it, once
+the map is built); `change` (`open`, `place`, `remove`, `rank`, `title`, `close`, `reopen`, `act`, `maximize`, `flag`);
 `placement` (for `place`, `remove`, `rank`, `act`, `maximize` and `flag`, otherwise null); `from_value` and `to_value`
 (text, read back as text: the old and new rank for `rank` and `maximize`, the old and new title for `title`, the rank
 taken in `to_value` for `place`, otherwise null); `action` (for `act`: the name of one of the brick's actions) and
@@ -769,6 +771,116 @@ ids, making it with `comms.open` if it does not exist.
   an Inbox item, Activity's hour strip and filters by who, where and what, the Tasks board's epic filter and
   recently finished lane, the household's time zone and the desktop's display names). Each is a brick, or a part of
   one, to be built when wanted; until then the agent does it, or says it cannot.
+
+## The map (proposed 2026-12-01, t-2506; not built)
+
+The owner, 2026-12-01: boards "should move logically so its like... we started here, we added a new board to look at
+this individual item, we went back to the main board, we opened something else ... right now we're always going, but
+we should be a sine wave-ish thing", then: "what if boards were 2D instead of 1D? ... in the context of this
+conversation, maybe we're doing 3 things. reviewing the board, planning some shit, talking through an issue. each one
+of those is a board. but when I'm reviewing the board and go, hm ok lets dig into this right here, instead of sliding
+_right_ I slide _up_. we're making the kind of zelda dungeon map like the dirtywave m8 uses for navigation." This
+section replaces the trail (one row, only ever growing) with a map that rises and falls. Until it is built, "The
+trail" above stands.
+
+**Words.**
+- A **line of work** is a board on the ground floor: one of the things the conversation is doing side by side
+  (reviewing a change, planning, an issue). Lines of work stand left to right in the order they were opened.
+- A **dig** is a board opened above another to look closer at something on it ("let's dig into this right here"): a
+  finding, a session, a ticket on the board below. The board below is its **parent**.
+- A **column** is a line of work and the digs above it. A board's **floor** is how many parents it has: a line of
+  work is on floor 0.
+- The **map** is every open board of the thread, drawn as columns.
+
+**The rule: one stack a column (model A, the hallway).** A board has at most one open dig above it, so every column
+is a single stack. The owner: "my map is a hallway with some number of rooms attached above it. that's fine. if
+something at the top of board 2 is a newish thing, it becomes board 3, instead of board 2-2".
+- **Up** from a board goes to its open dig, if it has one. **Down** goes to its parent. **Left** and **right** go
+  to the neighbouring column, to the board on the same floor, or to that column's top board when it is lower.
+  A move with no destination (up from the top of a column, down on the ground floor, left of the first column,
+  right of the last) does nothing: the board on screen stays, and nothing is sent.
+- **Digging** from a board that already has a dig above it closes that dig and every board above it, then opens the
+  new one in its place: the old dig is done. Closed boards stay in the thread's list and can be reopened.
+- **Closing** a board, by anyone, closes every board above it too, so no open board stands above a closed one.
+  A page with one of them on screen goes to the closed board's parent.
+- **Landing.** A page whose board closes goes to the closed board's parent. A closed line of work has none: the page
+  goes to the line of work left of it, or with none to its left, the one right of it, or with no open board at all
+  to the conversation alone, `/app/t/<thread id>`, which then shows the conversation and no board (as the address
+  rule above says of a thread with no open board). So the close rule and the address rule land on the same screen.
+- **Reopening** a dig puts its whole stack back: the board, and every closed board between it and its nearest open
+  ancestor, reopen in their places. Whatever dig that ancestor has open now, and every board above it, closes first,
+  as a new dig would close it. So with A → B → C closed back to A, and A now holding a dig D, reopening C closes D
+  and reopens B and C above A. Reopening a line of work reopens it alone, on the ground floor, right of the others.
+  A board whose line of work is closed reopens with that line of work under it, by the same rule. A board reopened
+  after its purpose ended stays open, and so does any ancestor reopened with it: loom closes a board when its purpose
+  ends, at that moment, and never because a reopened board's purpose is already over. Closing it again is the member's
+  or the agent's.
+- **Something new** is a new line of work: it opens on the ground floor, right of the others, whatever floor the
+  member or the agent was on. The agent decides which by one question: is this a closer look at what is on screen
+  (dig), or a different thing (line of work)?
+- **Model B, branching,** is the extension on the same data: a board may have several open digs, side by side on
+  the floor above, and left and right on an upper floor move among the digs of one parent. Not built; noted so the
+  data does not rule it out.
+
+**Done boards close back down.** A board ends with its purpose. A board's **purpose** is recorded when it is opened
+(`boards.purpose`, below): the record whose end ends the board, one of a pull request's review (a change id: ends when
+the pull request is merged or closed), a session (ends when it ends), or a question or approval (ends when answered).
+A board opened to show something has no purpose and stays until the member or the agent closes it, whatever it
+shows: a board showing a pull request is not a board reviewing it. When a purpose ends, loom closes that board and
+every board above it, each recorded in `board_changes` as `close` with `actor_kind` `loom`, unless the member no longer may read that record, in which case it
+leaves the board open and says nothing. Whose view moves: only a member whose page has one of those boards on
+screen; their page goes to the closed board's parent (see **Landing**, below). A page on any other board does not move; the map shows the change. The agent closes a dig it opened when it is done with it, as part of the work, the way
+it files a ticket. A brick for one item already folds away when the item is done where its brick says so (the
+`approvals` brick with none waiting); a closed board takes its bricks with it.
+
+**Getting around.** Alt+arrows move up, down, left and right; on a phone a swipe in the same direction does. The
+**minimap** replaces the trail's dashes: a small grid of rooms, the board on screen lit, its column and floor plain,
+each room a link to its board, with the board's title on hover or focus. Moving between boards slides in that
+direction (none where motion is reduced). The address still names one board.
+
+**What the map says at a glance (the marks).** The owner: "lets make sure the map makes it obvious whats moved since I last was
+there, what needs attention, yada yada". Each room carries, in order of weight, one mark the eye finds first:
+- **Needs you:** a brick on the board is waiting on the member (an approval or question to answer, a flag the agent
+  raised for them, a session asking for a word). The strongest mark, the same tone as the page's waiting state.
+- **Moved since you were there:** the board changed (a placement, a flag, its purpose's record moving: a session
+  that ended or failed, a round filed) after the member last had it on screen, by `visited_at` (below), not
+  `shown_at`, which keeps its meaning (the board the member last sent from). A quieter dot.
+- **Working:** a session or job shown on the board is running.
+- **Done:** the board's purpose is over and loom is about to close it, or it failed: a brief closing mark.
+A column shows the strongest mark of any room in it on its ground-floor room, so a dig that needs the member is seen
+from anywhere on the map. The marks are worked out by loom, not by brick bodies (off-screen bricks hold no reads):
+`boards.list`, the live read the page already holds for the map, returns each open board's mark, computed for the
+member reading it from records they may read and nothing else. Needs you: a placement on the board names an approval
+or question pending for this member, a flag the agent set for them is unseen, or the board's purpose is a session
+asking for them. Working: the board's purpose, or a placement's session, is a running job. Moved: the board's
+`changed_at`, or its purpose record's last change, is after its `visited_at`. A mark the member may not read the
+reason for is not shown. Each mark has words for assistive technology ("needs you", "changed since you were here"),
+never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
+
+**Records.** `board_changes.actor_kind` takes `loom` (above). Three nullable columns (a schema change, on an owner
+approval card); the first two are set when a
+board is opened and never changed:
+- `boards.parent`: the board it was dug from, or null for a line of work.
+- `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
+  id, `question` or `approval` and its id), or null for a board that shows something. `boards.open` refuses a
+  purpose naming a record the caller may not read, by the same check the record's own brick reads it with.
+- `boards.visited_at`: the last moment the member had the board on screen. Set by `boards.visit({board})`, which the
+  page sends, quietly, when a board comes on screen and again when it leaves the screen (another board, another
+  page, the tab hidden or closed, at most once a minute while it stays on screen), so a change the member watched
+  happen is before it and only a change after they left raises the mark; like `boards.seen`, it writes no
+  `board_changes` row and raises no revision. Only the thread's member may send it.
+`boards.list` returns a board's purpose (its kind and reference), and works out its mark, only when the member
+reading the list may read that record now, checked at each read and for closed boards too; otherwise the board's
+purpose is returned as none and the mark leaves it out. `boards.open` takes `dig: <board id>`: the board to open above, named by the caller, never taken from what is on
+screen or from `shown_at`. Loom refuses it when that board is closed or not in the thread, and otherwise closes the
+named board's current dig and everything above it, then opens the new board there. Without `dig`, `boards.open`
+opens a line of work. It takes `purpose` as above. `boards.list` returns each board's parent.
+
+**Limits.** Lines of work open at once: 20, the trail's limit today, so no thread is over it when the map arrives.
+Floors: 4 above the ground floor, a first guess (the owner thinks it may need to be taller); a dig past the fourth
+floor is refused ("close one, or open a line of work"). **The change from the trail:** every board open when the map
+is built has no parent and no purpose, so it is a line of work, in trail order, and no board closes for the change.
+A thread at 20 opens no new line of work until one closes, as today.
 
 ## Layouts
 
@@ -2979,6 +3091,13 @@ something unrelated, and a second board opens to the right and closes back to th
    else; not a gallery ("if we turn out to need a gallery, we make one"). A different layout is a new board: "scroll
    to the right, drop them in side by side, close that and head back". Where a layout has no place for small bricks
    there is no min/max control at all. See "Layouts".
+
+## Decided by the owner, 2026-12-01
+
+10. **Boards are a map, and a board ends with its task.** Side by side for lines of work, up for a dig, down to come
+    back; done boards close back down to where they came from ("we should be a sine wave-ish thing"). A column is
+    one stack (model A); branching on upper floors (model B) is noted, not built: "once navigating them is quick
+    and fluid, I think either works". See "The map".
 
 ## Open
 
