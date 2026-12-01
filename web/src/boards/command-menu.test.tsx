@@ -427,6 +427,17 @@ describe('the menu', () => {
     const link = dialog().findAllByType('a')[0];
     expect(link.props.className).toBe('boards-command-link');
   });
+  it('keeps the first option under the keys when conversations arrive after it opened, and Enter chooses that one', async () => {
+    await open({ BoardsThreads: { status: 'loading' } });
+    expect(active()).toEqual(['Show pending approvals']);
+    await feed(listed());
+    expect(active()).toEqual(['Standing orders Art']);
+    const first = options()[0];
+    expect(box().element.getAttribute('aria-activedescendant')).toBe(first.element.id);
+    await key('Enter');
+    expect(visit.mock.calls).toEqual([['/app/t/th%3Apin']]);
+    expect(place).not.toHaveBeenCalled();
+  });
   it('says the conversations are loading, and when they cannot be read, and still offers the bricks', async () => {
     await open({ BoardsThreads: { status: 'loading' } });
     expect(text(dialog())).toContain('Loading…');

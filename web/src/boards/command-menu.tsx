@@ -143,7 +143,7 @@ interface Asking { brick: string; title: string; asks: Ask[]; at: number; values
 
 function Menu({ thread, visit, place, closeBoard, close, escape, children }: CommandMenuProps & { close(): void; escape: { current: () => boolean } }) {
   const threads = useThreads(), name = useAgentNames(), catalogue = useCatalogue();
-  const [typed, setTyped] = useState('');
+  const [typed, setTyped] = useState(''), [moved, setMoved] = useState({ first: '', key: '' });
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   // Comms' search, asked only when its option is chosen, for exactly what was typed then.
@@ -184,7 +184,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
     const title = brickView(brick).title(params);
     void run(() => place({ brick, params }), (error) => refusal(title, error));
   };
-  const retype = (value: string) => { setTyped(value); setProblem(''); };
+  const retype = (value: string) => { setTyped(value); setMoved({ first: '', key: '' }); setProblem(''); };
   const pick = (brick: string, title: string, asks: Ask[]) => {
     if (!asks.length) return put(brick, {});
     setAsking({ brick, title, asks, at: 0, values: {}, typedBefore: typed }); retype('');
@@ -246,6 +246,11 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   })();
 
   const flat = groups.flatMap((g) => g.options), count = flat.length;
+  // The option under the keys. It is the first option until the member moves, and the first again whenever what was
+  // typed changes or a different option comes first (conversations arriving after the menu opened stand above the
+  // actions): cmdk on its own would keep an option it had chosen while it is still drawn, wherever it moved.
+  const first = flat[0]?.key ?? '';
+  const current = moved.first === first && flat.some((o) => o.key === moved.key) ? moved.key : first;
   const choose = (o: Option) => { if (!busy) o.choose(); };
   // The box keeps two keys of the second step: Enter with nothing listed gives what was typed (and hears why it does
   // not fit), and Backspace in an empty box goes back.
@@ -259,7 +264,7 @@ function Menu({ thread, visit, place, closeBoard, close, escape, children }: Com
   const label = asking && ask ? askWords(asking.title, ask) : 'Search bricks, actions and conversations';
   return (
     <>
-      <Command shouldFilter={false} loop vimBindings={false} label={label}>
+      <Command shouldFilter={false} loop vimBindings={false} label={label} value={current} onValueChange={(key) => setMoved({ first, key })}>
         <CommandInput ref={input} aria-label={label} placeholder={asking ? label + '…' : 'Bricks, actions, conversations…'} value={typed} onValueChange={retype}
           maxLength={200} spellCheck={false} aria-busy={busy || undefined} onKeyDown={keys}
           before={asking && <button type="button" className="boards-command-back" aria-label="Back to everything" onClick={() => back()}

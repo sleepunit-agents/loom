@@ -237,6 +237,9 @@ function ChatOnlyShot({ scene }: { scene: PageScene }) {
   );
 }
 
+/** Whether a page scene opens the command menu, a dialog over the whole page. */
+const opensDialog = (scene: PageScene) => !!scene.press?.includes('Command menu');
+
 function Gallery() {
   const sheet = query.get('sheet') as Drawn | null, only = query.get('brick');
   // One page scene alone, by name: for a shot of a dialog, which covers the page.
@@ -257,7 +260,9 @@ function Gallery() {
       {(!only || only === 'page') && (
         <section className="gallery-group">
           {!only && <h1>The page</h1>}
-          <section className="gallery-brick"><div className="gallery-scene">{pageScenes.map((scene) => <PageShot key={scene.name} scene={scene} />)}</div></section>
+          <section className="gallery-brick"><div className="gallery-scene">{pageScenes.filter((scene) => !opensDialog(scene)).map((scene) => <PageShot key={scene.name} scene={scene} />)}</div>
+            {/* A scene that opens the command menu covers the whole page with its dialog: it is shown alone, by its link. */}
+            <p className="gallery-missing">Alone, as they cover the page: {pageScenes.filter(opensDialog).map((scene, i) => <span key={scene.name}>{i > 0 && ', '}<a href={`?scene=${scene.name}`}>{scene.name}</a></span>)}</p></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{headScenes.map((scene) => <HeadShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{chatScenes.map((scene) => <ChatOnlyShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{compareScenes.map((scene) => <CompareShot key={scene.name} scene={scene} />)}</div></section>
