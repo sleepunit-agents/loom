@@ -1234,8 +1234,8 @@ read offered as they type; an id that is not one of them is not sent.
     is a `session` chip; any other is named by its venue. One the member may not read is not drawn.
   - *Reviews*, big only and only for a ticket with a pull request the member may read, as on the desktop: loom's
     rounds (`taskReviewHistory`) for those pull requests, each "Review N · #number · head", its verdict and its
-    findings (drawn by `Prose`, as the pull request's "Loom's reviews" draws them); then GitHub's reviews (`taskGithubReviews`), who, the verdict, the body and "Open on GitHub" for a
-    `https://github.com/` link alone.
+    findings (drawn by `Prose`, as the pull request's "Loom's reviews" draws them); then GitHub's reviews
+    (`taskGithubReviews`), who, the verdict, the body and "Open on GitHub" for a `https://github.com/` link alone.
   - *Story*, big only: the agents' activity posts about it (`ticketActivityPosts`), each by its agent as an `agent`
     chip, with when and its words.
   Reviews and Story are closed until the member opens them, and nothing of either is read until then; hiding one
