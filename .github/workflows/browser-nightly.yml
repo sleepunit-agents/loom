@@ -1,0 +1,43 @@
+name: Browser suites (nightly)
+
+# The browser project (src/ui/**/*.integration.test.ts) runs only with LOOM_BROWSER_TESTS=on, and CI's
+# switch for it (the repository variable) is off while the web app waits its turn (Jonathan, 2026-11-16).
+# Unrun, the suites drifted: on 2026-11-30 one failed on plain next for a control renamed two days earlier
+# (t-2499). This runs them once a night on next, outside the required checks, so drift shows within a day
+# without gating a merge. GitHub's hosted image carries Chrome at /usr/bin/google-chrome.
+on:
+  schedule:
+    - cron: '41 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: browser project
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A schedule runs from the default branch (main); what it tests is next. A manual run tests the branch chosen.
+          ref: ${{ github.event_name == 'schedule' && 'next' || github.ref }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+
+      - name: Install dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Browser project
+        env:
+          LOOM_BROWSER_TESTS: 'on'
+        run: npx vitest run --project browser
