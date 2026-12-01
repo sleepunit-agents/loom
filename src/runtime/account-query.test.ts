@@ -25,7 +25,8 @@ const keys = { alice: 'a'.repeat(64), bob: 'b'.repeat(64), guest: 'g'.repeat(64)
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const selection = `modelAccounts { ... on RuntimeAccount { label level }
   ... on RuntimeAccountDetail { id owner provider usage usageReadAt resetsAt hasRoom signedInOn { id name } windows { window usage resetsAt } } }`;
-function fixture(fields?: Parameters<typeof nextData>[4]) {
+/** Two accounts, each read successfully and, unless `signedIn` is false, signed in on the private box (claude-code, host). */
+function fixture(fields?: Parameters<typeof nextData>[4], { signedIn = true } = {}) {
   const statements: string[] = [];
   // The live-scope tracker's own reads (LOOM_LIVE_SCOPE=shadow) are not the statements these counts are about.
   const client = new Database(':memory:', { verbose: value => { if (!trackerStatement(String(value))) statements.push(String(value)); } }); clean.push(() => { if (client.open) client.close(); });
@@ -37,7 +38,8 @@ function fixture(fields?: Parameters<typeof nextData>[4]) {
   db.insert(boxes).values({ id: 'private-box-id', name: 'Private worker name', owner: 'house', sameMachineAsLoom: false, hostsAny: false, reportOnly: false, alwaysOn: false, enrolledAt: now() }).run();
   const reset = new Date(clock.now() + 3.5 * 86400_000).toISOString();
   for (const [id, owner, usage] of [['private-a', 'alice', 0.2], ['private-b', 'bob', 0.58]] as const) {
-    db.insert(modelAccounts).values({ id, owner, label: id === 'private-a' ? 'Main subscription' : 'Other subscription', provider: 'private-provider', usage, usageReadAt: now(), resetsAt: reset, hasRoom: true }).run();
+    db.insert(modelAccounts).values({ id, owner, label: id === 'private-a' ? 'Main subscription' : 'Other subscription', provider: 'private-provider', usage, usageReadAt: now(), resetsAt: reset, hasRoom: true, usageReadSucceeded: true }).run();
+    if (signedIn) db.insert(modelAccountLogins).values({ account: id, box: 'private-box-id', harness: 'claude-code', place: 'host', state: 'signed-in', since: now(), checkedAt: now(), learnedFrom: 'check' }).run();
     db.insert(modelAccountWindows).values({ account: id, window: 'week', usage, usageReadAt: now(), resetsAt: reset, durationMs: 7 * 86400_000 }).run();
     db.insert(modelAccountBoxes).values({ account: id, box: 'private-box-id' }).run();
   }
@@ -89,17 +91,37 @@ it('reports measured usage on the household date, preserving both repeated hours
   expect(await read('house')).toEqual([{label:'Main subscription',calendarUsage:[expected]},{label:'Other subscription',calendarUsage:[]}]);
   expect(await read('guest')).toEqual([{label:'Main subscription'},{label:'Other subscription'}]);
 });
-it('uses current shared capacity for coarse levels without fabricating a fresh reading at reset', async () => {
+it('says the coarse level from what was read and recorded, apart from room, without fabricating a fresh reading at reset', async () => {
   const f = fixture();
+  const guest = async () => (await (await f.post('guest')).json()).data.modelAccounts;
   f.data.writes.run(() => f.db.update(modelAccountWindows).set({ usage: 0.9 }).where(eq(modelAccountWindows.account, 'private-a')).run());
-  expect((await (await f.post('guest')).json()).data.modelAccounts[0].level).toBe('almost full');
-  for (const account of ['private-a', 'private-b']) signIn(f, account);
+  expect((await guest())[0].level).toBe('almost full');
+  // Room closed while the last read succeeded (a reserve, say): the word is still the reading, and room stays closed.
   f.data.writes.run(() => f.db.update(modelAccounts).set({ hasRoom: false }).where(eq(modelAccounts.id, 'private-b')).run());
-  // A failed provider read closes the account; the windows it last read do not make it full.
-  expect((await (await f.post('guest')).json()).data.modelAccounts[1].level).toBe('no reading');
+  expect((await guest())[1].level).toBe('getting full');
+  expect((await (await f.post('bob')).json()).data.modelAccounts[1]).toMatchObject({ level: 'getting full', hasRoom: false });
+  // A refresh failed after a 97% reading: what the windows still hold is not a reading.
+  f.data.writes.run(() => {
+    f.db.update(modelAccountWindows).set({ usage: 0.97 }).where(eq(modelAccountWindows.account, 'private-b')).run();
+    f.db.update(modelAccounts).set({ usageReadSucceeded: false }).where(eq(modelAccounts.id, 'private-b')).run();
+  });
+  expect((await guest())[1].level).toBe('no reading');
   const readAt = f.now(), resetAt = new Date(f.clock.now() + 3.5 * 86400_000).toISOString(); f.clock.advance(3.5 * 86400_000);
   const detail = (await (await f.post('alice')).json()).data.modelAccounts[0];
   expect(detail).toMatchObject({ level: 'no reading', usage: 0.2, usageReadAt: readAt, resetsAt: resetAt, hasRoom: false });
+});
+it('says an account whose sign-ins are no longer valid is "not signed in", even with a current reading and room', async () => {
+  const f = fixture();
+  const read = async () => (await (await f.post('alice')).json()).data.modelAccounts[0];
+  expect(await read()).toMatchObject({ level: 'plenty', hasRoom: true });
+  // Its one sign-in ends: room is placement's and unchanged here; the word is not signed in.
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: f.now() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
+  // A sign-in checked at a time still to come is not one placement would use, so not one here either.
+  f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: null, checkedAt: new Date(f.clock.now() + 60_000).toISOString() }).where(eq(modelAccountLogins.account, 'private-a')).run());
+  expect(await read()).toMatchObject({ level: 'not signed in', hasRoom: true });
+  f.clock.advance(60_000);
+  expect((await read()).level).toBe('plenty');
 });
 it('says a subscription signed in nowhere is "not signed in", to every reader, with placement as before', async () => {
   const f = fixture();
@@ -116,10 +138,11 @@ it('says a subscription signed in nowhere is "not signed in", to every reader, w
   f.data.writes.run(() => f.db.update(modelAccountLogins).set({ expiresAt: null }).where(eq(modelAccountLogins.place, 'containers')).run());
   expect(await level('guest')).toEqual({ label: 'New subscription', level: 'no reading' });
   expect(await level('alice')).toMatchObject({ level: 'no reading', hasRoom: false });
-  // Once a current reading is high, it is "almost full".
+  // Once a read succeeds and its current reading is high, it is "almost full".
   const reset = new Date(f.clock.now() + 3.5 * 86400_000).toISOString();
   f.data.writes.run(() => {
     f.db.insert(modelAccountWindows).values({ account: 'private-new', window: 'week', usage: 0.97, usageReadAt: f.now(), resetsAt: reset, durationMs: 7 * 86400_000 }).run();
+    f.db.update(modelAccounts).set({ usageReadSucceeded: true }).where(eq(modelAccounts.id, 'private-new')).run();
   });
   expect(await level('guest')).toEqual({ label: 'New subscription', level: 'almost full' });
 });
@@ -130,7 +153,6 @@ it('reports an account\'s level from its own windows only, never from one model\
     resetsAt: new Date(f.clock.now() + 3.5 * 86400_000).toISOString(), durationMs: 7 * 86400_000, scope: 'opus' }).run();
   expect((await (await f.post('guest')).json()).data.modelAccounts).toEqual(coarse);
   // The same window counted as the account's own closes it.
-  signIn(f, 'private-a');
   f.data.writes.run(() => f.db.update(modelAccountWindows).set({ scope: null }).where(eq(modelAccountWindows.window, 'week-opus')).run());
   expect((await (await f.post('guest')).json()).data.modelAccounts[0].level).toBe('almost full');
 });
@@ -350,6 +372,7 @@ it('refuses buffered private data when a selected account disappears without a r
   const pending = f.post('house', `{ ${selection} hold }`); await began.promise;
   f.db.transaction(() => {
     f.db.delete(modelAccountBoxes).where(eq(modelAccountBoxes.account, 'private-a')).run();
+    f.db.delete(modelAccountLogins).where(eq(modelAccountLogins.account, 'private-a')).run();
     f.db.delete(modelAccountWindows).where(eq(modelAccountWindows.account, 'private-a')).run();
     f.db.delete(modelAccounts).where(eq(modelAccounts.id, 'private-a')).run();
   }); gate.resolve();
@@ -433,7 +456,7 @@ it('shows an account\'s name and level to whoever is in the household now, by a 
 });
 
 it('offers sign-in only for a reporting machine the viewer may manage',async()=>{
-  const f=fixture();
+  const f=fixture(undefined,{signedIn:false});
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();
   f.db.insert(modelAccountLogins).values({account:'private-a',box:'private-box-id',harness:'codex',place:'containers',state:'signed-out',since:f.now(),checkedAt:f.now(),learnedFrom:'check'}).run();
   const query='{ modelAccounts { ... on RuntimeAccountDetail { logins { reporting needsSignIn canRequest } } } }';
@@ -445,7 +468,7 @@ it('offers sign-in only for a reporting machine the viewer may manage',async()=>
 });
 
 it('wakes an open sign-in observation at the warning and silence boundaries without another write',async()=>{
-  const f=fixture(), start=f.clock.now();
+  const f=fixture(undefined,{signedIn:false}), start=f.clock.now();
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();
   f.db.insert(modelAccountLogins).values({account:'private-a',box:'private-box-id',harness:'claude',place:'host',
     state:'signed-in',since:f.now(),checkedAt:f.now(),learnedFrom:'check',expiresAt:new Date(start+LOGIN_ENDING_MS+SILENCE_MS).toISOString()}).run();
@@ -465,7 +488,7 @@ it('wakes an open sign-in observation at the warning and silence boundaries with
 });
 
 it('reports the observed sign-in and its effective expiry separately at the coordinator deadline',async()=>{
-  const f=fixture();
+  const f=fixture(undefined,{signedIn:false});
   f.db.update(boxes).set({lastSeenAt:f.now()}).run();
   f.db.insert(modelAccountLogins).values({account:'private-a',box:'private-box-id',harness:'claude',place:'containers',
     state:'signed-in',since:f.now(),checkedAt:f.now(),learnedFrom:'check',expiresAt:new Date(f.clock.now()+1000).toISOString()}).run();

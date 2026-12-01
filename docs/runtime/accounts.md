@@ -61,14 +61,21 @@ member who owns it. The existing outside door refuses service and runner general
 queries. Both concrete views implement the common `RuntimeAccount` interface.
 
 Level is exactly `plenty`, `getting full`, `almost full`, `no reading` or
-`not signed in`, based on the current shared quota windows and the account's
-sign-ins. `almost full` means only that a real, current reading is high.
-`no reading` means no current, usable reading says how full the account is: it
-was never read, its reading is a day old or past its window's reset, or the
-last provider read failed. `not signed in` means no sign-in of the account in
-`model_account_logins` is signed in and unended, on any machine. Neither of the
-last two has room, exactly as before; only the word differs. An account with
-room is always said as its reading. A summary reader learns only this one word.
+`not signed in`. It is said from three things, and never from room:
+
+- `not signed in`: no sign-in of the account in `model_account_logins` is
+  valid on any machine, as placement counts one (signed in, checked no later
+  than now, not past its end). This holds even with a current reading and room.
+- `no reading`: the last provider read failed (`usage_read_succeeded` is
+  false), or no current reading says how full the account's own windows are
+  (never read, a day old, or past its window's reset).
+- Otherwise the observed usage of the account's own current windows: `almost
+  full` at 85% or more, `getting full` at 50%, else `plenty`. This is the
+  provider's observed figure, not the projection admission uses.
+
+Room is worked out apart from the level and is unchanged by it: a reserve can
+close admission on a `plenty` account, and a `not signed in` account can still
+show `hasRoom`. A summary reader learns only the one word.
 Private usage and timestamps remain the stored provider observation; an expired
 window does not manufacture a new reading. `hasRoom` reflects current admission
 capacity, including stale observations or a failed-reader latch.

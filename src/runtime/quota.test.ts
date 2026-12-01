@@ -55,19 +55,35 @@ it('says "no reading", never "almost full", when no current reading says how ful
   expect(accountCapacity([window(0.9), { ...window(0.1), name: 'week', usage: null, readAt: null }], at(5))).toMatchObject({ hasRoom: false, level: 'almost full' });
 });
 
-it('tells a subscription signed in nowhere from a full one, and leaves room exactly as the windows say', () => {
+it('says the level from sign-ins, the recorded read outcome and what was observed, never from room', () => {
+  const ok = { signedIn: true, readSucceeded: true };
   const full = accountCapacity([window(0.97)], at(5)), unread = accountCapacity([], at(5)), roomy = accountCapacity([window(0.2)], at(5));
-  // Signed in nowhere: neither "almost full" nor "no reading" says what to do about it.
-  expect(accountLevel(unread, false)).toBe('not signed in');
-  expect(accountLevel(full, false)).toBe('not signed in');
-  // Signed in somewhere, the reading speaks.
-  expect(accountLevel(unread, true)).toBe('no reading');
-  expect(accountLevel(full, true)).toBe('almost full');
-  // A current reading with room is said as it is: the sign-ins do not decide room.
-  expect(accountLevel(roomy, false)).toBe('plenty');
-  expect(accountLevel(roomy, true)).toBe('plenty');
-  // No room with a low reading (a large reserve) is still no room, said as "almost full".
-  expect(accountLevel(accountCapacity([{ ...window(0.45), reserve: 0.6 }], at(5)), true)).toBe('almost full');
+  // Signed in nowhere is its own state, whatever the reading, and even with room (room is kept as it is).
+  expect(roomy.hasRoom).toBe(true);
+  expect(accountLevel(roomy.level, { ...ok, signedIn: false })).toBe('not signed in');
+  expect(accountLevel(full.level, { ...ok, signedIn: false })).toBe('not signed in');
+  expect(accountLevel(unread.level, { ...ok, signedIn: false })).toBe('not signed in');
+  // The last provider read failed: what the windows last held is not a reading, high or low.
+  expect(accountLevel(full.level, { ...ok, readSucceeded: false })).toBe('no reading');
+  expect(accountLevel(roomy.level, { ...ok, readSucceeded: false })).toBe('no reading');
+  // Signed in and read: the reading speaks.
+  expect(accountLevel(unread.level, ok)).toBe('no reading');
+  expect(accountLevel(full.level, ok)).toBe('almost full');
+  expect(accountLevel(roomy.level, ok)).toBe('plenty');
+  // A large reserve closes admission at 45%, but 45% is plenty: the word is the reading, not the room.
+  const reserved = accountCapacity([{ ...window(0.45), reserve: 0.6 }], at(5));
+  expect(reserved).toMatchObject({ hasRoom: false, level: 'plenty' });
+  expect(accountLevel(reserved.level, ok)).toBe('plenty');
+});
+
+it('says "almost full" from the observed usage, while room still uses the projection', () => {
+  // Read at 45% half way through the window; near its end the projection says 89%, the reading still says 45%.
+  const projected = accountCapacity([window(0.45, 5)], at(9.9));
+  expect(projected.windows[0].estimatedUsage).toBeCloseTo(0.891);
+  expect(projected.level).toBe('plenty');
+  // At 50% read half way, the projection closes the window near its end; the word stays the reading's.
+  expect(accountCapacity([window(0.5, 5)], at(9.5))).toMatchObject({ hasRoom: false, level: 'getting full' });
+  expect(accountCapacity([window(0.85, 5)], at(5)).level).toBe('almost full');
 });
 
 it('requires a fresh reading for every window once a day has elapsed', () => {

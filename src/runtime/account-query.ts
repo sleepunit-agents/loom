@@ -64,9 +64,9 @@ const view = new GraphQLUnionType({ name: 'RuntimeAccountView', types: [summary,
 
 function subscriptionCapacity(row: ReturnType<typeof readAccountCapacityRows>[number], at: string) {
   const capacity = reportedAccountCapacity(row.hasRoom, row.modelAccountWindowsByAccount, at);
-  // The level is the one word a summary reader gets: no room is "not signed in", "no reading" or "almost full",
-  // never more than that (quota.ts, accountLevel). Room itself is unchanged.
-  const level = accountLevel(capacity, signedInAnywhere(row.modelAccountLoginsByAccount, Date.parse(at)));
+  // The level is the one word a summary reader gets, from sign-ins, the recorded read outcome and what the
+  // account's own windows observed (quota.ts, accountLevel). Room is worked out apart and unchanged.
+  const level = accountLevel(capacity.level, { signedIn: signedInAnywhere(row.modelAccountLoginsByAccount, Date.parse(at)), readSucceeded: row.usageReadSucceeded });
   return { label: row.label, level, hasRoom: capacity.hasRoom };
 }
 
