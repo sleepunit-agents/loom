@@ -9,7 +9,7 @@ import {bodyProgram} from './runtime/body-program.js';
 import {ConversationMail} from './core/conversations/mail.js';
 import {BODY_EXIT} from './runtime/job-exit.js';
 import type {HarnessRun} from './runtime/body-harness.js';
-import {frozenReview,reviewPlace,REVIEW_PLACE_UNREADABLE} from './core/conversations/review-place.js';
+import {frozenReview,reviewPlace,reviewRequest,REVIEW_PLACE_UNREADABLE} from './core/conversations/review-place.js';
 import {handoffEnvelope,sealHandoff} from './core/conversations/handoff-words.js';
 import {commsKeepDays} from './core/data/comms-days.js';
 import {change as fixtureChange} from './pieces/changes/change.fixture.js';
@@ -31,10 +31,12 @@ const AUTHOR_DESCRIPTION='AUTHOR PR DESCRIPTION: I chose a doubled rate after a 
 const CONTRACT='CONTRACT: ticket t-17 says the pump rate doubles and nothing else changes.';
 const role={agent:'art',id:'review',description:'Review the supplied change for correctness and repository standards.',models:['reviewer']};
 
-async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:string,head:string,branch?:string)=>Promise<string>=async()=>base){
- const asked:(string|undefined)[][]=[];
+async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:string,head:string,branch?:string)=>Promise<string>=async()=>base,
+ readCommits?:(repository:string,number:number)=>Promise<{oid:string;message:string}[]>){
+ const asked:(string|undefined)[][]=[],commitsAsked:[string,number][]=[];
  const f=await bodyFixture(clean,{workRoles:[role],modelRoles:()=>[{model:'first',provider:'openai',harness:'claude',series:'first'},{model:'reviewer',provider:'openai',harness,series:'reviewer'}],
-  changes:{read:async()=>[fixtureChange({body:AUTHOR_DESCRIPTION,files:[{path:'src/pump.ts',additions:1,deletions:1}],...forge})],reviewBindings:{acme:'github-acme'},reviewBase:async(...args)=>{asked.push(args);return readBase(...args);}}});
+  changes:{read:async()=>[fixtureChange({body:AUTHOR_DESCRIPTION,files:[{path:'src/pump.ts',additions:1,deletions:1}],...forge})],reviewBindings:{acme:'github-acme'},reviewBase:async(...args)=>{asked.push(args);return readBase(...args);},
+   ...(readCommits?{reviewCommits:async(repository:string,number:number)=>{commitsAsked.push([repository,number]);return readCommits(repository,number);}}:{})}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
  db.insert(s.agentModels).values([{agent:'art',model:'first',position:0},{agent:'art',model:'reviewer',position:1}]).run();
  db.insert(s.agentRunSettings).values({agent:'art',houseRepository:'repo',houseFile:'Housefile',houseBranch:'next',nestedContainers:false,gpu:false}).run();
@@ -57,7 +59,7 @@ async function fixture(harness:'claude'|'codex'='codex',readBase:(repository:str
  const runtime=(name:string,input:unknown,id:string)=>root.http.request('/api/runtime/'+name,{method:'POST',headers:{authorization:'Bearer '+bodyCredentials.runner,'content-type':'application/json'},body:JSON.stringify({id,input})});
  await f.send(AUTHOR_THREAD,'start-review');
  await next('advertise',true);
- return {...f,now,next,runtime,asked};
+ return {...f,now,next,runtime,asked,commitsAsked};
 }
 const request={clientId:'review-one',label:'Review acme/app#3',target:{change:'acme/app#3'},contract:CONTRACT};
 async function launch(f:Awaited<ReturnType<typeof fixture>>,input:unknown=request,id='launch'){
@@ -262,6 +264,52 @@ it('reviews a commit against its parent, filing the round on the pull request it
  expect(withDescription).toContain('the merge base of the pull request with main');
  for(const words of [plain,withDescription])expect(words).not.toContain(AUTHOR_THREAD);
  expect(frozenReview(f.root.services.conversations.conversation(described.conversation))?.tier).toBe('high');
+});
+
+/** Commit messages as the forge gives them, with one `Co-Authored-By` trailer each. */
+const signed=(who:string)=>`Fix the fictional pump\n\nIt doubles the rate.\n\nSigned-off-by: Fern <fern@example.invalid>\nCo-Authored-By: ${who}`;
+const CLAUDE='Claude Opus 5.5 <noreply@anthropic.com>',CODEX='GPT-6 <noreply@openai.com>';
+const authorOfRound=(f:Awaited<ReturnType<typeof fixture>>,cv:string)=>reviewRequest(f.root.services.conversations.conversation(cv))?.loop?.author;
+it('records the author\'s family from the change\'s commits when no build session owns it, never the asking thread\'s (t-2501)',async()=>{
+ // The owner's thread asks on Codex; the change's commits say Claude wrote it, the latest of them last (#2428, #2430).
+ const f=await fixture('codex',async()=>base,async()=>[{oid:'c'.repeat(40),message:signed(CODEX)},{oid:head,message:signed(CLAUDE)}]);
+ f.db.update(s.jobs).set({harness:'codex',model:'asker'}).where(eq(s.jobs.id,'job')).run();
+ const created=await launch(f,request,'by-commits');
+ expect(f.commitsAsked).toEqual([['acme/app',3]]);
+ expect(authorOfRound(f,created.conversation)).toEqual({harness:null,model:'',family:'claude'});
+ expect(reviewRequest(f.root.services.conversations.conversation(created.conversation))?.loop?.families).toEqual(['codex','gemini','claude']);
+ // The trailers come before a family the asker states.
+ const stated=await launch(f,{...request,clientId:'by-commits-stated',authorFamily:'gemini'},'by-commits-stated');
+ expect(authorOfRound(f,stated.conversation)?.family).toBe('claude');
+});
+it('takes the family the asker states when the commits name none, and none at all when nothing says, never the asker\'s (t-2501)',async()=>{
+ let commits=[{oid:head,message:'Fix the fictional pump'}];
+ const f=await fixture('codex',async()=>base,async()=>commits);
+ f.db.update(s.jobs).set({harness:'codex',model:'asker'}).where(eq(s.jobs.id,'job')).run();
+ const stated=await launch(f,{...request,authorFamily:'claude'},'stated');
+ expect(authorOfRound(f,stated.conversation)).toEqual({harness:null,model:'',family:'claude'});
+ // Nothing names the author: not known, so placed in loom's own order, and the round's record says none.
+ const unknown=await launch(f,{...request,clientId:'unknown'},'unknown');
+ expect(authorOfRound(f,unknown.conversation)).toEqual({harness:null,model:'',family:null});
+ expect(reviewRequest(f.root.services.conversations.conversation(unknown.conversation))?.loop?.families).toEqual(['claude','codex','gemini']);
+ // Commits that end at another head than the one reviewed (a push since loom's last read) are no evidence.
+ commits=[{oid:'c'.repeat(40),message:signed(CLAUDE)}];
+ const moved=await launch(f,{...request,clientId:'moved'},'moved');
+ expect(authorOfRound(f,moved.conversation)?.family).toBeNull();
+ // The stated family is one of loom's, and only for a pull request.
+ expect((await f.call('review',{...request,clientId:'odd',authorFamily:'llama'},'odd')).status).toBe(400);
+ expect((await f.call('review',{...request,clientId:'loose',target:{repository:'acme/app',commit:'d'.repeat(40)},authorFamily:'claude'},'loose')).status).toBe(400);
+});
+it('reads no commits when the forge reader is left out, and the author is then not known (t-2501)',async()=>{
+ const f=await fixture();
+ f.db.update(s.jobs).set({harness:'codex',model:'asker'}).where(eq(s.jobs.id,'job')).run();
+ const created=await launch(f,request,'no-reader');
+ expect(authorOfRound(f,created.conversation)?.family).toBeNull();
+ // Its round is formed and recorded with no author family, and is placed as any review is.
+ settleOrigin(f);
+ const assignment=await f.next('copy',true);
+ expect(assignment.conversation).toBe(created.conversation);
+ expect(f.db.select({author:s.changeReviewRounds.authorFamily,kind:s.changeReviewRounds.kind}).from(s.changeReviewRounds).where(eq(s.changeReviewRounds.job,assignment.id)).get()).toEqual({author:null,kind:'review'});
 });
 
 it('says in handoff discovery whether a frozen review can run, so the delegation text is acted on only when it can',async()=>{

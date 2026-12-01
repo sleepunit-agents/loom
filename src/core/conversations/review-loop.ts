@@ -31,6 +31,39 @@ export function familyOf(harness: string | null | undefined): string | null {
   return HARNESS_FAMILY[harness] ?? harness;
 }
 
+/** The words of a `Co-Authored-By` trailer that name a family, as HARNESS_FAMILY names one by its harness: the
+ * harness itself (`Codex`, `agy`), the family (`Claude`, `Gemini`), or the models it runs (`GPT-6`, which Codex runs),
+ * read from the name's first word; or the address of the family's maker (`noreply@anthropic.com`,
+ * `noreply@openai.com`). Anything else (a person, another tool) names no family. */
+const TRAILER_NAME: Readonly<Record<string, string>> = Object.freeze({ ...HARNESS_FAMILY, gemini: 'gemini', gpt: 'codex' });
+const TRAILER_DOMAIN: Readonly<Record<string, string>> = Object.freeze({ 'anthropic.com': 'claude', 'openai.com': 'codex' });
+const CO_AUTHOR = /^co-authored-by:\s*(.*?)\s*(?:<([^<>\s]*)>)?\s*$/i;
+/** The families one commit message's `Co-Authored-By` trailers name, read from its trailer block (its last paragraph,
+ * as git reads trailers), so a trailer quoted in the body is not one. */
+export function trailerFamilies(message: string): string[] {
+  const block = message.replace(/\r\n?/g, '\n').trimEnd().split(/\n[ \t]*\n/).at(-1) ?? '';
+  const found = new Set<string>();
+  for (const line of block.split('\n')) {
+    const trailer = CO_AUTHOR.exec(line.trim());
+    if (!trailer) continue;
+    const word = (/^[a-z]+/i.exec(trailer[1])?.[0] ?? '').toLowerCase();
+    const domain = trailer[2]?.split('@')[1]?.toLowerCase() ?? '';
+    const family = (Object.hasOwn(TRAILER_NAME, word) ? TRAILER_NAME[word] : undefined) ?? (Object.hasOwn(TRAILER_DOMAIN, domain) ? TRAILER_DOMAIN[domain] : undefined);
+    if (family) found.add(family);
+  }
+  return [...found];
+}
+/** The author's family by a change's commits, oldest first: that of the most recent commit whose trailers name one.
+ * A commit naming two families says no one family wrote it, so the family is not known (null), as it is when no commit
+ * names one. */
+export function commitFamily(messages: readonly string[]): string | null {
+  for (const message of [...messages].reverse()) {
+    const families = trailerFamilies(message);
+    if (families.length) return families.length === 1 ? families[0] : null;
+  }
+  return null;
+}
+
 /** The findings of one answer, counted by severity. */
 export interface Severity { critical: number; major: number; minor: number; nit: number }
 /** A severity word: exactly one of the four, in any case, and a whole word. A letter, a digit or `-` after it, or `_`
@@ -498,11 +531,15 @@ export function ownChange(db: DataDatabase, cv: Pick<typeof conversations.$infer
   return !!tickets.length && !!db.select({ task: changeTasks.task }).from(changeTasks).where(and(eq(changeTasks.change, change), inArray(changeTasks.task, tickets))).limit(1).get();
 }
 
-/** The family of the author of `change`, for a request from `asker`'s job: the asking job's own when a build session asks
- * of its own change; for any other asker (an owner's thread relaying a round), the latest job of the build session that
- * owns the change, when loom finds one, else the asker's. */
-export function authorOf(db: DataDatabase, change: string, asker: { job: Pick<typeof jobs.$inferSelect, 'harness' | 'model'>; cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'> }):
-  { harness: string | null; model: string; family: string | null } {
+/** The author of a change as a review request records it (ReviewLoop.author): the harness, model and family of the job
+ * that wrote it, when loom knows that job; otherwise no harness, no model (`''`) and the family the evidence names, or
+ * none (null) when nothing does. */
+export interface Author { harness: string | null; model: string; family: string | null }
+type Asker = { job: Pick<typeof jobs.$inferSelect, 'harness' | 'model'>; cv: Pick<typeof conversations.$inferSelect, 'id' | 'agent' | 'venue' | 'place' | 'member'> };
+/** The author of `change` by the build session that owns it: the asking job's own when a build session asks of its own
+ * change; for any other asker (an owner's thread relaying a round), the latest job of the build session that owns the
+ * change, when loom finds one. Undefined when no session owns it. */
+export function sessionAuthor(db: DataDatabase, change: string, asker: Asker): Author | undefined {
   const of = (job: Pick<typeof jobs.$inferSelect, 'harness' | 'model'>) => ({ harness: job.harness ?? null, model: job.model, family: familyOf(job.harness) });
   if (buildSession(asker.cv)) return of(asker.job);
   const sessions = db.select({ cv: conversations }).from(conversations).where(and(eq(conversations.agent, asker.cv.agent), eq(conversations.venue, 'handoff'))).all()
@@ -512,7 +549,18 @@ export function authorOf(db: DataDatabase, change: string, asker: { job: Pick<ty
       .filter(job => job.harness).sort((a, b) => b.queuedAt.localeCompare(a.queuedAt))[0];
     if (job) return of(job);
   }
-  return of(asker.job);
+}
+/** The author of `change`, for a request from `asker`'s job, from evidence of who wrote it, the first that holds deciding
+ * (t-2501):
+ * 1. The build session that owns the change (sessionAuthor).
+ * 2. The change's commits (`commits`, their messages oldest first, as the forge gave them): the family the most recent
+ *    one's `Co-Authored-By` trailers name (commitFamily).
+ * 3. The family the asker states (`stated`, conversation.review's `authorFamily`).
+ * 4. Otherwise none (null): not known. Never the asker's own family, which is only who asked: an owner's thread running
+ *    on Codex relays a round of a change Claude wrote (#2428, #2430). */
+export function authorOf(db: DataDatabase, change: string, asker: Asker, evidence: { commits?: readonly string[]; stated?: string } = {}): Author {
+  return sessionAuthor(db, change, asker)
+    ?? { harness: null, model: '', family: (evidence.commits && commitFamily(evidence.commits)) || evidence.stated || null };
 }
 
 /** One finding loom holds for a referee: its number in the list loom gives (F1, F2, …), the step and family whose answer

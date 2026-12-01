@@ -7,7 +7,7 @@ import { createDataSchema } from '../data/database.js';
 import { agents, changeFiles, changeReviewRounds, jobs } from '../data/schema.js';
 import { change as fixtureChange } from '../../pieces/changes/change.fixture.js';
 import { changeService } from '../../apps/changes.js';
-import { blockingCitations, carriesMigration, changePaths, citedFiles, citedLine, CITED_FILES, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
+import { authorOf, commitFamily, trailerFamilies, blockingCitations, carriesMigration, changePaths, citedFiles, citedLine, CITED_FILES, ORDINARY_ROUNDS_MAX, readCited, REVIEW_ROUNDS_MAX, trend, familyOf, FINDINGS_EXPIRED, findingLines, heldFindings, listedFindings, REFEREE_FILE_TOLD, loopMergeAllowance, loopSteps, MIGRATION_ASKS, RELEASED_REVIEW_STOP, nextStep, NONE_IN_ALL, NONE_IN_A_ROW, refereeFamilies, replyRuling, reviewFamilies, secondSeatFamilies, severityCounts, type HeldFinding, type Step } from './review-loop.js';
 import { sealHandoff } from './handoff-words.js';
 import type { WordsKey } from './words.js';
 import { reviewLoop, reviewPlace, reviewRequest } from './review-place.js';
@@ -446,6 +446,51 @@ describe('families', () => {
     // Only Codex can run it, and the first seat is Codex: nothing is placed.
     expect(placeByFamily(decide as never, { agent: 'art', now: at, roles }, secondSeatFamilies('claude', 'codex'), ['codex']).placement).toBeUndefined();
     expect(offered.flat()).not.toContain('codex');
+  });
+});
+
+describe('the author\'s family (t-2501)', () => {
+  const signed = (...trailers: string[]) => ['Fix the fictional pump', 'It doubles the rate.', ['Signed-off-by: Fern <fern@example.invalid>', ...trailers].join('\n')].join('\n\n');
+  it('reads a family from a commit\'s Co-Authored-By trailers, by name or by its maker\'s address', () => {
+    expect(trailerFamilies(signed('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'))).toEqual(['claude']);
+    expect(trailerFamilies(signed('Co-authored-by: Claude Fable 5.2 <noreply@anthropic.com>'))).toEqual(['claude']);
+    expect(trailerFamilies(signed('Co-Authored-By: GPT-6 <noreply@openai.com>'))).toEqual(['codex']);
+    expect(trailerFamilies(signed('Co-Authored-By: Codex <codex@example.invalid>'))).toEqual(['codex']);
+    expect(trailerFamilies(signed('Co-Authored-By: Gemini <gemini@example.invalid>'))).toEqual(['gemini']);
+    expect(trailerFamilies(signed('Co-Authored-By: agy <agy@example.invalid>'))).toEqual(['gemini']);
+    expect(trailerFamilies(signed('Co-Authored-By: Someone <noreply@openai.com>'))).toEqual(['codex']);
+    // A person, or no trailer at all, names no family.
+    expect(trailerFamilies(signed('Co-authored-by: Art E Fish <art-e-fish@users.noreply.github.com>'))).toEqual([]);
+    expect(trailerFamilies('Fix the pump')).toEqual([]);
+    // A trailer quoted in the body, not in the last paragraph, is not one.
+    expect(trailerFamilies('Fix the pump\n\nCo-Authored-By: Codex <noreply@openai.com>\n\nSigned-off-by: Fern <fern@example.invalid>')).toEqual([]);
+  });
+  it('takes the most recent commit that names a family, and none when that commit names two', () => {
+    const claude = signed('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'), codex = signed('Co-Authored-By: GPT-6 <noreply@openai.com>');
+    expect(commitFamily([codex, claude])).toBe('claude');
+    expect(commitFamily([claude, codex, 'Merge branch next'])).toBe('codex');
+    expect(commitFamily([claude, signed('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', 'Co-Authored-By: GPT-6 <noreply@openai.com>')])).toBeNull();
+    expect(commitFamily(['Fix the pump', 'Merge branch next'])).toBeNull();
+    expect(commitFamily([])).toBeNull();
+  });
+  it('without a build session owning the change: its commits, then the family stated, then none, never the asker\'s', () => {
+    const { db } = household();
+    // An owner's thread asks, running on Codex at that moment (#2428, #2430).
+    const asker = { job: { harness: 'codex', model: 'asker' }, cv: { id: 'thread', agent: 'art', venue: 'loom', place: 'thread', member: 'alice' } };
+    const claude = signed('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+    expect(authorOf(db, id, asker)).toEqual({ harness: null, model: '', family: null });
+    expect(authorOf(db, id, asker, { commits: [claude] })).toEqual({ harness: null, model: '', family: 'claude' });
+    expect(authorOf(db, id, asker, { stated: 'gemini' })).toEqual({ harness: null, model: '', family: 'gemini' });
+    // The commits come before the stated family; commits that name none leave it to the stated one.
+    expect(authorOf(db, id, asker, { commits: [claude], stated: 'gemini' }).family).toBe('claude');
+    expect(authorOf(db, id, asker, { commits: ['Fix the pump'], stated: 'gemini' }).family).toBe('gemini');
+    expect(authorOf(db, id, asker, { commits: ['Fix the pump'] }).family).toBeNull();
+    // An unknown author is placed in loom's own order of families, and the loop's record of it reads back.
+    expect(reviewFamilies(null)).toEqual(['claude', 'codex', 'gemini']);
+    expect(refereeFamilies(null, [step(1, { families: ['claude'] })])).toEqual(['codex', 'gemini', 'claude']);
+    expect(secondSeatFamilies(null, 'claude')).toEqual(['codex', 'gemini']);
+    const loop = { kind: 'review' as const, step: 1, seat: 1 as const, author: authorOf(db, id, asker), families: reviewFamilies(null), sibling: null };
+    expect(reviewLoop(JSON.parse(JSON.stringify(loop)))).toEqual(loop);
   });
 });
 

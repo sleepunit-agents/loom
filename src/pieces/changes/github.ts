@@ -194,3 +194,28 @@ export function githubReviewBase(secrets:Secrets, request:typeof fetch=fetch) {
   });} catch {throw new Error('GitHub read unavailable');}
  };
 }
+
+/** The most commits `githubReviewCommits` reads of a pull request: its last 20. */
+export const REVIEW_COMMITS = 20;
+const reviewCommitsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:${REVIEW_COMMITS}){nodes{commit{oid message}}}}}}`;
+const reviewCommitsAnswer = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ commits: z.object({
+  nodes: z.array(z.object({ commit: z.object({ oid: z.string().refine(oid => COMMIT.test(oid.toLowerCase())), message: z.string() }) })).max(REVIEW_COMMITS) }) }) }) }) });
+/** The last REVIEW_COMMITS commits of a pull request, oldest first, each its id and message (conversation.review reads
+ * the author's family from their trailers, review-loop.ts `authorOf`). One fixed GraphQL query to GitHub's fixed
+ * endpoint, with the same credential, bounds and redaction as `githubReviewBase`: no redirect followed, at most
+ * LISTING_BYTES_MAX read in LISTING_PAGE_MS, the token's exact value replaced before the answer is parsed, and every
+ * failure one bare error. */
+export function githubReviewCommits(secrets:Secrets, request:typeof fetch=fetch) {
+ return async(repo:string,number:number):Promise<{oid:string;message:string}[]>=>{
+  repo=repoId(repo);const [owner,name]=repo.slice(7).split('/');
+  if(!Number.isSafeInteger(number)||number<=0)throw new Error('GitHub read unavailable');
+  try {return await withGitHub(secrets,owner,async token=>{
+   if(!token) throw new Error('Missing credential');
+   const response=await request('https://api.github.com/graphql',{method:'POST',redirect:'error',signal:AbortSignal.timeout(LISTING_PAGE_MS),
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({query:reviewCommitsQuery,variables:{owner,name,number}})});
+   if(!response.ok){await response.body?.cancel();throw new Error('GitHub read failed');}
+   const answer=reviewCommitsAnswer.parse(JSON.parse((await boundedText(response)).split(token).join('[redacted]')));
+   return answer.data.repository.pullRequest.commits.nodes.map(node=>({oid:node.commit.oid.toLowerCase(),message:node.commit.message}));
+  });} catch {throw new Error('GitHub read unavailable');}
+ };
+}
