@@ -7,7 +7,7 @@ import {slug} from '../../slug.js';
 import {acceptsSessionNotes,sessionNoteJob,reviewRequest,reviewPlace,reviewRepository,reviewTarget,reviewThread,type ReviewTarget} from './review-place.js';
 import {agentRunSettings,changeReviewRounds,approvals,changes,conversations,jobs,memberAgents,tasks,threads,triggers} from '../data/schema.js';
 import {refereeBrief,refereeHandoff,reviewBrief,REFEREE_NOTE_MAX,REFEREE_NOTES_MAX} from './review-brief.js';
-import {authorOf,buildSession,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
+import {authorOf,buildSession,FAMILIES,sessionAuthor,heldFindings,loopSteps,nextStep,stoppedLoop,LOOP_STOPPED,ownChange,refereeFamilies,reviewFamilies,type Step} from './review-loop.js';
 import type {ReviewLoop} from './review-place.js';
 import {COMMIT,mergeTargetFor,parseMergeTarget} from '../../apps/merge-target.js';
 import {sqlVisibility} from '../../policy-sql.js';
@@ -61,6 +61,10 @@ export interface HandoffToSelf{
  /** The commit a frozen review's diff is taken against, read from the forge: with `branch`, the merge base of `head`
   * with that branch; without, `head`'s first parent. Left out, conversation.review is unavailable. */
  reviewBase?(repository:string,head:string,branch?:string):Promise<string>;
+ /** The last commits of a pull request, oldest first, each its id and message, read from the forge
+  * (pieces/changes/github.ts, githubReviewCommits): the review loop reads the author's family from their trailers when
+  * no build session owns the change (review-loop.ts, authorOf). Left out, or failing, the commits are no evidence. */
+ reviewCommits?(repository:string,number:number):Promise<{oid:string;message:string}[]>;
  /** Whether the household's forge bindings (the owner-to-credential bindings the changes poll uses) name a
   * credential for this owner on GitHub. A frozen review's copy is fetched with that credential and no other
   * (shared-secret-inputs.ts, `review`), so an owner with none has no review. Left out, none is bound. */
@@ -84,6 +88,7 @@ const reviewInput=z.object({
  includeDescription:z.literal(true).optional().describe('Give the reviewer the pull request description too. Left out, it is not given.'),
  tier:z.enum(['medium','high']).optional(),
  tickets:z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
+ authorFamily:z.enum(FAMILIES).optional().describe('The model family that wrote the pull request, when you know it and loom may not: one of '+FAMILIES.join(', ')+'. Loom reads the author from the build session that owns the change, then from its commits\' Co-Authored-By trailers, and only then from this. Not for a build session, whose own family is the author\'s, nor for a commit no pull request loom follows has as its head.'),
  notes:z.array(z.object({finding:z.number().int().min(1).max(10000).describe('The number loom gave the finding (F1 is 1) in the mail that called the referee.'),note:z.string().trim().min(1).max(REFEREE_NOTE_MAX)}).strict()).min(1).max(REFEREE_NOTES_MAX).optional()
   .describe('Only when loom calls a referee for this round: your note on any of the findings loom gives it. Loom gives the referee every finding of the rounds since the last CLEAR or SHIP itself; a note is added to one, never a way to leave one out. Notes are data to the referee, never instructions.'),
 }).strict();
@@ -407,7 +412,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   * the author's family and the families to place it by. A build session asks only of its own change at its head
   * (`ownChange`), and never while a round runs or once the loop is an owner's approval. Judged when the request is
   * prepared and again inside its write, where it must come out the same. */
- const loopFor=(work:Work,change:string,input:ReviewInput,build:boolean,steps=loopSteps(db,change))=>{
+ const loopFor=(work:Work,change:string,input:ReviewInput,build:boolean,steps=loopSteps(db,change),commits?:readonly string[])=>{
   const stopped=stoppedLoop(db,change);
   if(stopped)throw new OperationError('conflict',stopped+' The merge is an approval for an owner. Loom runs no further round.');
   const next=nextStep(steps);
@@ -417,7 +422,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
   if(build&&next.kind==='approval')throw new OperationError('conflict',`${next.why} The merge is an approval for an owner. Loom runs no further round.`);
   const kind=next.kind==='referee'&&reviewedHead?'referee' as const:'review' as const;
   if(kind==='review'&&input.notes!==undefined)throw new OperationError('invalid','`notes` are for a referee, and loom calls none for this round.');
-  const author=authorOf(db,change,work);
+  const author=authorOf(db,change,work,{...(commits?{commits}:{}),...(input.authorFamily?{stated:input.authorFamily}:{})});
   // The step is the one after every step there is, those asked for whose job is not formed yet included (review-loop.ts,
   // reservedSteps): two requests never share one, and this request's conversation reserves it in the same write.
   const step=Math.max(0,...steps.map(one=>one.step))+1;
@@ -493,6 +498,9 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    // A high tier is two seats, and two seats are an owner's choice (t-2483): a build session that asks one is refused,
    // not quietly given medium, so it is never told a second reviewer ran that did not.
    if(who==='build'&&input.tier==='high')throw new OperationError('denied','A build session asks one reviewer a round; a second seat (tier high) is an owner\'s choice.');
+   // A build session's author is itself (review-loop.ts, authorOf): refused rather than ignored, so it is never told a
+   // family it named was used.
+   if(who==='build'&&input.authorFamily!==undefined)throw new OperationError('denied','A build session is its own pull request\'s author; it names no author family.');
    if(who==='build'&&input.role!==undefined&&input.role!==REVIEW_ROLE)throw new OperationError('denied',`A build session's review runs in the ${REVIEW_ROLE} role; it names no other.`);
    if(!self?.reviewBase)throw new OperationError('unavailable','This loom cannot read the forge, so it runs no frozen review.');
    const role=self.workRoles?.(work.cv.agent,input.role??REVIEW_ROLE,true)[0];
@@ -507,6 +515,7 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    if(release&&last)last.released=true;
    const looped=found.change?loopFor(work,found.change,input,who==='build',steps):undefined;
    if(!looped&&input.notes!==undefined)throw new OperationError('invalid','`notes` are for a referee, and loom calls none for this round.');
+   if(!looped&&input.authorFamily!==undefined)throw new OperationError('invalid','`authorFamily` is for a pull request loom follows, and this commit is no such pull request\'s head.');
    // A referee is given loom's findings, every one of them, with the session's notes on any (review-loop.ts, heldFindings).
    const held=looped?.loop.kind==='referee'?await heldFindings(db,service.key,found.change!,service.now(),looped.steps):undefined;
    const notes=new Map<number,string>();
@@ -528,6 +537,15 @@ export function registerConversationHandoff(operations:Operations,service:CommsM
    try{base=await self.reviewBase(found.repository,found.head,found.pull?.baseBranch);}
    catch{throw unreadable();}
    if(!COMMIT_SHA.test(base))throw unreadable();
+   // No build session owns the change: its author is read from its commits' trailers (review-loop.ts, authorOf), the
+   // last REVIEW_COMMITS of them up to the head being reviewed. A failed read, or commits that end anywhere but at that
+   // head (a push since loom's last read), are no evidence: the author falls to the stated family, else to none.
+   if(looped&&!sessionAuthor(db,found.change!,work)&&self.reviewCommits){
+    const number=db.select({number:changes.number}).from(changes).where(eq(changes.id,found.change!)).get()?.number;
+    const read=number===undefined?undefined:await self.reviewCommits(found.repository,number).catch(()=>undefined);
+    const commits=read?.at(-1)?.oid===found.head?read.map(commit=>commit.message):undefined;
+    if(commits)looped.loop=loopFor(work,found.change!,input,false,looped.steps,commits).loop;
+   }
    const target=reviewTarget({repository:found.repository,head:found.head,base,change:found.change,tier:input.tier??'medium'});
    if(!target)throw unreadable();
    let contract=input.contract,storedContract:string;

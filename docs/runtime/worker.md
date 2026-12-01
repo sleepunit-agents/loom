@@ -2159,7 +2159,11 @@ request's description too; it is left out otherwise. `tier` (`medium`, the
 default, or `high`) is recorded on the round. `tickets` links the session to
 tickets, as for a handoff. `target.head`, with a pull request, is the head the
 asker means; one that is not loom's last read of it is refused. `notes` is only
-for a referee ("The review loop", below). The receipt is `{conversation, item,
+for a referee ("The review loop", below). `authorFamily` (`claude`, `codex` or
+`gemini`) names the family that wrote a pull request, for an asker who knows and
+when loom cannot tell ("The review loop", below); any other value is refused, and
+so is the field from a build session or for a commit no pull request loom follows
+has as its head. The receipt is `{conversation, item,
 commit, base}`, and for a pull request also the loop's `kind` and `step`, and
 `second` for a high tier's second reviewer. Loom never raises the tier itself,
 whatever files the change touches: a round is one reviewer unless an owner chose
@@ -2375,9 +2379,27 @@ session may merge. Each rule, and why it is so:
   (`body-scope.ts`), and its session's steps are kept as for a thread's.
 - **The reviewer's family differs from the author's.** A family is the harness a job
   ran on (`claude`, `codex`, `agy` is `gemini`; `familyOf`), read from the job's
-  placement, never what was asked for. The request records the author: the asking
-  build job's harness, model and family, or, when an owner's thread asks, the latest
-  job of the build session that owns the change (`authorOf`). The review's place
+  placement, never what was asked for. The request records the author from evidence
+  of who wrote the change, the first that holds deciding (`authorOf`, t-2501):
+  1. the build session that owns the change: the asking build job's harness, model
+     and family, or, when an owner's thread asks, the latest job of that session;
+  2. the change's commits: loom reads the pull request's last 20 commits from GitHub
+     when it is asked (`githubReviewCommits`, one fixed GraphQL query with the
+     forge binding's credential and the bounds of the base read), only when no
+     session owns it, and only if they end at the head being reviewed. The family
+     is the one the most recent commit's `Co-Authored-By` trailers name (its last
+     paragraph): by the name's first word (`Claude`, `Codex`, `GPT-…`, `Gemini`,
+     `agy`) or its maker's address (`anthropic.com`, `openai.com`). A commit that
+     names two families leaves it unknown. Loom keeps the family, never a message;
+  3. the family the asker states (`authorFamily`);
+  4. otherwise none: the author is not known, and the round is placed in loom's own
+     order of families (`claude`, `codex`, `gemini`), its record's `author_family`
+     empty.
+  A non-session author is recorded with no harness and an empty model. It is never
+  the asker's own family. *Why:* #2428 and #2430 were written by Claude, outside a
+  build session, and relayed by the owner's thread while it ran on Codex: taking the
+  asker's family recorded them as Codex's and gave them Claude reviewers, against the
+  rule that a round's reviewer is from a family other than the author's. The review's place
   keeps that record and the family order its placement tries (a seventh part,
   `reviewLoop`). A round is **one seat**. It tries every family but the author's
   first, a family that has not reviewed this change yet before one that has (the

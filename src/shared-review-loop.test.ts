@@ -33,12 +33,17 @@ const files=[{path:'src/pump.ts',additions:2,deletions:1},{path:'src/valve.ts',a
 
 /** A household whose agent has three model families, a pull request of its own for ticket t-1781, and a build session for
  * that ticket, running, that drives the pull request's loop. `families` names the harnesses signed in on the worker. */
+/** The forge's commits of the pull request, asked for (review-loop.ts, authorOf, t-2501): the head's message says Codex
+ * wrote it, so a review that took the commits' word over the build session's would record the wrong author. */
+const commitsAsked:[string,number][]=[];
 async function fixture(families:readonly ('claude'|'codex'|'agy')[]=['claude','codex','agy'], models = role.models, initialFiles=files){
+ commitsAsked.length=0;
  // What loom's poll of GitHub reads: the pull request as the test last set it, so a poll never moves it back.
  const pulls=new Map<string,ReturnType<typeof fixtureChange>>([[change,fixtureChange({files:initialFiles})]]);
  const f=await bodyFixture(clean,{workRoles:[{...role,models},buildRole],modelRoles:()=>[{model:'author',provider:'openai',harness:'claude',series:'author'},
   {model:'rev-claude',provider:'openai',harness:'claude',series:'rev'},{model:'rev-codex',provider:'openai',harness:'codex',series:'rev'},{model:'rev-gemini',provider:'openai',harness:'agy',series:'rev'}],
-  changes:{read:async()=>[...pulls.values()],reviewBindings:{acme:'github-acme'},reviewBase:async()=>base}});
+  changes:{read:async()=>[...pulls.values()],reviewBindings:{acme:'github-acme'},reviewBase:async()=>base,
+   reviewCommits:async(repository:string,number:number)=>{commitsAsked.push([repository,number]);return [{oid:pulls.get(change)!.head.id,message:'Fix the pump\n\nCo-Authored-By: GPT-6 <noreply@openai.com>'}];}}});
  const {db,root}=f,now=()=>new Date(f.clock.now()).toISOString();
  // Alice owns the household: an approval the loop files is hers to answer.
  db.update(s.members).set({role:'owner',fullOwner:true}).where(eq(s.members.id,'alice')).run();
@@ -1298,6 +1303,25 @@ it('continues nothing for a pull request that has merged (t-2456)',async()=>{
  endBuild(f,'build-job',[mailed(f,one.receipt.conversation)[0].id]);
  await reportAgain(f,'build-job');
  expect(stallMail(f)).toHaveLength(0);expect(stallNotices(f)).toHaveLength(0);
+});
+
+it('records the build session as the author, never its commits or a stated family, whoever asks (t-2501)',async()=>{
+ const f=await fixture();
+ // The build session asks of its own change: its own job is the author, and the forge is not asked for commits.
+ const own=await f.ask({},'own');
+ expect(own.status,JSON.stringify(await own.clone().json())).toBe(200);
+ const ownCv=(await own.json()).value.conversation;
+ expect(reviewRequest(f.root.services.conversations.conversation(ownCv))?.loop?.author).toEqual({harness:'claude',model:'author',family:'claude'});
+ expect(commitsAsked).toEqual([]);
+ // A build session names no author family: refused, not ignored.
+ const named=await f.ask({authorFamily:'codex'},'named');
+ expect(named.status).toBe(403);expect(JSON.stringify(await named.json())).toContain('names no author family');
+ // The owner's thread asks, on Codex: the session that owns the change is still the author, and its commits are not read.
+ f.db.update(s.jobs).set({state:'running',endedAt:null,harness:'codex',model:'asker'}).where(eq(s.jobs.id,'job')).run();
+ const relayed=await f.ask({clientId:'owner',authorFamily:'gemini'},'owner',bodyCredentials.body);
+ expect(relayed.status,JSON.stringify(await relayed.clone().json())).toBe(200);
+ expect(reviewRequest(f.root.services.conversations.conversation((await relayed.json()).value.conversation))?.loop?.author).toEqual({harness:'claude',model:'author',family:'claude'});
+ expect(commitsAsked).toEqual([]);
 });
 
 // t-2483: a round is one reviewer from a family other than the author's, whatever the change touches. Loom no longer
