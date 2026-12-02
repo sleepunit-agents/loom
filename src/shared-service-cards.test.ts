@@ -5,11 +5,9 @@ import { eq } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 import { FakeClock } from './core/clock.js';
 import { createDataSchema } from './core/data/database.js';
-import { agentPeople, agents, approvals, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs, tokens } from './core/data/schema.js';
+import { agentPeople, agents, approvals, conversations, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs, tokens } from './core/data/schema.js';
 import { sharedRoot } from './shared-root.js';
 import { serviceReach } from './shared-service-reach.js';
-import { projectServiceGrants } from './shared-service-cards.js';
-import { readFileSync } from 'node:fs';
 
 const clean: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of clean.splice(0).reverse()) await close(); });
@@ -40,7 +38,7 @@ function fixture() {
   const propose = async (change: string, input: unknown) => (await call('household/propose', { change, input, why: 'Fixture' }, 'art')).value!.id;
   const allow = (id: string) => call('approvals/answer', { id, answer: 'allow', confirm: true }, 'sam');
   const reach = () => serviceReach(db, { agent: 'art', connection: 'pond-read', verb: 'status', askers: [{ kind: 'outside', id: guest }] });
-  return { db, call, propose, allow, reach };
+  return { db, root, call, propose, allow, reach };
 }
 
 it('makes nothing callable until an owner allows the card, which shows the exact shape it approves', async () => {
@@ -132,11 +130,43 @@ it('lets an owner file a connection card, and asks again when what a waiting gra
 });
 
 it('asks an owner before a project that holds a service grant gains a person, whatever standing rule there is', async () => {
+  const f = fixture(), joined = () => f.db.select({ member: projectMembers.member }).from(projectMembers).where(eq(projectMembers.project, 'et-livonia')).all().map(row => row.member);
+  // Asked in an owner's own conversation: a card with a known person behind it, which a standing rule may answer.
+  const at = new Date().toISOString();
+  f.db.insert(conversations).values({ id: 'cv-sam', agent: 'art', member: 'sam', venue: 'loom', place: 'th', label: 'Sam', startedAt: at, lastAt: at, turnCount: 0 }).run();
+  const roster = async (members: string[]) => ({ value: f.root.writes.run(() => f.root.services.setup.propose('art', { change: 'project', input: { id: 'et-livonia', name: 'ET Livonia', members, agents: ['art'], repositories: [] }, why: 'Fixture' },
+    { conversation: 'cv-sam', member: 'sam', project: null })).value as { id: string; state: string } });
+  f.root.writes.run(() => f.root.services.setup.rule({ kind: 'setting', scope: '*', person: '', tier: 'do' }, 'sam'));
+  // With no service grant on the project, the standing rule makes the change.
+  expect((await roster(['sam'])).value).toMatchObject({ state: 'used' });
+  expect(joined()).toEqual(['sam']);
+  expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
+  const grant = { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true };
+  // A card that would add someone is filed first, and the grant is allowed while it waits.
+  f.root.writes.run(() => f.root.services.setup.rule({ kind: 'setting', scope: '*', person: '', tier: null }, 'sam'));
+  const early = (await roster(['lee', 'sam'])).value!;
+  expect(early).toMatchObject({ state: 'pending' });
+  expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
+  expect(await f.allow(early.id)).toMatchObject({ ok: false, message: 'This has changed since the card was filed. Open the updated card to review it.' });
+  expect((await f.call('approvals/answer', { id: early.id, answer: 'deny' }, 'sam')).ok).toBe(true);
+  // With the grant in place the same change waits for an owner under the standing rule, and nobody is added until Allow.
+  f.root.writes.run(() => f.root.services.setup.rule({ kind: 'setting', scope: '*', person: '', tier: 'do' }, 'sam'));
+  const asked = (await roster(['lee', 'sam'])).value!;
+  expect(asked).toMatchObject({ state: 'pending' });
+  expect(joined()).toEqual(['sam']);
+  const lee = () => serviceReach(f.db, { agent: 'art', connection: 'pond-read', verb: 'status', askers: [{ kind: 'member', id: 'lee' }] });
+  expect(lee()).toMatchObject({ allowed: false });
+  expect((await f.allow(asked.id)).ok).toBe(true);
+  expect(lee()).toMatchObject({ allowed: true });
+});
+
+it('shows the owner, on the card they answer, where a grant calls and every request it covers', async () => {
   const f = fixture();
   expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
-  expect((await f.allow(await f.propose('serviceGrant', { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true }))).ok).toBe(true);
-  expect(projectServiceGrants(f.db, 'et-livonia')).toEqual([{ agent: 'art', connection: 'pond-read', verb: 'status', fixed: { deployment: 'et-livonia' } }]);
-  expect(projectServiceGrants(f.db, 'elsewhere')).toEqual([]);
-  const source = readFileSync(new URL('./shared-household-proposals.ts', import.meta.url), 'utf8');
-  expect(source).toContain('||projectServiceGrants(db,kitProject).length))return card;');
+  const id = await f.propose('serviceGrant', { connection: 'pond-read', verb: null, agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true });
+  const card = ((await f.call('household/proposalPreview', { id }, 'sam')).value as unknown as { card: { title: string; facts: { label: string; value: string }[] } }).card;
+  const lines = card.facts.map(fact => fact.label + ': ' + fact.value);
+  expect(card.title).toBe('Let Art call every verb on pond-read for everyone on the et-livonia project');
+  for (const line of ['Calls go to: https://pond.example/api', 'Fixed deployment: et-livonia', 'Covers: station: GET /deployments/{deployment}/stations/{station}, reads', 'Takes: station (path, string)',
+    'Covers: status: GET /deployments/{deployment}/status, reads', 'Sends: authorization: Bearer {TOKEN}']) expect(lines).toContain(line);
 });

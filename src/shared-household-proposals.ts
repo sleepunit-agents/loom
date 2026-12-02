@@ -398,6 +398,10 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   }
   const project=isState(value)?value.input.project:
    (value.change==='restore'||value.change==='remove')&&value.input.of==='project'?value.input.id:undefined;
+  // A card that puts someone on a project hands them the project's service grants. Those are sealed with the
+  // card, so a grant allowed while the card waits is reviewed before the person is added.
+  const joins=value.change==='project'?value.input.id:value.change==='projectOutsidePerson'||value.change==='colleague'?value.input.project:undefined;
+  if(joins){const granted=projectServiceGrants(db,joins);return granted.length?{projectServiceAccess:{project:joins,services:granted}}:undefined;}
   if(!project)return;
   const kits=projectKitDefinitions(db,project),services=projectServiceGrants(db,project);
   if(!kits.length&&!services.length)return;

@@ -255,6 +255,13 @@ function tell(change: string, input: Rec, context: CardContext): Told | undefine
       return { title: clipProposalText(grant ? 'Let ' + agent + ' call ' + what + ' for ' + whom : 'Stop ' + agent + ' calling ' + what + ' for ' + whom, 240),
         facts: [{ label: 'Agent', value: agent }, { label: 'Verb', value: what }, ...('user' in to ? outside(to as Outside).facts : [{ label: 'For', value: whom }]),
           ...(fixed.length ? fixed.map(([key, value]) => ({ label: 'Fixed ' + key, value: clipWithCount(str(value), FACT_LIMIT) })) : [{ label: 'Fixed parts', value: 'None' }]),
+          // What Allow would authorize, as it stands now: where calls go and each covered verb's request.
+          ...(grant && was ? [{ label: 'Calls go to', value: clipWithCount(str(rec(was.calls).baseUrl) || 'No such connection', FACT_LIMIT) },
+            ...(arr(was.covers).length ? shownItems(arr(was.covers).map(rec), 'Verbs covered', row => {
+              const shape = rec(row.shape);
+              return [{ label: 'Covers', value: clipWithCount(str(row.name) + ': ' + str(shape.method) + ' ' + str(shape.path) + (row.writes ? ', writes' : ', reads'), FACT_LIMIT) },
+                ...verbInputs(shape).map(value => ({ label: 'Takes', value: clipWithCount(value, FACT_LIMIT) })), ...verbHeaders(shape).map(value => ({ label: 'Sends', value: clipWithCount(value, FACT_LIMIT) }))];
+            }) : [{ label: 'Verbs covered', value: 'None' }])] : []),
           ...(was ? [{ label: same ? 'What changes' : 'Now', value: same ? NOTHING : was.on ? 'This grant is in place.' : 'This grant is absent.' }] : [])],
         nothing: same, ifYes: grant ? 'A call is made only when it is within the reach of everyone the job acts for.' : 'Calls under this grant are refused from the next one.', ifNo: 'Keep the current access.' };
     }

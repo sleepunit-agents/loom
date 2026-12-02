@@ -11,7 +11,7 @@ import { agents, members, projectMembers, projectOutsidePeople, serviceConnectio
 import { OperationError } from './core/operations/index.js';
 import { secretHasValue } from './pieces/secrets/presence.js';
 import { verbHeaders, verbInputs } from './proposal-words.js';
-import { knownOutside, link, live, recipient } from './shared-kit-cards.js';
+import { knownOutside, link, live, recipient, recipientRefusal } from './shared-kit-cards.js';
 import { fixedKey } from './shared-service-reach.js';
 import { householdId } from './slug.js';
 
@@ -119,10 +119,9 @@ export function serviceRefusal(value: Change, state: ReturnType<typeof serviceBe
   if (!state.agentLive) return 'the agent is not in use';
   if (state.connection !== 'active') return 'there is no such connection in use';
   if (!state.verb) return 'the connection has no verb called ' + value.input.verb;
-  if ('project' in state && (!state.project || state.project.removed || state.project.retired)) return 'the project is not in use';
-  if ('memberLive' in state && !state.memberLive) return 'that person is not a member of the household now';
-  if ('linked' in state && state.linked) return 'this account is linked to ' + state.linked + '. Name the member instead';
-  if ('known' in state && !state.known) return 'an owner has not placed this account with the agent';
+  const recipient = recipientRefusal(state);
+  if (recipient) return recipient.cause === 'project' ? 'the project is not in use' : recipient.cause === 'member' ? 'that person is not a member of the household now'
+    : recipient.cause === 'linked' ? 'this account is linked to ' + recipient.member + '. Name the member instead' : 'an owner has not placed this account with the agent';
   if (state.on) return 'that is how it already is';
   return undefined;
 }
