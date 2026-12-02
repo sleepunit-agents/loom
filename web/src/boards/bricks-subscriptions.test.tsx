@@ -189,6 +189,20 @@ it('renames an opened account with runtime.accountRename, the same request id on
   expect(shown()).toContain('Renamed.');
 });
 
+it('judges a rename against the label as it stood when the form opened, not one read since', async () => {
+  answer();
+  await draw('primary');
+  await press('Main subscription');
+  await press('Rename…');
+  // Someone else renames it meanwhile; the member, unaware, types that same label: it is a change from what they saw.
+  answer({ accounts: [detail({ label: 'Team plan' }), summary] });
+  await act(async () => tree!.update(element('primary')));
+  const form = () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Rename subscription')[0];
+  expect(form().findAllByType('input')[0].props.value).toBe('Main subscription');
+  await act(async () => form().findAllByType('input')[0].props.onChange({ target: { value: 'Team plan' } }));
+  expect(buttons().find((b) => said(b) === 'Rename')!.props.disabled).toBe(false);
+});
+
 it('offers no way to add a subscription to someone loom gives no choices', async () => {
   answer({ setup: null });
   await draw('primary');

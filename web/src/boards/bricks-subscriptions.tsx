@@ -95,11 +95,13 @@ function Windows({ account, now, detail }: { account: RuntimeAccountDetail; now:
  * goes to that operation alone; the board is told `rename`. */
 function Rename({ account, act }: { account: RuntimeAccountDetail; act: Act }) {
   const [open, setOpen] = useState(false), [label, setLabel] = useState(account.label), [busy, setBusy] = useState(false), [message, setMessage] = useState('');
+  // The label as it stood when the form opened: what "unchanged" is judged against while it stays open.
+  const [was, setWas] = useState(account.label);
   const attempt = useRef<{ key: string; id: string } | null>(null);
   async function submit(event: FormEvent) {
     event.preventDefault();
     const input = { account: account.id, label: label.trim() };
-    if (busy || !input.label || input.label === account.label) return;
+    if (busy || !input.label || input.label === was) return;
     const key = JSON.stringify(input);
     if (attempt.current?.key !== key) attempt.current = { key, id: newId() };
     setBusy(true); setMessage('');
@@ -107,12 +109,12 @@ function Rename({ account, act }: { account: RuntimeAccountDetail; act: Act }) {
     catch { setMessage('The new label was not confirmed. Try again; the same request is sent.'); }
     finally { setBusy(false); }
   }
-  if (!open) return <Actions><Action kind="quiet" onClick={() => { setLabel(account.label); setMessage(''); setOpen(true); }}>Rename…</Action>{message && <span role="status" className="board-note">{message}</span>}</Actions>;
+  if (!open) return <Actions><Action kind="quiet" onClick={() => { setLabel(account.label); setWas(account.label); setMessage(''); setOpen(true); }}>Rename…</Action>{message && <span role="status" className="board-note">{message}</span>}</Actions>;
   return (
     <form className="board-form" aria-label="Rename subscription" onSubmit={(event) => void submit(event)}>
       <label className="board-field"><span>Label</span><Input required maxLength={200} value={label} disabled={busy} autoFocus onChange={(e) => setLabel(e.target.value)} /></label>
       <Actions>
-        <Action submit kind="primary" disabled={busy || !label.trim() || label.trim() === account.label}>Rename</Action>
+        <Action submit kind="primary" disabled={busy || !label.trim() || label.trim() === was}>Rename</Action>
         <Action kind="quiet" disabled={busy} onClick={() => setOpen(false)}>Cancel</Action>
       </Actions>
       {message && <p role="status" className="board-note">{message}</p>}

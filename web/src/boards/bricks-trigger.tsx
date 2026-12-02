@@ -18,18 +18,21 @@ import { jobFailed, stateTone, stateWord } from './tempo-data';
 type Asking = '' | 'runNow' | 'stop';
 type Edited = { id: string; sourceKind: string; times: string | null; days: string | null; instructions: string | null; file: string | null };
 
-/** The editor: a clock trigger's times and days, and its words where it says them itself (not read from a file).
- * Only what changed is sent. An edit that waits on an owner says so, and nothing is changed until they answer. */
+/** The editor, for a clock trigger only: its times and days, and its words where it says them itself (not read
+ * from a file). What changed is judged against the trigger as it stood when the editor opened, not as it is read
+ * since: a field left alone is never sent, so a change someone else made meanwhile is not undone. An edit that
+ * waits on an owner says so, and nothing is changed until they answer. */
 function EditTrigger({ trigger, zone, actions, onSaved, onCancel }: { trigger: Edited; zone: string; actions: TempoActions; onSaved(words: string): void; onCancel(): void }) {
-  const clock = trigger.sourceKind === 'time', said = trigger.instructions !== null && !trigger.file;
-  const [times, setTimes] = useState(trigger.times ?? ''), [days, setDays] = useState(trigger.days ?? ''), [text, setText] = useState(trigger.instructions ?? '');
+  const [opened] = useState(() => ({ times: trigger.times ?? '', days: trigger.days ?? '', instructions: trigger.instructions ?? '', said: trigger.instructions !== null && !trigger.file }));
+  const said = opened.said;
+  const [times, setTimes] = useState(opened.times), [days, setDays] = useState(opened.days), [text, setText] = useState(opened.instructions);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const change = {
-    ...(clock && times.trim() !== (trigger.times ?? '') && { times: times.trim() }),
-    ...(clock && days.trim() !== (trigger.days ?? '') && { days: days.trim() || null }),
-    ...(said && text.trim() !== (trigger.instructions ?? '').trim() && { instructions: text.trim() }),
+    ...(times.trim() !== opened.times && { times: times.trim() }),
+    ...(days.trim() !== opened.days && { days: days.trim() || null }),
+    ...(said && text.trim() !== opened.instructions.trim() && { instructions: text.trim() }),
   };
-  const valid = Object.keys(change).length > 0 && (!clock || !!times.trim()) && (!said || !!text.trim());
+  const valid = Object.keys(change).length > 0 && !!times.trim() && (!said || !!text.trim());
   async function save(event: FormEvent) {
     event.preventDefault();
     if (busy || !valid) return;
@@ -40,10 +43,8 @@ function EditTrigger({ trigger, zone, actions, onSaved, onCancel }: { trigger: E
   }
   return (
     <form className="board-form" aria-label="Edit trigger" onSubmit={(event) => void save(event)}>
-      {clock && <>
-        <Field label={`Time (${zone})`} value={times} onChange={setTimes} disabled={busy} placeholder="08:31" />
-        <Field label="Days" value={days} onChange={setDays} disabled={busy} placeholder="weekdays, or leave empty for every day" />
-      </>}
+      <Field label={`Time (${zone})`} value={times} onChange={setTimes} disabled={busy} placeholder="08:31" />
+      <Field label="Days" value={days} onChange={setDays} disabled={busy} placeholder="weekdays, or leave empty for every day" />
       {said && <Field label="Words" long value={text} onChange={setText} disabled={busy} />}
       <Actions><Action submit kind="primary" disabled={busy || !valid}>Save changes</Action><Action kind="quiet" disabled={busy} onClick={onCancel}>Cancel</Action></Actions>
       <Problem>{error}</Problem>
@@ -95,8 +96,8 @@ export function Trigger({ params, form, act, raise }: BodyProps) {
   const lastDecision = program?.lastResult ?? entries?.find((event) => event.event === 'program')?.note;
   const stopWord = standing ? 'Stop' : 'Cancel';
   const shownRuns = runs ?? [];
-  // A standing trigger it can say the times or words of: not a program's, not one that has ended.
-  const editable = primary && !terminal(trigger) && !trigger.hasProgram && (trigger.sourceKind === 'time' || (trigger.instructions !== null && !trigger.file));
+  // A clock trigger only (not one waiting on an answer, a job or a pull request), not a program's, not one that has ended.
+  const editable = primary && !terminal(trigger) && !trigger.hasProgram && trigger.sourceKind === 'time';
   // One question at a time: while the brick asks, the question stands in place of its controls.
   const controls = editing ? (
         <EditTrigger trigger={trigger} zone={zone} actions={actions} onCancel={() => setEditing(false)}

@@ -1251,9 +1251,10 @@ neither.
   only), and its recent history. Its buttons are the desktop's, by the desktop's calls to `/api/tempo/…`
   (`web/src/pieces/tempo/commands.ts`): Run now and Stop (Cancel for one that is not standing) ask first; Start for
   a stopped standing trigger whose schedule was not removed; Pause agent and Resume agent. Whether the member may
-  is loom's answer to the call. Its big form edits a trigger in place (2026-12-01): a clock trigger's times and
-  days, and its words where it says them itself (not a repository file, not a program), by `tempo.edit` with only
-  what changed. Whether the member may, and whether an owner must allow it first, is loom's answer: an edit that
+  is loom's answer to the call. Its big form edits a clock trigger in place (2026-12-01), and no other kind (one
+  waiting on an answer, a job or a pull request is changed by asking its agent): its times and days, and its words
+  where it says them itself (not a repository file, not a program), by `tempo.edit` with only what changed since
+  the editor opened, so a change someone else made meanwhile is not undone. Whether the member may, and whether an owner must allow it first, is loom's answer: an edit that
   waits says what it waits on. It cannot delete a trigger: loom has no operation that does (Stop is the end of
   one). A new trigger is created from the `tempo` brick, as the desktop's Create trigger sits above its list.
 

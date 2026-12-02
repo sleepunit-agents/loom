@@ -150,6 +150,27 @@ it('edits a clock trigger\'s times, days and words in place by tempo.edit, sendi
   expect(b.all()).toContain('Tempo could not save that change. Try again.');
 });
 
+it('offers no editor for a trigger that waits on an answer, a job or a pull request, even one with words of its own', async () => {
+  for (const sourceKind of ['answer', 'job', 'pull-request'] as const) {
+    b.answer(data({ sourceKind, times: null, days: null, watches: 'cv-1', instructions: 'Say what came back' }));
+    await draw('primary');
+    expect(b.labels(), sourceKind).not.toContain('Edit…');
+  }
+});
+
+it('judges an edit against the trigger as it stood when the editor opened: a time someone changed meanwhile is not sent back', async () => {
+  b.answer(data());
+  await draw('primary');
+  await b.press('Edit…');
+  // Someone else moves it to 09:00 while the editor is open; the brick reads it again.
+  b.answer(data({ times: '09:00' }));
+  await b.redraw('trigger', { trigger: 'tr-water' }, 'primary');
+  expect(b.all()).toContain('09:00');
+  await b.type('Words', 'Water the beds and the pots');
+  await b.submit('Edit trigger');
+  expect(b.sent.mock.calls).toEqual([['/api/tempo/edit', { id: 'tr-water', instructions: 'Water the beds and the pots' }]]);
+});
+
 it('tells the board nothing when Tempo refuses, and says so', async () => {
   b.answer(data());
   await draw('side');
