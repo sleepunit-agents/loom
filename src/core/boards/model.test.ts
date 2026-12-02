@@ -315,7 +315,9 @@ describe('Work written from a board', () => {
     expect(changeSentences(board, [actRow(board, 'w4', 'project', {})])).toEqual(["The member's page reported: used project on unfiled() on board b1."]);
     for (const [placement, action] of [['w2', 'edit'], ['w3', 'create'], ['w3', 'edit'], ['w4', 'priority'], ['w1', 'create'], ['w1', 'priority'], ['w1', 'project']])
       expect(() => actRow(board, placement, action, {}), action).toThrow(Refused);
-    for (const name of ['ticket', 'new-ticket', 'backlog', 'unfiled']) for (const action of Object.values(bricks.find((x) => x.name === name)!.actions)) expect(action.operation).toBe('tasks.command');
+    // Every ticket action is tasks.command but a split, which is its own operation (tasks.split).
+    for (const name of ['ticket', 'new-ticket', 'backlog', 'unfiled']) for (const [action, { operation }] of Object.entries(bricks.find((x) => x.name === name)!.actions))
+      expect(operation, action).toBe(name === 'ticket' && action === 'split' ? 'tasks.split' : 'tasks.command');
   });
   it('holds the choices a detail may name to the lists tasks.command takes', () => {
     for (const action of ['link', 'unlink']) for (const type of taskLinkType.options) expect(bricks.find((x) => x.name === 'ticket')!.actions[action].detail.safeParse({ type }).success).toBe(true);

@@ -2,8 +2,8 @@
  * on a board. It reads that app's own selection and says each account in its words (pieces/runtime/model-query.ts):
  * an account the member may not read in full is a label and a level, as loom sends it. A sign-in is asked for by
  * `runtime.accountSignIn`, which only files the request: the provider's instructions arrive in the Inbox, so the
- * whole of the desktop's flow runs here. A subscription is added by `runtime.accountCreate`; its label is typed
- * here and goes to that operation alone. No credential is read or shown: loom serves none. */
+ * whole of the desktop's flow runs here. A subscription is added by `runtime.accountCreate`, and renamed by
+ * `runtime.accountRename`; its label is typed here and goes to that operation alone. No credential is read or shown: loom serves none. */
 import { useRef, useState, type FormEvent } from 'react';
 import { useDataQuery } from '../data/graphql';
 import { newId } from '../data/id';
@@ -91,10 +91,42 @@ function Windows({ account, now, detail }: { account: RuntimeAccountDetail; now:
   );
 }
 
+/** Rename an account the member may read in full, by `runtime.accountRename`, which decides who may. The new label
+ * goes to that operation alone; the board is told `rename`. */
+function Rename({ account, act }: { account: RuntimeAccountDetail; act: Act }) {
+  const [open, setOpen] = useState(false), [label, setLabel] = useState(account.label), [busy, setBusy] = useState(false), [message, setMessage] = useState('');
+  // The label as it stood when the form opened: what "unchanged" is judged against while it stays open.
+  const [was, setWas] = useState(account.label);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { account: account.id, label: label.trim() };
+    if (busy || !input.label || input.label === was) return;
+    const key = JSON.stringify(input);
+    if (attempt.current?.key !== key) attempt.current = { key, id: newId() };
+    setBusy(true); setMessage('');
+    try { await memberOperation('runtime.accountRename', input, attempt.current.id); attempt.current = null; act('rename', {}); setOpen(false); setMessage('Renamed.'); }
+    catch { setMessage('The new label was not confirmed. Try again; the same request is sent.'); }
+    finally { setBusy(false); }
+  }
+  if (!open) return <Actions><Action kind="quiet" onClick={() => { setLabel(account.label); setWas(account.label); setMessage(''); setOpen(true); }}>Rename…</Action>{message && <span role="status" className="board-note">{message}</span>}</Actions>;
+  return (
+    <form className="board-form" aria-label="Rename subscription" onSubmit={(event) => void submit(event)}>
+      <label className="board-field"><span>Label</span><Input required maxLength={200} value={label} disabled={busy} autoFocus onChange={(e) => setLabel(e.target.value)} /></label>
+      <Actions>
+        <Action submit kind="primary" disabled={busy || !label.trim() || label.trim() === was}>Rename</Action>
+        <Action kind="quiet" disabled={busy} onClick={() => setOpen(false)}>Cancel</Action>
+      </Actions>
+      {message && <p role="status" className="board-note">{message}</p>}
+    </form>
+  );
+}
+
 function Account({ account, act }: { account: RuntimeAccountDetail; act: Act }) {
   const logins = account.logins ?? [];
   return (
     <Opened>
+      <Rename account={account} act={act} />
       {account.level === levels.notSignedIn && <Note>{subscriptionWords.notSignedIn}</Note>}
       {account.level === levels.noReading && <Note>{subscriptionWords.noReading}</Note>}
       <Facts>

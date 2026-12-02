@@ -19,9 +19,14 @@ export function tempoActions(request: typeof fetch = fetch): TempoActions {
     }
     if (!response.ok || !result || typeof result !== 'object' || !('ok' in result) || result.ok !== true
       || !('value' in result) || !result.value || typeof result.value !== 'object'
-      || (action === 'set' ? !('id' in result.value) || typeof result.value.id !== 'string' || !result.value.id : !('saved' in result.value) || result.value.saved !== true)) throw new Error('Tempo could not confirm the change.');
+      || (action === 'set' ? !('id' in result.value) || typeof result.value.id !== 'string' || !result.value.id
+        // An edit may wait on an owner's word: saved false, with what it waits on.
+        : action === 'edit' ? !('saved' in result.value) || typeof result.value.saved !== 'boolean' || (result.value.saved === false && !('waits' in result.value))
+        : !('saved' in result.value) || result.value.saved !== true)) throw new Error('Tempo could not confirm the change.');
     if (pending.get(action) === attempt) pending.delete(action);
+    return result.value as { saved?: boolean; waits?: string };
   }
-  return { create: input => call('set', input), runNow: id => call('runNow', { id }), stop: id => call('stop', { id }), start: id => call('start', { id }),
-    pause: agent => call('pause', { agent }), resume: agent => call('resume', { agent }) };
+  return { create: async input => { await call('set', input); }, runNow: async id => { await call('runNow', { id }); }, stop: async id => { await call('stop', { id }); }, start: async id => { await call('start', { id }); },
+    pause: async agent => { await call('pause', { agent }); }, resume: async agent => { await call('resume', { agent }); },
+    edit: async (id, change) => { const value = await call('edit', { id, ...change }); return { saved: value.saved === true, ...(typeof value.waits === 'string' && { waits: value.waits }) }; } };
 }

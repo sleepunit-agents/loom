@@ -167,6 +167,42 @@ it('adds a subscription with runtime.accountCreate, what the desktop sends, the 
   expect(shown()).toContain('Subscription added. Each selected machine has a sign-in request.');
 });
 
+it('renames an opened account with runtime.accountRename, the same request id on a retry, and nothing typed to the board', async () => {
+  answer();
+  await draw('primary');
+  await press('Main subscription');
+  await press('Rename…');
+  const form = () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Rename subscription')[0];
+  const input = () => form().findAllByType('input')[0];
+  expect(input().props.value).toBe('Main subscription');
+  expect(buttons().find((b) => said(b) === 'Rename')!.props.disabled).toBe(true);
+  await act(async () => input().props.onChange({ target: { value: ' Main plan ' } }));
+  ok = false;
+  await act(async () => form().props.onSubmit({ preventDefault() {} }));
+  expect(shown()).toContain('The new label was not confirmed.');
+  expect(reported).not.toHaveBeenCalled();
+  ok = true;
+  await act(async () => form().props.onSubmit({ preventDefault() {} }));
+  expect(sent.mock.calls[1].slice(0, 2)).toEqual(['/api/runtime/accountRename', { account: 'account-1', label: 'Main plan' }]);
+  expect(sent.mock.calls[1][2]).toBe(sent.mock.calls[0][2]);
+  expect(reported.mock.calls).toEqual([['rename', {}]]);
+  expect(shown()).toContain('Renamed.');
+});
+
+it('judges a rename against the label as it stood when the form opened, not one read since', async () => {
+  answer();
+  await draw('primary');
+  await press('Main subscription');
+  await press('Rename…');
+  // Someone else renames it meanwhile; the member, unaware, types that same label: it is a change from what they saw.
+  answer({ accounts: [detail({ label: 'Team plan' }), summary] });
+  await act(async () => tree!.update(element('primary')));
+  const form = () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Rename subscription')[0];
+  expect(form().findAllByType('input')[0].props.value).toBe('Main subscription');
+  await act(async () => form().findAllByType('input')[0].props.onChange({ target: { value: 'Team plan' } }));
+  expect(buttons().find((b) => said(b) === 'Rename')!.props.disabled).toBe(false);
+});
+
 it('offers no way to add a subscription to someone loom gives no choices', async () => {
   answer({ setup: null });
   await draw('primary');
