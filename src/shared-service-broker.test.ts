@@ -39,7 +39,8 @@ async function fixture(answer: () => Response = () => Response.json({ stations: 
     return operation.run({} as never, input as never, prepared) as { refusal?: string; status?: number; body?: string };
   };
   const uses = () => db.select().from(s.serviceUses).all().map(({ id: _id, ...row }) => row);
-  return { db, job, sent, call, uses, drop: () => { held = undefined; }, whileReading: (fn: () => void) => { reading = fn; }, unbind: () => { bound = false; } };
+  const verbs = () => (registered.get('service.verbs')!.run({ viewer: { kind: 'agent', id: 'art' } } as never, {} as never, undefined) as { verb: string }[]).map(row => row.verb);
+  return { db, job, sent, call, uses, verbs, drop: () => { held = undefined; }, whileReading: (fn: () => void) => { reading = fn; }, unbind: () => { bound = false; } };
 }
 
 it('makes the approved request itself, with the grant\'s fixed part and the credential, and keeps one audit row with no argument or answer', async () => {
@@ -56,6 +57,8 @@ it('makes the approved request itself, with the grant\'s fixed part and the cred
 it('refuses before any request, in words that say what was asked and why, and records each refusal', async () => {
   const f = await fixture();
   const said = async (input: Record<string, unknown>) => (await f.call({ connection: 'pond-read', verb: 'station', ...input })).refusal;
+  // What the job is told it may call is what a call would make: the verb that writes is not offered.
+  expect(f.verbs()).toEqual(['station']);
   expect(await said({ verb: 'nothing', input: {} })).toMatch(/Refused nothing on pond-read: the connection has no verb of that name/);
   // The deployment is the owner's: it comes from the grant, and a caller who gives one is refused.
   expect(await said({ input: { station: 'S1', deployment: 'boyle' } })).toMatch(/"deployment" is fixed by the grant/);
@@ -69,6 +72,7 @@ it('refuses before any request, in words that say what was asked and why, and re
   // Where the one asker has linked their own account, the shared credential does not stand in for it.
   f.db.insert(s.serviceLinks).values({ id: 'l1', connection: 'pond-read', personKind: 'member', person: 'alice', secret: 'alice-pond', scopes: [], linkedAt: at }).run();
   expect(await said({ input: { station: 'S1' } })).toMatch(/linked their own account/);
+  expect(f.verbs()).toEqual([]);
   f.db.delete(s.serviceLinks).run();
   f.db.update(s.serviceGrants).set({ revokedAt: at }).run();
   expect(await said({ input: { station: 'S1' } })).toMatch(/no owner has granted this agent that verb/);
@@ -105,6 +109,12 @@ it('sends nothing when the job, the grant or the verb changed while the credenti
   const reshaped = await fixture();
   reshaped.whileReading(() => { reshaped.db.update(s.serviceVerbs).set({ shape: { kind: 'http', method: 'GET', path: '/elsewhere/{deployment}/{station}', params: { station: { type: 'string', description: '' } } } }).where(eq(s.serviceVerbs.name, 'station')).run(); });
   expect((await reshaped.call(call)).refusal).toMatch(/changed while loom was preparing/);
+  // The asker links their own account while the credential is read: the shared one is not used for them.
+  const linking = await fixture();
+  linking.whileReading(() => { linking.db.insert(s.serviceLinks).values({ id: 'l1', connection: 'pond-read', personKind: 'member', person: 'alice', secret: 'alice-pond', scopes: [], linkedAt: at }).onConflictDoNothing().run(); });
+  expect((await linking.call(call)).refusal).toMatch(/linked their own account/);
+  expect(linking.sent).toEqual([]);
+  expect(linking.uses().map(row => [row.outcome, row.refusal])).toEqual([['refused', 'linked account']]);
   for (const f of [moved, ended, reshaped]) { expect(f.sent).toEqual([]); expect(f.uses().map(row => [row.outcome, row.refusal])).toEqual([['refused', 'changed']]); }
 });
 

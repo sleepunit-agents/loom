@@ -107,6 +107,11 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
     const reach = serviceReach(db, { agent: work.job.agent, connection: call.connection, verb: call.verb, askers: binding.askers, fixed: call.fixed });
     return reach.allowed ? { askers: binding.askers, reach } : { askers: binding.askers, reason: reach.reason, refusal: refusalWords(call, reach) };
   };
+  /** Where the one asker has linked their own account, the service must judge them by it (rule 1). Until loom
+   * can call with a linked account, such a call is refused: the shared credential must not stand in for it. */
+  const linked = (askers: ServiceAsker[], connection: string) => askers.length === 1 && askers[0].kind !== 'loom'
+    && !!db.select({ connection: serviceLinks.connection }).from(serviceLinks).where(and(eq(serviceLinks.connection, connection),
+      eq(serviceLinks.personKind, askers[0].kind), eq(serviceLinks.person, askers[0].id))).get();
   /** What this job may call now: each verb the agent holds that lies within the reach of everyone it acts for,
    * with the fixed parts it may be called for. Asked again whenever the job wants to know; nothing is promised. */
   operations.register({ name: 'service.verbs', doors: ['http'], input: z.object({}).strict(), output: z.array(z.unknown()),
@@ -121,7 +126,8 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
         const fixed = held.filter(grant => grant.connection === verb.connection && (grant.verb === null || grant.verb === verb.name))
           .filter(grant => serviceReach(db, { agent: work.job.agent, connection: verb.connection, verb: verb.name, askers: binding.askers, fixed: grant.fixed }).allowed)
           .map(grant => grant.fixed);
-        if (!fixed.length || verb.shape.kind !== 'http') return [];
+        // Only what service.call would make: a reading HTTP verb, on the shared credential.
+        if (!fixed.length || verb.shape.kind !== 'http' || verb.writes || verb.shape.method !== 'GET' || verb.shape.askerEmail || linked(binding.askers, verb.connection)) return [];
         const { params, query, body: sent } = verb.shape;
         return [{ connection: verb.connection, verb: verb.name, description: verb.description, writes: verb.writes, input: { ...params, ...query, ...sent },
           fixed: [...new Map(fixed.map(parts => [JSON.stringify(parts), parts])).values()] }];
@@ -148,29 +154,28 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
       // Loom cannot yet name a guest who is present and has written nothing to the job (shared-service-askers.ts).
       // The owner accepted that for reads (2026-12-02). Nothing is written on a binding that may be short a person.
       if (shape.writes || shape.shape.method !== 'GET') return refuse(`Refused ${what}: loom makes reading calls only so far.`, 'writes', grant);
-      // Where the one asker has linked their own account, the service must judge them by it (rule 1). Until loom
-      // can call with a linked account, such a call is refused: the shared credential must not stand in for it.
-      const [only, ...others] = decided.askers;
-      if (!others.length && only.kind !== 'loom' && db.select({ connection: serviceLinks.connection }).from(serviceLinks).where(and(eq(serviceLinks.connection, call.connection),
-        eq(serviceLinks.personKind, only.kind), eq(serviceLinks.person, only.id))).get())
-        return refuse(`Refused ${what}: the asker has linked their own account, and loom cannot call with a linked account yet.`, 'linked account', grant);
+      const own = `Refused ${what}: the asker has linked their own account, and loom cannot call with a linked account yet.`;
+      if (linked(decided.askers, call.connection)) return refuse(own, 'linked account', grant);
       const request = serviceRequest(connection.baseUrl, shape.shape, fixed, call.input ?? {});
       if ('invalid' in request) return refuse(`Refused ${what}: ${request.invalid}.`, request.code, grant);
       const secrets: Record<string, string> = Object.create(null);
-      try { for (const [alias, key] of Object.entries(connection.secrets)) secrets[alias] = await secret(key); }
-      catch { return refuse(`Refused ${what}: its credential is unavailable. An owner can set it.`, 'credential unavailable', grant); }
+      let unread = false;
+      try { for (const [alias, key] of Object.entries(connection.secrets)) secrets[alias] = await secret(key); } catch { unread = true; }
+      // Everything is read again after the credential, which was awaited: the job may have ended or lost its body,
+      // the people may have changed, and the grant or the verb may now say something else under the same name.
+      // Whatever is refused from here on records the people as they are now.
+      const still = body(viewer), again = still && still.job.id === work.job.id ? decide(still, call) : undefined, present = again?.askers ?? decided.askers;
+      if (unread) return refuse(`Refused ${what}: its credential is unavailable. An owner can set it.`, 'credential unavailable', grant, present);
       const headers: Record<string, string> = { accept: 'application/json', ...(request.body && { 'content-type': 'application/json' }) };
       for (const [header, template] of Object.entries(shape.shape.headers ?? {})) {
         let unknown = false;
         headers[header] = template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_whole, alias: string) => { if (!Object.hasOwn(secrets, alias)) unknown = true; return secrets[alias] ?? ''; });
-        if (unknown) return refuse(`Refused ${what}: the verb names a credential its connection does not hold.`, 'unknown alias', grant);
+        if (unknown) return refuse(`Refused ${what}: the verb names a credential its connection does not hold.`, 'unknown alias', grant, present);
       }
-      // Everything is read again after the credential, which was awaited: the job may have ended or lost its body,
-      // the people may have changed, and the grant or the verb may now say something else under the same name.
-      const still = body(viewer), again = still && still.job.id === work.job.id ? decide(still, call) : undefined;
+      if (again?.reach && linked(again.askers, call.connection)) return refuse(own, 'linked account', grant, present);
       if (!again?.reach || again.reach.grant !== grant || fixedKey(again.reach.fixed) !== fixedKey(fixed) || JSON.stringify(again.askers) !== JSON.stringify(decided.askers)
         || JSON.stringify(approved()) !== JSON.stringify(read))
-        return refuse(again && !again.reach ? again.refusal : `Refused ${what}: the job, the people it acts for or the approval changed while loom was preparing the call. Ask again.`, 'changed', grant, again?.askers ?? decided.askers);
+        return refuse(again && !again.reach ? again.refusal : `Refused ${what}: the job, the people it acts for or the approval changed while loom was preparing the call. Ask again.`, 'changed', grant, present);
       record('authorized', undefined, grant);
       const finish = (outcome: 'ran' | 'failed', result: z.infer<typeof answer>): Prepared => {
         db.update(serviceUses).set({ outcome }).where(and(eq(serviceUses.id, use), eq(serviceUses.outcome, 'authorized'))).run();
