@@ -97,6 +97,12 @@ export function knowledgeQueryFields(options: { path?:string; timezone?():string
     } catch { throw new GraphQLError('Knowledge read statistics are unavailable'); }
    }},
   checkRevision:{...requiredText,resolve:knowledgeCheckRevision},
+  editsInPlace:{type:new GraphQLNonNull(GraphQLBoolean),description:"Whether mind.knowledgeEdit may change this page's words for the authenticated viewer: a page with no author, or one they wrote. Anyone else's words are replaced by mind.knowledgeSupersede.",
+   resolve:(source,_args,context)=>{
+    if (!allowed(context) || !db) return false;
+    const row=db.prepare("SELECT author FROM pages WHERE slug=? AND status='active'").get(source.slug) as {author:string|null}|undefined;
+    return !!row && (!row.author || row.author===context.viewer.id);
+   }},
   sources:{type:new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(citation)))},
   citedBy:{type:new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(reference)))},
   checks:{type:new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(check))),resolve:(source,_args,context)=>{
