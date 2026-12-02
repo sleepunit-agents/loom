@@ -57,14 +57,18 @@ Two things go wrong today:
 
    The agent gains nothing from the asker beyond the asker's reach. The asker gains nothing from the agent beyond
    what the agent already holds. An asker with no reach hears what they asked for and why it is refused, not "can't".
-2. **One credential, many verbs.** A verb names the connection it uses. It never names a raw secret. Adding a verb
-   to a connection is an owner card that shows the verb's exact shape. Changing the credential's value is a secret
-   rotation and needs no card.
-3. **No pin to a house image.** An HTTP verb runs inside loom's broker, which is part of loom and upgraded with it.
-   A program verb names its program by repository, commit and the hash of the program file (with its lockfile, if it
-   has one), plus a base image *family*. Any house image built from that commit with that family satisfies the pin,
-   on any machine. The pin still guarantees that the owner approved exactly this program. It no longer depends on
-   build reproducibility (t-2516).
+2. **One connection, many verbs.** A connection holds one credential set: one or more secrets, each under the alias
+   the service or program expects. A verb names the connection it uses. It never names a raw secret. Adding a verb
+   to a connection is an owner card that shows the verb's exact shape. Changing a secret's value is a secret
+   rotation and needs no card. Adding or removing an alias is a card.
+3. **No pin to the weekly house image.** An HTTP verb runs inside loom's broker, which is part of loom and upgraded
+   with it, so it has no image at all. Most services need only HTTP verbs. A program verb runs in a **kept image**:
+   loom builds it once from the approved repository and commit, records its digest, and keeps it. The owner approves
+   that digest, which covers the whole image: interpreter, dependencies and program, as kit pins do today
+   (accepted-tradeoffs, "A kit trusts the approved house image"). Loom copies the kept image to each worker that may
+   run the verb by digest (save and load, never a rebuild), so the machine it was built on does not matter and the
+   weekly house rebuild never touches it (t-2516). A worker that cannot load an image with exactly that digest does
+   not run the verb. A new interpreter or dependency means a new kept image and a new card.
 4. **The credential never reaches the model or the job.** The broker adds the credential to the outgoing request,
    just as a kit helper receives it over stdin today. Results cross back through the same secret-byte check. A
    linked account's token is used only for its own owner's requests. It is never used for another asker, even one
@@ -76,9 +80,16 @@ Two things go wrong today:
    outcome, and the words of the request that led to it, as a link to the conversation message (not a copy, so
    conversation retention still holds). "Why did you do X?" is answered by "Loren asked, here; her reach included
    it."
-7. **Owners' sessions are not a loophole.** An owner's body working on a guest's request still acts with the
-   guest's reach. That covers a job held for the owner or a reply drafted in an owners' session. The existing kit
-   rule ("a kit must never elevate a held job to an owners' session") becomes this general one.
+7. **Owners' sessions are not a loophole.** The asker of a call is not read from whoever started the job. It is
+   bound by loom:
+   - A job started by an admitted message is bound to that message. Its asker is the message's author.
+   - A job of any kind, including one an owner starts or holds, that answers into a conversation or room where an
+     outside account takes part is bound to the outside requests it answers. Every call it makes is bounded by the
+     narrowest reach among those askers, and it may use no linked account but theirs. Loom sets the binding when
+     the job is started or held for that conversation. The model cannot set or clear it.
+   - Only a job in a conversation of household members alone acts with a member's reach.
+
+   The existing kit rule ("a kit must never elevate a held job to an owners' session") becomes this general one.
 
 ## Records
 
@@ -93,21 +104,34 @@ Two things go wrong today:
   scopes the service reported and when it expires.
 - `service_uses`: the audit rows of rule 6.
 
-Kits stay readable as they are. A migration turns each kit tool into a program-verb connection with its pin
-converted to the content form of rule 3. Owners see one card listing the converted kits, and the old records stay
-until the card is answered.
+Kits keep working unchanged until each is converted. For each kit tool, loom proposes a connection, holding the
+same secrets under the same aliases, and a program verb whose kept image is the tool's approved image if a worker
+still has it (else a fresh build from the pinned commit, shown as new). Each kit is its own card, and an owner's
+Allow converts that kit's tools and grants together and retires that kit's old definition and grants. A No, or no
+answer, leaves the kit exactly as it is. A tool that cannot be converted stays a kit and its card says why. No old
+definition or grant is retired without its own Allow.
 
 ## The first users
 
-1. **Pond (t-2517).** `pond-read` is a shared, read-only pond credential with verbs `status`, `alerts`, `station` and
-   `my-account`. `my-account` returns the asker's own role, data-manager flag, recent QC refusals and last
-   MotherBase sync change. It is scoped server-side to the asker's email from their Slack link. Reach: the pond
-   project roster. An et-livonia user asking "why can't I QC" gets an answer with no human in the loop.
+1. **Pond (t-2517).** `pond-read` is a shared, read-only pond credential with HTTP verbs `status`, `alerts`,
+   `station` and `my-account`.
+   - `status`, `alerts` and `station` read one deployment. The deployment is a fixed part of the **grant**, never
+     an input: the grant of these verbs to the et-livonia project names et-livonia's deployment, and a project
+     entitled to two deployments has two grants. A roster member asking about another deployment's station is
+     refused by loom before any call.
+   - `my-account` returns the asker's own role, data-manager flag, recent QC refusals and last MotherBase sync
+     change. The asker's identity (their email from their Slack link) is a fixed part of the call, added by loom,
+     and pond's own endpoint returns only that account.
+
+   Reach: the pond project roster. An et-livonia user asking "why can't I QC" gets an answer with no human in the
+   loop.
 2. **GitHub.** Today the terminal uses one token per org and a wrapper picks it. Under this spec, a member links
    their GitHub account, and the agent acts as them on that member's requests. Outside accounts get a shared token
    connection. The `onterris` rule ("Jonathan in the loop") stays an owner rule about which verbs need a card.
-3. **Azure (pond infrastructure).** An owner's linked Azure account, with PIM activation as a verb that needs the
-   owner's own card each time. Pond's operators can then answer "is the database overloaded" without a terminal.
+3. **Azure (pond infrastructure).** A shared connection holding a service principal with Reader on pond's dev
+   resource group only, with read verbs for metrics and log queries. Reach: pond's operators. They can then answer
+   "is the database overloaded" without a terminal. PIM activation changes privileges, so it is a write and not in
+   this connection. It stays an owner's own request through the owner's own linked account.
 
 ## Not in this spec
 
@@ -125,8 +149,9 @@ until the card is answered.
    loom's grant wins. Proposed: yes, always.
 3. Should a member's *own* request use their linked account even when a shared connection would also work?
    Proposed: yes. The service's own audit then names them too.
-4. Is the content-form pin of rule 3 enough for program verbs, or should program verbs move to their own image
-   built once and kept? Proposed: content form. Rebuilding is what broke kits.
+4. Program verbs run in a kept image, built once and copied by digest (rule 3), rather than a pin that accepts any
+   rebuild of the same program. Proposed: yes. It keeps what an owner approved exactly, and stops the rebuilds
+   that broke kits.
 
 ## Checks
 
@@ -134,6 +159,15 @@ until the card is answered.
 - An outside asker on pond's roster gets `my-account` for themselves only. Asking for someone else's account is
   refused, and so is the same request from an account off the roster.
 - An owner's body answering a held guest request cannot call a verb outside the guest's reach.
+- An owner starts a job in a conversation with a guest, and only the owner has the grant and a linked token. The
+  job's call is refused, and the owner's token is not used.
+- Each authorization condition fails alone and refuses the call: no agent grant; no asker reach; the service
+  refusing the asker's linked token, even where a broader shared connection holds the verb.
+- A grant revoked after a body was told its verbs refuses the next call.
+- A pond roster member asking about a station in a deployment their project is not granted is refused.
+- A worker whose kept image does not have the approved digest does not run the verb. A rebuild with a changed
+  interpreter produces a new digest, which needs its own card.
+- A kit with two secrets converts to a connection with both aliases. A kit whose card is refused keeps working.
 - A linked token is never used for a request from anyone but its owner, including in a shared room.
 - Every call writes one `service_uses` row naming the asker and linking the request, with no arguments or output
   stored.
