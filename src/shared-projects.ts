@@ -37,6 +37,9 @@ export const projectMergeInput=z.object({from:id,into:id}).strict();
 export const projectLabelled:Readonly<Record<string,(db:DataDatabase,from:string,into:string)=>void>>={
  // A merge never copies owner grants or outside identities onto a different project.
  agent_kit_projects(){},project_outside_people(){},
+ // A service grant names the exact project an owner approved it for (docs/specs/acting-as-the-asker.md), so it
+ // stays with the removed project, where it is out of every asker's reach, and is never copied to another.
+ service_grants(){},
  // A direction applies only to the project named by the member.
  // The move itself writes a checkpoint. Earlier checkpoints keep their project.
  task_backlog_events(){},
