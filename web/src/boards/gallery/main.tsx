@@ -27,6 +27,8 @@ import { TranscriptPage } from '../../pair/transcript';
 import { ArrowUpIcon } from 'lucide-react';
 import { compareScenes, type CompareScene } from './fixtures/compare';
 import { BoardHead } from '../board-head';
+import { Minimap } from '../minimap';
+import { minimapScenes, type MinimapScene } from './fixtures/minimap';
 import type { Scene } from './scenes';
 import '../../pair/screen.css';
 import '../board.css';
@@ -237,6 +239,18 @@ function ChatOnlyShot({ scene }: { scene: PageScene }) {
   );
 }
 
+/** The minimap (../minimap.tsx) as it stands at the foot of a board, over a stage of the page's ground. */
+function MinimapShot({ scene }: { scene: MinimapScene }) {
+  return (
+    <figure data-shot={`page.${scene.name}.page`}>
+      <figcaption><b>page</b> {scene.name} · {scene.caption}</figcaption>
+      <section className="boards-stage gallery-minimap" aria-label="Board" style={{ width: 420, height: 150 }}>
+        <Minimap columns={scene.columns} on={scene.on} go={() => {}} />
+      </section>
+    </figure>
+  );
+}
+
 /** Whether a page scene opens the command menu, a dialog over the whole page. */
 const opensDialog = (scene: PageScene) => !!scene.press?.includes('Command menu');
 
@@ -266,6 +280,7 @@ function Gallery() {
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{headScenes.map((scene) => <HeadShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{chatScenes.map((scene) => <ChatOnlyShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{compareScenes.map((scene) => <CompareShot key={scene.name} scene={scene} />)}</div></section>
+          <section className="gallery-brick"><div className="gallery-scene gallery-heads">{minimapScenes.map((scene) => <MinimapShot key={scene.name} scene={scene} />)}</div></section>
         </section>
       )}
       {groups.map((group) => (

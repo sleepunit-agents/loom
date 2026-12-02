@@ -432,7 +432,7 @@ describe('the address and more than one thread', () => {
     await hear('popstate');
     expect(tree!.root.findAllByType('textarea')[0].props.value).toBe('half a thought');
     expect(transcripts()).toEqual(['th:old']);
-    expect(tree!.root.findAll((n) => n.props.className === 'boards-dots')[0].findAll((n) => n.props['data-on'] === true)).toHaveLength(1);
+    expect(tree!.root.findAll((n) => n.props.className === 'boards-minimap')[0].findAll((n) => n.type === 'a' && n.props['data-on'] === true)).toHaveLength(1);
     expect(location.pathname).toBe('/app/b/b-2');
   });
   it('keeps the page on screen while another address is being found, then replaces it', async () => {

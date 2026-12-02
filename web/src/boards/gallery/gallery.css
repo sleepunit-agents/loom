@@ -32,3 +32,4 @@ html, body { margin: 0; }
 /* The page with no board open (main.tsx, ChatOnlyShot): a page of its own at a window's size, drawn as the page draws it. */
 .gallery .gallery-page { position: relative; overflow: hidden; }
 @media (max-width: 639px) { .boards-page.gallery { padding: 1rem 0; } }
+.gallery .gallery-minimap { flex: none; border: 1px dashed var(--surface-edge); border-radius: var(--radius); overflow: visible; }

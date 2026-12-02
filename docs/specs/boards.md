@@ -844,6 +844,11 @@ it files a ticket. A brick for one item already folds away when the item is done
 `approvals` brick with none waiting); a closed board takes its bricks with it.
 
 **Getting around.** Alt+arrows move up, down, left and right; on a phone a swipe in the same direction does. The
+page (t-2506, phase 2): a swipe moves as the finger drags the map (a swipe to the left brings the column on the right,
+a swipe down the board above), and a swipe that a scrolling part of the board would take is left to it; a text field
+with words in it keeps its own Alt+arrows. A new line of work is shown when it opens; a new dig is shown when it was
+dug from the board on screen (with any dug above it in the same change), and a dig elsewhere leaves the page where it
+is. The
 **minimap** replaces the trail's dashes: a small grid of rooms, the board on screen lit, its column and floor plain,
 each room a link to its board, with the board's title on hover or focus. Moving between boards slides in that
 direction (none where motion is reduced). The address still names one board.
