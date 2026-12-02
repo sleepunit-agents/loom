@@ -1,10 +1,11 @@
+import { tasksQuery } from '../../../web/src/pieces/tasks/query.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { eq, ne, sql } from 'drizzle-orm';
-import { graphql, printSchema } from 'graphql/index.js';
+import { graphql, GraphQLObjectType, GraphQLString, printSchema } from 'graphql/index.js';
 import { createDataSchema } from './database.js';
 import { dataQueries } from './queries.js';
-import { members, projects, tasks, taskComments, taskLinks } from './schema.js';
+import { members, projects, tasks, taskComments, taskLinks, triggers } from './schema.js';
 
 const opened: Database.Database[] = [];
 const at = '2026-11-14T00:00:00.000Z';
@@ -27,6 +28,33 @@ function fixture() {
 afterEach(() => { for (const client of opened.splice(0)) client.close(); });
 
 describe('generated SQL reads', () => {
+  it('registers custom output types on just the caller’s schema and keeps table visibility', async () => {
+    const {client}=fixture();
+    const shape=new GraphQLObjectType({name:'TaskBadge',fields:{label:{type:GraphQLString}}});
+    const first=dataQueries(client,{tables:['tasks'],visibility:{tasks:f=>eq(f.id,'a')},
+      fields:{badge:{type:shape,resolve:()=>({label:'First reader'})}}});
+    const second=dataQueries(client,{tables:['tasks'],visibility:{tasks:f=>eq(f.id,'b')}});
+    expect(await graphql({schema:first,source:'{badge {... on TaskBadge {label}} tasks {id}}'})).toEqual({
+      data:{badge:{label:'First reader'},tasks:[{id:'a'}]},
+    });
+    expect(second.getType('TaskBadge')).toBeUndefined();
+    expect(await graphql({schema:second,source:'{tasks {id}}'})).toEqual({data:{tasks:[{id:'b'}]}});
+  });
+  it('keeps the pending placement sign-in diagnosis out of raw job projections, ordering and filters', async () => {
+    const {client}=fixture();
+    const schema=dataQueries(client,{tables:['jobs'],visibility:{jobs:()=>sql`true`}});
+    for(const source of [
+      '{jobs {signInBlocked}}',
+      '{jobs(where:{signInBlocked:{eq:true}}){id}}',
+      '{jobs(where:{OR:[{signInBlocked:{eq:true}}]}){id}}',
+      '{jobs(orderBy:{signInBlocked:{direction:asc,priority:0}}){id}}',
+    ]) {
+      const result=await graphql({schema,source});
+      expect(result.errors?.map(error=>error.message).join(' ')).toMatch(/signInBlocked/);
+      expect(result.data).toBeUndefined();
+    }
+  });
+
   it('counts visible comments with selected root and connected task rows in one statement', async () => {
     const { client, statements } = fixture();
     const schema = dataQueries(client, {
@@ -150,7 +178,7 @@ describe('generated SQL reads', () => {
     const schema = dataQueries(client, { tables: ['projects', 'tasks'], visibility: { projects: () => sql`true`, tasks: () => sql`true` } });
     const printed = printSchema(schema);
     expect(schema.getMutationType()).toBeUndefined();
-    for (const name of ['tokens', 'sessions', 'signinChallenges', 'passkeys', 'operationResults', 'conversationsByProject', 'taskCommentsByTask']) expect(printed).not.toContain(name);
+    for (const name of ['tokens', 'sessions', 'bridgeSendParts', 'passkeys', 'operationResults', 'conversationsByProject', 'taskCommentsByTask']) expect(printed).not.toContain(name);
     const result = await graphql({ schema, source: '{ tokens { fingerprint } }' });
     expect(result.errors?.[0].message).toContain('Cannot query field');
   });
@@ -246,4 +274,31 @@ describe('generated SQL reads', () => {
     }
   });
 
+});
+
+it('orders the actual Tasks selection by urgency, then position, then ID', async () => {
+  const { client, db } = fixture();
+  db.update(tasks).set({ priority: 3, position: 0 }).where(eq(tasks.id, 'a')).run();
+  db.update(tasks).set({ priority: 1, position: 1 }).where(eq(tasks.id, 'b')).run();
+  db.insert(tasks).values({ id: 'c', title: 'Urgent first', priority: 1, position: -1, ownerKind: 'member', owner: 'sam', createdByKind: 'member', createdBy: 'sam', createdAt: at, changedAt: at }).run();
+  db.insert(tasks).values({ id: 'd', title: 'Equal urgency and position', priority: 1, position: 1, ownerKind: 'member', owner: 'sam', createdByKind: 'member', createdBy: 'sam', createdAt: at, changedAt: at }).run();
+  const schema = dataQueries(client, { tables: ['tasks', 'taskComments', 'taskLinks', 'changeTasks', 'changes', 'projects'], visibility: {
+    projects: fields => eq(fields.id, 'pond'),
+    tasks: fields => ne(fields.id, 'hidden'), taskComments: () => sql`true`, taskLinks: () => sql`true`, changeTasks: () => sql`true`, changes: () => sql`true`,
+  } });
+  const result = await graphql({ schema, source: tasksQuery });
+  expect(result.errors).toBeUndefined();
+  expect((result.data!.tasks as { id: string }[]).map(row => row.id)).toEqual(['c', 'b', 'd', 'a']);
+});
+
+it('returns only the program flag on visible triggers in the list and reader', async () => {
+  const {client,db}=fixture();
+  const base={ownerKind:'member',owner:'sam',sourceKind:'time',lifespan:'until-stopped',targetKind:'inbox',
+    toKind:'person',to:'sam',note:'Check',enabled:true,state:'standing',createdAt:at,changedAt:at} as const;
+  for(const id of ['plain','program','hidden']) db.insert(triggers).values({...base,id}).run();
+  client.prepare("UPDATE triggers SET program = ? WHERE id != 'plain'").run(JSON.stringify({name:'fixture'}));
+  const schema=dataQueries(client,{tables:['triggers'],visibility:{triggers:f=>ne(f.id,'hidden')}});
+  const result=await graphql({schema,source:'{triggers(orderBy:{id:{direction:asc,priority:0}}){id hasProgram} card:triggersSingle(where:{id:{eq:"program"}}){hasProgram}}'});
+  expect(result).toEqual({data:{triggers:[{id:'plain',hasProgram:false},{id:'program',hasProgram:true}],card:{hasProgram:true}}});
+  expect((await graphql({schema,source:'{triggers{program programState}}'})).data).toBeUndefined();
 });

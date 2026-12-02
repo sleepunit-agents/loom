@@ -1,4 +1,3 @@
-import { notifyWrites } from '../core/touched/writes.js';
 /**
  * SQLite + sqlite-vec memory backend.
  *
@@ -9,6 +8,7 @@ import { notifyWrites } from '../core/touched/writes.js';
  *   memories       — regular table, one row per memory (payload, TTL, etc.)
  *   vec_memories   — sqlite-vec virtual table, rowid = memories.id
  */
+import { DAY_MS } from '../core/day.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -38,7 +38,6 @@ import type {
   ArchiveResult,
   RestoreInput,
   RestoreResult,
-  RecallObservation,
   MemoryRevisionMeta,
   MemoryRevision,
   MemoryRevisionRestoreInput,
@@ -51,7 +50,8 @@ import type {
 import { computeExpiresAt, isExpired } from './ttl.js';
 import { mmrSelect, DEFAULT_DIVERSITY } from './mmr.js';
 import { globToMatcher } from './glob.js';
-import { runMigrations } from './migrations.js';
+import { refuseNewerStore, runMigrations } from './migrations.js';
+import { MAX_REVISIONS } from './cards.js';
 import { retryWrite } from './retry.js';
 import { computeUniqKey } from './dedup.js';
 import { effectiveScope, isVisibleInProject, recallNameSet } from './scope.js';
@@ -75,16 +75,11 @@ function slugify(text: string): string {
 export interface SqliteVecConfig {
   /** Absolute path to the SQLite database file */
   dbPath: string;
-  /**
-   * Observer for the recall observation log. Called once per recall with
-   * the search's telemetry; errors it throws are swallowed — a failed
-   * observation never fails a search.
-   */
-  onRecall?: (obs: RecallObservation) => void;
+  busyTimeout?: number;
+  /** A source command includes lazy schema work in its effect transaction. */
+  deferSchema?: boolean;
 }
 
-/** Body snapshots retained per memory; oldest pruned beyond this cap (mirrors knowledge wing). */
-const MAX_REVISIONS_PER_MEMORY = 10;
 
 interface MemoryRow {
   id: number;
@@ -129,6 +124,127 @@ interface VecMatch {
   distance: number;
 }
 
+/** The caller supplies a sqlite-vec connection, which may be read-only. */
+export function auditMemories(db: Database, options?: AuditOptions): AuditReport {
+    const staleDays = options?.staleDays ?? 30;
+    const similarityThreshold = options?.similarityThreshold ?? 0.85;
+    const maxDuplicates = options?.maxDuplicates ?? 20;
+
+    const now = new Date(options?.currentAt ?? Date.now());
+    const staleThreshold = new Date(now.getTime() - staleDays * DAY_MS);
+
+    const conditions = ['archived = 0'];
+    const parameters: string[] = [];
+    if (options?.category !== undefined) {
+      conditions.push('category = ?');
+      parameters.push(options.category);
+    }
+    if (options?.excludeCategories?.length) {
+      conditions.push('category NOT IN (' + options.excludeCategories.map(() => '?').join(',') + ')');
+      parameters.push(...options.excludeCategories);
+    }
+    if (options?.currentAt !== undefined) {
+      conditions.push('(expires_at IS NULL OR julianday(expires_at) > julianday(?))');
+      parameters.push(now.toISOString());
+    }
+    const selected = conditions.join(' AND ');
+    const rows = db
+      .prepare(
+        `SELECT id, ref, title, category, project, ttl, expires_at,
+                last_accessed, updated, created
+         FROM memories WHERE ${selected}`,
+      )
+      .all(...parameters) as (Pick<MemoryRow,
+        'id' | 'ref' | 'title' | 'category' | 'project' | 'ttl' |
+        'expires_at' | 'last_accessed' | 'updated' | 'created'>)[];
+
+    const byCategory: Record<string, number> = {};
+    const stale: AuditStaleEntry[] = [];
+    const expired: string[] = [];
+
+    for (const r of rows) {
+      byCategory[r.category] = (byCategory[r.category] ?? 0) + 1;
+      if (r.expires_at && isExpired(r.expires_at, now)) {
+        expired.push(r.ref);
+        continue;
+      }
+      if (r.ttl === 'permanent') continue;
+      const lastTouch = r.last_accessed ?? r.updated ?? r.created;
+      if (new Date(lastTouch) < staleThreshold) {
+        stale.push({
+          ref: r.ref,
+          title: r.title,
+          category: r.category,
+          project: r.project ?? undefined,
+          lastTouch,
+        });
+      }
+    }
+
+    // Duplicate detection: batch-load all embeddings in one query, then
+    // for each memory find its k-nearest neighbours (k=10 to surface
+    // clusters, not just the single closest), collect ALL pairs above the
+    // threshold, sort by descending similarity, and truncate to maxDuplicates.
+    // One DB query per row (the MATCH) instead of two (fetch + MATCH).
+    const allPairs: DuplicatePair[] = [];
+    const seenPair = new Set<string>();
+    const pairKey = (a: number, b: number) =>
+      a < b ? `${a}:${b}` : `${b}:${a}`;
+    const byIdRow = new Map(rows.map((r) => [r.id, r]));
+
+    // Load all stored embeddings in one pass so the inner loop only runs
+    // the MATCH query rather than a fetch-then-match pair.
+    const allEmbedRows = db
+      .prepare(`SELECT rowid, embedding FROM vec_memories WHERE rowid IN (SELECT id FROM memories WHERE ${selected})`)
+      .all(...parameters) as { rowid: number | bigint; embedding: Buffer }[];
+    const embeddingMap = new Map<number, Buffer>();
+    for (const er of allEmbedRows) {
+      embeddingMap.set(Number(er.rowid), er.embedding);
+    }
+
+    const kNeighbours = 10;
+    const vecStmt = db.prepare(
+      `SELECT rowid, distance FROM vec_memories
+       WHERE embedding MATCH ? AND k = ${kNeighbours}
+         AND rowid IN (SELECT id FROM memories WHERE ${selected})
+       ORDER BY distance`,
+    );
+
+    for (const r of rows) {
+      const emb = embeddingMap.get(r.id);
+      if (!emb) continue;
+      const hits = vecStmt.all(emb, ...parameters) as VecMatch[];
+      for (const h of hits) {
+        if (h.rowid === r.id) continue;
+        const relevance = 1 - h.distance;
+        if (relevance < similarityThreshold) break;
+        const key = pairKey(r.id, h.rowid);
+        if (seenPair.has(key)) continue;
+        seenPair.add(key);
+        const other = byIdRow.get(h.rowid);
+        if (!other) continue;
+        allPairs.push({
+          a: { ref: r.ref, title: r.title },
+          b: { ref: other.ref, title: other.title },
+          relevance,
+        });
+      }
+    }
+
+    // Sort highest-similarity pairs first so the truncation keeps the worst
+    // duplicates, not just the ones discovered first by insertion order.
+    allPairs.sort((x, y) => y.relevance - x.relevance);
+    const duplicates = allPairs.slice(0, maxDuplicates);
+
+    return {
+      totalMemories: rows.length,
+      byCategory,
+      stale,
+      duplicates,
+      expired,
+    };
+}
+
 export class SqliteVecBackend implements MemoryBackend {
   private readonly db: Database;
 
@@ -138,15 +254,27 @@ export class SqliteVecBackend implements MemoryBackend {
   ) {
     mkdirSync(dirname(config.dbPath), { recursive: true });
     this.db = new BetterSqlite3(config.dbPath);
-    this.db.pragma('journal_mode = WAL');
+    try{
+    // Whatever this connection goes on to do, reads that leave a mark included: not on a newer program's file.
+    refuseNewerStore(this.db);
+    if(!config.deferSchema)this.db.pragma('journal_mode = WAL');
     // WAL + 5s busy_timeout: concurrent sleeves (wakes, lanes, voice) each open
     // their own connection. A brief write-lock window (checkpoint, concurrent
     // write) retries for up to 5s rather than failing immediately. A genuine
     // second loom instance will still fail — it won't hold the lock that long.
-    this.db.pragma('busy_timeout = 5000');
+    this.db.pragma(`busy_timeout = ${config.busyTimeout ?? 5000}`);
     sqliteVec.load(this.db);
-    this.initSchema();
-    notifyWrites(this, config.dbPath, 'memory', ['remember', 'forget', 'update', 'prune', 'archive', 'restore', 'restoreRevision', 'supersede', 'mergeMemories'], ['ref', 'refs', 'target_ref', 'source_refs', 'old_ref', 'new_ref', 'deleted', 'expired', 'archived', 'restored']);
+    if(!config.deferSchema)this.initSchema();
+    }catch(error){this.db.close();throw error;}
+  }
+
+  /** The caller must own this uncached connection for the whole callback.
+   * WAL readers keep seeing the last committed source while embeddings await. */
+  async atomicWrite<T>(run:(db:Database)=>Promise<T>):Promise<T>{
+    if(this.db.inTransaction)throw Error('Memory command is already running');
+    this.db.exec('BEGIN IMMEDIATE');
+    try{if(this.config.deferSchema)this.initSchema();const value=await run(this.db);this.db.exec('COMMIT');return value;}
+    catch(error){if(this.db.inTransaction)this.db.exec('ROLLBACK');throw error;}
   }
 
   // ── MemoryBackend interface ──
@@ -179,7 +307,7 @@ export class SqliteVecBackend implements MemoryBackend {
     if (hit) {
       // Re-read under the write lock; if the holder was archived meanwhile,
       // fall through to a fresh insert.
-      const reheated = retryWrite(() => this.reheatTx(uniqKey, timestamp).immediate());
+      const reheated = retryWrite(() => this.reheatTx(uniqKey, timestamp,input.ttl).immediate());
       if (reheated) return reheated;
     }
 
@@ -198,6 +326,7 @@ export class SqliteVecBackend implements MemoryBackend {
     const confidence = isFeedback ? FEEDBACK_CONFIDENCE_DEFAULT : null;
     const evidenceCount = isFeedback ? 1 : 0;
 
+    // `salience` is stored and not read: heat is worked out at each read (docs/accepted-tradeoffs.md).
     const insertMem = this.db.prepare(`
       INSERT INTO memories (
         uuid, ref, title, category, project, content, metadata,
@@ -212,7 +341,7 @@ export class SqliteVecBackend implements MemoryBackend {
     const tx = this.db.transaction((): MemoryRef | undefined => {
       // Recheck under the write lock: a concurrent writer may have stored
       // this exact content while we were embedding.
-      const winner = this.reheatTx(uniqKey, timestamp)();
+      const winner = this.reheatTx(uniqKey, timestamp,input.ttl)();
       if (winner) return winner;
       const result = insertMem.run(
         uuid,
@@ -252,7 +381,6 @@ export class SqliteVecBackend implements MemoryBackend {
   }
 
   async recall(input: RecallInput): Promise<MemoryMatch[]> {
-    const startedAt = performance.now();
     const limit = input.limit ?? 10;
     const diversity = clamp01(input.diversity ?? DEFAULT_DIVERSITY);
 
@@ -281,7 +409,6 @@ export class SqliteVecBackend implements MemoryBackend {
     // blended score is just the raw similarity (see rowToMatch).
     let hits = candidates;
     let blended: number[] | null = null;
-    let diversityDrops = 0;
     if (diversity > 0 && candidates.length > limit) {
       const vectors = this.loadVectors(candidates.map((c) => c.mem.id));
       const pool = candidates.map((hit) => ({
@@ -292,7 +419,6 @@ export class SqliteVecBackend implements MemoryBackend {
       const picked = mmrSelect(pool, limit, diversity);
       hits = picked.selected.map((c) => c.hit);
       blended = picked.scores;
-      diversityDrops = picked.diversityDrops;
     }
 
     const results = hits.map((h, i) => rowToMatch(h.mem, h.distance, blended?.[i]));
@@ -318,22 +444,6 @@ export class SqliteVecBackend implements MemoryBackend {
       retryWrite(() => tx(hitIds));
     }
 
-    this.observeRecall({
-      ts: new Date().toISOString(),
-      tool: 'recall',
-      query: input.query,
-      category: categoryFilter ?? undefined,
-      project: projectFilter ?? undefined,
-      limit,
-      diversity,
-      candidates: candidates.length,
-      returned: results.length,
-      topScore: results.length > 0 ? results[0].relevance : null,
-      threshold: null,
-      diversityDrops,
-      latencyMs: Math.round(performance.now() - startedAt),
-      hit: results.length > 0,
-    });
 
     return results;
   }
@@ -490,7 +600,7 @@ export class SqliteVecBackend implements MemoryBackend {
     const staleDays = options?.staleDays ?? 30;
     const now = new Date();
     const staleThreshold = new Date(
-      now.getTime() - staleDays * 24 * 60 * 60 * 1000,
+      now.getTime() - staleDays * DAY_MS,
     );
 
     const rows = this.db
@@ -508,14 +618,12 @@ export class SqliteVecBackend implements MemoryBackend {
       created: string;
     }[];
 
-    const expired: string[] = [];
+    const expiredRows: {id:number;ref:string;expiresAt:string}[] = [];
     const stale: string[] = [];
-    const expiredIds: number[] = [];
 
     for (const r of rows) {
       if (r.expires_at && isExpired(r.expires_at, now)) {
-        expired.push(r.ref);
-        expiredIds.push(r.id);
+        expiredRows.push({id:r.id,ref:r.ref,expiresAt:r.expires_at});
         continue;
       }
       if (r.ttl === 'permanent') continue;
@@ -525,26 +633,29 @@ export class SqliteVecBackend implements MemoryBackend {
       }
     }
 
-    if (!dryRun && expiredIds.length > 0) {
+    if (!dryRun && expiredRows.length > 0) {
       // Archive instead of hard-delete: content is preserved for recovery,
       // the embedding is dropped (no KNN slots wasted), archived = 1 hides
       // the row from recall/list/audit — matching the contract in t-332.
       const now = new Date().toISOString();
-      const tombstone = JSON.stringify({ note: 'TTL elapsed', archived_at: now });
       const archiveStmt = this.db.prepare(
-        'UPDATE memories SET archived = 1, archive_note = ?, updated = ? WHERE id = ?',
+        'UPDATE memories SET archived = 1, archive_note = ?, updated = ? WHERE id = ? AND archived = 0 AND expires_at = ?',
       );
       const delVec = this.db.prepare('DELETE FROM vec_memories WHERE rowid = ?');
       const tx = this.db.transaction(() => {
-        for (const id of expiredIds) {
-          archiveStmt.run(tombstone, now, id);
+        const archived:string[]=[];
+        for (const {id,ref,expiresAt} of expiredRows) {
+          const tombstone = JSON.stringify({ note: 'TTL elapsed', archived_at: expiresAt });
+          if (!archiveStmt.run(tombstone, now, id, expiresAt).changes) continue;
           delVec.run(BigInt(id));
+          archived.push(ref);
         }
+        return archived;
       });
-      retryWrite(() => tx());
+      return { expired: retryWrite(() => tx.immediate()), stale };
     }
 
-    return { expired, stale };
+    return { expired:expiredRows.map(row=>row.ref), stale };
   }
 
   async list(input: ListInput): Promise<MemoryEntry[]> {
@@ -642,107 +753,7 @@ export class SqliteVecBackend implements MemoryBackend {
   }
 
   async audit(options?: AuditOptions): Promise<AuditReport> {
-    const staleDays = options?.staleDays ?? 30;
-    const similarityThreshold = options?.similarityThreshold ?? 0.85;
-    const maxDuplicates = options?.maxDuplicates ?? 20;
-
-    const now = new Date();
-    const staleThreshold = new Date(now.getTime() - staleDays * 24 * 60 * 60 * 1000);
-
-    const rows = this.db
-      .prepare(
-        `SELECT id, ref, title, category, project, ttl, expires_at,
-                last_accessed, updated, created
-         FROM memories WHERE archived = 0`,
-      )
-      .all() as (Pick<MemoryRow,
-        'id' | 'ref' | 'title' | 'category' | 'project' | 'ttl' |
-        'expires_at' | 'last_accessed' | 'updated' | 'created'>)[];
-
-    const byCategory: Record<string, number> = {};
-    const stale: AuditStaleEntry[] = [];
-    const expired: string[] = [];
-
-    for (const r of rows) {
-      byCategory[r.category] = (byCategory[r.category] ?? 0) + 1;
-      if (r.expires_at && isExpired(r.expires_at, now)) {
-        expired.push(r.ref);
-        continue;
-      }
-      if (r.ttl === 'permanent') continue;
-      const lastTouch = r.last_accessed ?? r.updated ?? r.created;
-      if (new Date(lastTouch) < staleThreshold) {
-        stale.push({
-          ref: r.ref,
-          title: r.title,
-          category: r.category,
-          project: r.project ?? undefined,
-          lastTouch,
-        });
-      }
-    }
-
-    // Duplicate detection: batch-load all embeddings in one query, then
-    // for each memory find its k-nearest neighbours (k=10 to surface
-    // clusters, not just the single closest), collect ALL pairs above the
-    // threshold, sort by descending similarity, and truncate to maxDuplicates.
-    // One DB query per row (the MATCH) instead of two (fetch + MATCH).
-    const allPairs: DuplicatePair[] = [];
-    const seenPair = new Set<string>();
-    const pairKey = (a: number, b: number) =>
-      a < b ? `${a}:${b}` : `${b}:${a}`;
-    const byIdRow = new Map(rows.map((r) => [r.id, r]));
-
-    // Load all stored embeddings in one pass so the inner loop only runs
-    // the MATCH query rather than a fetch-then-match pair.
-    const allEmbedRows = this.db
-      .prepare('SELECT rowid, embedding FROM vec_memories')
-      .all() as { rowid: number | bigint; embedding: Buffer }[];
-    const embeddingMap = new Map<number, Buffer>();
-    for (const er of allEmbedRows) {
-      embeddingMap.set(Number(er.rowid), er.embedding);
-    }
-
-    const kNeighbours = 10;
-    const vecStmt = this.db.prepare(
-      `SELECT rowid, distance FROM vec_memories
-       WHERE embedding MATCH ? AND k = ${kNeighbours}
-       ORDER BY distance`,
-    );
-
-    for (const r of rows) {
-      const emb = embeddingMap.get(r.id);
-      if (!emb) continue;
-      const hits = vecStmt.all(emb) as VecMatch[];
-      for (const h of hits) {
-        if (h.rowid === r.id) continue;
-        const relevance = 1 - h.distance;
-        if (relevance < similarityThreshold) break;
-        const key = pairKey(r.id, h.rowid);
-        if (seenPair.has(key)) continue;
-        seenPair.add(key);
-        const other = byIdRow.get(h.rowid);
-        if (!other) continue;
-        allPairs.push({
-          a: { ref: r.ref, title: r.title },
-          b: { ref: other.ref, title: other.title },
-          relevance,
-        });
-      }
-    }
-
-    // Sort highest-similarity pairs first so the truncation keeps the worst
-    // duplicates, not just the ones discovered first by insertion order.
-    allPairs.sort((x, y) => y.relevance - x.relevance);
-    const duplicates = allPairs.slice(0, maxDuplicates);
-
-    return {
-      totalMemories: rows.length,
-      byCategory,
-      stale,
-      duplicates,
-      expired,
-    };
+    return auditMemories(this.db, options);
   }
 
   async archive(input: ArchiveInput): Promise<ArchiveResult> {
@@ -791,18 +802,17 @@ export class SqliteVecBackend implements MemoryBackend {
       category: string;
       project: string | null;
       scope: string | null;
+      ttl: string | null;
+      expires_at: string | null;
     };
-    let rows: RestoreRow[] = [];
-
+    const eligible = '(archived = 1 OR julianday(expires_at) <= julianday(?))';
+    const fields = 'id, ref, title, content, category, project, scope, ttl, expires_at';
+    const selectedAt = new Date().toISOString();
+    let rows: RestoreRow[];
     if (input.ref) {
-      const row = this.db
-        .prepare('SELECT id, ref, title, content, category, project, scope FROM memories WHERE ref = ? AND archived = 1')
-        .get(input.ref) as RestoreRow | undefined;
-      if (row) rows = [row];
+      rows = this.db.prepare(`SELECT ${fields} FROM memories WHERE ref = ? AND ${eligible}`).all(input.ref, selectedAt) as RestoreRow[];
     } else if (input.category && input.title) {
-      rows = this.db
-        .prepare('SELECT id, ref, title, content, category, project, scope FROM memories WHERE category = ? AND title = ? AND archived = 1')
-        .all(input.category, input.title) as RestoreRow[];
+      rows = this.db.prepare(`SELECT ${fields} FROM memories WHERE category = ? AND title = ? AND ${eligible}`).all(input.category, input.title, selectedAt) as RestoreRow[];
     } else {
       return { restored: [] };
     }
@@ -815,8 +825,9 @@ export class SqliteVecBackend implements MemoryBackend {
     );
 
     const now = new Date().toISOString();
+    const currentRow = this.db.prepare(`SELECT ${fields} FROM memories WHERE id = ? AND ${eligible}`);
     const stmt = this.db.prepare(
-      'UPDATE memories SET archived = 0, archive_note = NULL, uniq = ?, updated = ? WHERE id = ?',
+      'UPDATE memories SET archived = 0, archive_note = NULL, uniq = ?, updated = ?, expires_at = ? WHERE id = ?',
     );
     // Delete-then-insert: legacy rows archived before delete-on-archive
     // may still hold a vector, and vec0 rowids must stay unique.
@@ -825,18 +836,27 @@ export class SqliteVecBackend implements MemoryBackend {
       'INSERT INTO vec_memories(rowid, embedding) VALUES (?, ?)',
     );
     const tx = this.db.transaction(() => {
-      rows.forEach((row, i) => {
+      const restored:string[]=[];
+      rows.forEach((selected, i) => {
+        // A sweep may have archived this same expired fact during embedding.
+        // A renewal makes it ineligible; changed words require their own embedding.
+        const row = currentRow.get(selected.id, now) as RestoreRow | undefined;
+        if (!row || row.ref !== selected.ref || row.title !== selected.title || row.content !== selected.content) return;
         // Re-derive the key: the row may carry a stale or pre-rekey one, and
         // while it sat archived the same body may have been remembered again
         // — that active row keeps the key (PR120 review).
-        stmt.run(this.claimableUniq(row.id, row), now, row.id);
+        // Explicit restoration makes an elapsed memory readable again, using
+        // its existing duration. Preserve live deadlines and authored heat.
+        const elapsed=row.expires_at&&(!Number.isFinite(Date.parse(row.expires_at))||isExpired(row.expires_at,new Date(now)));
+        const expires=elapsed?computeExpiresAt(now,row.ttl??undefined):row.expires_at;
+        stmt.run(this.claimableUniq(row.id, row), now, expires, row.id);
+        restored.push(row.ref);
         delVec.run(BigInt(row.id));
         insVec.run(BigInt(row.id), toVecBuffer(vectors[i]));
       });
+      return restored;
     });
-    retryWrite(() => tx.immediate());
-
-    return { restored: rows.map((r) => r.ref) };
+    return { restored: retryWrite(() => tx.immediate()) };
   }
 
   listRevisions(ref: string): Promise<MemoryRevisionMeta[]> {
@@ -1089,12 +1109,16 @@ export class SqliteVecBackend implements MemoryBackend {
    * active row holds it. Run it with .immediate() on its own, or call it
    * inside another transaction (better-sqlite3 nests it as a savepoint).
    */
-  private reheatTx(uniqKey: string, timestamp: string) {
+  private reheatTx(uniqKey: string, timestamp: string,ttl?:string) {
     return this.db.transaction((): MemoryRef | undefined => {
       const existing = this.db
-        .prepare('SELECT id, ref, title, category FROM memories WHERE uniq = ? AND archived = 0 LIMIT 1')
-        .get(uniqKey) as Pick<MemoryRow, 'id' | 'ref' | 'title' | 'category'> | undefined;
+        .prepare('SELECT id, ref, title, category,ttl,expires_at FROM memories WHERE uniq = ? AND archived = 0 LIMIT 1')
+        .get(uniqKey) as Pick<MemoryRow, 'id' | 'ref' | 'title' | 'category'|'ttl'|'expires_at'> | undefined;
       if (!existing) return undefined;
+      if(existing.expires_at&&(!Number.isFinite(Date.parse(existing.expires_at))||isExpired(existing.expires_at,new Date(timestamp)))){
+        const duration=ttl??existing.ttl??undefined;
+        this.db.prepare('UPDATE memories SET ttl=?,expires_at=? WHERE id=?').run(duration??null,computeExpiresAt(timestamp,duration),existing.id);
+      }
       this.db
         .prepare('UPDATE memories SET times_seen = times_seen + 1, updated = ?, authored_at = ? WHERE id = ?')
         .run(timestamp, timestamp, existing.id);
@@ -1128,7 +1152,7 @@ export class SqliteVecBackend implements MemoryBackend {
 
   /**
    * Insert a content snapshot into memory_revisions and prune beyond the per-memory
-   * cap. Mirrors the knowledge wing's snapshotRevision() in sqlite-knowledge.ts.
+   * cap, as snapshotKnowledgeRevision (knowledge-revisions.ts) does for a knowledge page.
    */
   private snapshotRevision(
     memoryId: number,
@@ -1151,7 +1175,7 @@ export class SqliteVecBackend implements MemoryBackend {
              SELECT id FROM memory_revisions WHERE memory_id = ? ORDER BY id DESC LIMIT ?
            )`,
         )
-        .run(memoryId, memoryId, MAX_REVISIONS_PER_MEMORY),
+        .run(memoryId, memoryId, MAX_REVISIONS),
     );
     return Number(result.lastInsertRowid);
   }
@@ -1178,6 +1202,7 @@ export class SqliteVecBackend implements MemoryBackend {
     startK: number,
     accept: (mem: MemoryRow, vr: VecMatch) => boolean,
   ): { mem: MemoryRow; distance: number }[] {
+    const activeAt=new Date().toISOString();
     const totalVecRows = (
       this.db.prepare('SELECT COUNT(*) AS c FROM vec_memories').get() as {
         c: number;
@@ -1205,9 +1230,10 @@ export class SqliteVecBackend implements MemoryBackend {
       const placeholders = fresh.map(() => '?').join(',');
       const memRows = this.db
         .prepare(
-          `SELECT * FROM memories WHERE id IN (${placeholders}) AND archived = 0`,
+          `SELECT * FROM memories WHERE id IN (${placeholders}) AND archived = 0
+           AND (expires_at IS NULL OR julianday(expires_at)>julianday(?))`,
         )
-        .all(...fresh.map((vr) => vr.rowid)) as MemoryRow[];
+        .all(...fresh.map((vr) => vr.rowid),activeAt) as MemoryRow[];
       const byId = new Map(memRows.map((r) => [r.id, r]));
 
       for (const vr of fresh) {
@@ -1226,15 +1252,6 @@ export class SqliteVecBackend implements MemoryBackend {
     return out;
   }
 
-  private observeRecall(obs: RecallObservation): void {
-    if (!this.config.onRecall) return;
-    try {
-      this.config.onRecall(obs);
-    } catch {
-      // Telemetry never fails a search.
-    }
-  }
-
   /** Stored embeddings for a set of memory ids (point lookups; pools are small). */
   private loadVectors(ids: number[]): Map<number, Float32Array> {
     const stmt = this.db.prepare(
@@ -1250,6 +1267,8 @@ export class SqliteVecBackend implements MemoryBackend {
   }
 
   private initSchema(): void {
+    // Before the first CREATE: a store a newer program has changed is left exactly as it is.
+    refuseNewerStore(this.db);
     const statements = [
       `CREATE TABLE IF NOT EXISTS memories (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,0 +1,378 @@
+{
+  "page": "conversations",
+  "title": "Conversations",
+  "ownerTask": "t-2237",
+  "sourceSha256": "4d1da7c0e69dae72d592c81fa66590a978d554e299491d318a023487495ba02e",
+  "promises": [
+    {
+      "id": "conversations-001",
+      "promise": "A conversation is one agent talking in one place. Loom keeps one record for each, whatever the place, so a chat in loom, a Discord channel, a scheduled run and a handoff all look the same to every other part.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "conversationRecords"
+      }
+    },
+    {
+      "id": "conversations-002",
+      "promise": "One table Every conversation is one row.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "conversationRecords"
+      }
+    },
+    {
+      "id": "conversations-003",
+      "promise": "One per place An agent has one conversation per thread, channel or lane.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "conversationRecords"
+      }
+    },
+    {
+      "id": "conversations-004",
+      "promise": "One job at a time At most one job works in a conversation.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "conversationSingleJob"
+      }
+    },
+    {
+      "id": "conversations-005",
+      "promise": "A private chat in Comms between one person and one agent.",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "all",
+        "probes": [
+          {
+            "kind": "action",
+            "action": "conversationPrivatePair"
+          },
+          {
+            "kind": "action",
+            "action": "commsSend"
+          },
+          {
+            "kind": "action",
+            "action": "commsPrivacy"
+          }
+        ]
+      }
+    },
+    {
+      "id": "conversations-006",
+      "promise": "A channel or a direct message. A bot signed in to the server speaks for the agent.",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "discordConversations"
+      }
+    },
+    {
+      "id": "conversations-007",
+      "promise": "The same, in a Slack workspace.",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "slackConversations"
+      }
+    },
+    {
+      "id": "conversations-008",
+      "promise": "A trigger from Tempo drops an item in the agent's inbox, such as a lane that runs every night.",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationTempoDelivery"
+      }
+    },
+    {
+      "id": "conversations-009",
+      "promise": "A piece of work one agent hands to another. Its place is the parent job.",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "nativeHandoff"
+      }
+    },
+    {
+      "id": "conversations-010",
+      "promise": "Each thing said or done is a turn: a message, a reply, an action, a wake, a note or a refusal. Loom records who it came from, when, and how it went. A turn holds no words.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "conversationTurns"
+      }
+    },
+    {
+      "id": "conversations-011",
+      "promise": "When an agent finishes a stretch of work it writes a digest: a summary, what was decided, the tasks and projects it touched, and anything it needs from its owner.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "conversationDigest"
+      }
+    },
+    {
+      "id": "conversations-012",
+      "promise": "That need becomes a question in the inbox, addressed to a person, with what happens on each answer. The answer, who gave it and when are recorded on the same item, and loom adds a new item for the agent, with answer as its source, so the agent learns of it.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "privateConversationQuestion"
+      }
+    },
+    {
+      "id": "conversations-013",
+      "promise": "A task names the conversation it came from.tasks.source_kind, source_id",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationTaskSource"
+      }
+    },
+    {
+      "id": "conversations-014",
+      "promise": "An inbox item links to the conversation it came from. On a standalone FYI, Discuss opens a private chat with your default agent about that notice. Open it again to continue the same chat. A digest points to the question it raised.inbox.conversation · digests.inbox_item",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "all",
+        "probes": [
+          {
+            "kind": "action",
+            "action": "privateConversationQuestion"
+          },
+          {
+            "kind": "action",
+            "action": "inboxDiscussion"
+          },
+          {
+            "kind": "action",
+            "action": "conversationDigest"
+          }
+        ]
+      }
+    },
+    {
+      "id": "conversations-015",
+      "promise": "An approval records the conversation it was asked in.approvals.conversation",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationApprovalSource"
+      }
+    },
+    {
+      "id": "conversations-016",
+      "promise": "A trigger drops an item into the conversation's inbox, and a non-empty inbox starts the agent.inbox.source = trigger",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "scheduledWorker"
+      }
+    },
+    {
+      "id": "conversations-017",
+      "promise": "A thread keeps the pull requests it mentions and shows them as cards.thread_refs.ref",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationChangeCard"
+      }
+    },
+    {
+      "id": "conversations-018",
+      "promise": "A job works in one conversation, and a conversation points at the job working in it now.jobs.conversation · conversations.job",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "nativeProtocol"
+      }
+    },
+    {
+      "id": "conversations-019",
+      "promise": "Each incoming message goes into one conversation.bridge_incoming.conversation",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "bridgeMail"
+      }
+    },
+    {
+      "id": "conversations-020",
+      "promise": "A request for a secret records the conversation it was asked in.secret_requests.conversation",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationSecretSource"
+      }
+    },
+    {
+      "id": "conversations-021",
+      "promise": "A session leaves a short note for the next one, and Activity builds each day from them.in the agent's own files",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "sessionEpisode"
+      }
+    },
+    {
+      "id": "conversations-022",
+      "promise": "A conversation belongs to one agent, and optionally to a project or privately to one member.conversations.agent, project, member",
+      "source": "docs/how-it-works/site/conversations.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationLabels"
+      }
+    },
+    {
+      "id": "conversations-023",
+      "promise": "a Three labels. Each conversation carries its agent, its project if it has one, and a member when it is private to one person.",
+      "source": "docs/how-it-works/site/conversations.html#see-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationLabels"
+      }
+    },
+    {
+      "id": "conversations-024",
+      "promise": "b Who sees it. Project conversations are shared with the project. For a direct message from a nonmember or a group, only the receiving agent’s owners can read it.",
+      "source": "docs/how-it-works/site/conversations.html#see-h",
+      "probe": {
+        "kind": "action",
+        "action": "conversationVisibility"
+      }
+    },
+    {
+      "id": "conversations-025",
+      "promise": "c Private. Only the participating member can read their private thread with an agent. An approval card from that thread still reaches every household owner with the words on the card.",
+      "source": "docs/how-it-works/site/conversations.html#see-h",
+      "probe": {
+        "kind": "all",
+        "probes": [
+          {
+            "kind": "action",
+            "action": "commsPrivacy"
+          },
+          {
+            "kind": "action",
+            "action": "workVisibility"
+          }
+        ]
+      }
+    },
+    {
+      "id": "conversations-026",
+      "promise": "d Checked at the door. Loom applies this to callers from outside: a person, an agent, a machine, someone's own program. Loom's own parts read without asking.",
+      "source": "docs/how-it-works/site/conversations.html#see-h",
+      "probe": {
+        "kind": "all",
+        "probes": [
+          {
+            "kind": "action",
+            "action": "conversationCallers"
+          },
+          {
+            "kind": "action",
+            "action": "conversationVisibility"
+          }
+        ]
+      }
+    },
+    {
+      "id": "conversations-027",
+      "promise": "e Words. Message words are kept for the household's keep time, 14 days at most, then removed. They are encrypted where they are stored.",
+      "source": "docs/how-it-works/site/conversations.html#see-h",
+      "probe": {
+        "kind": "all",
+        "probes": [
+          {
+            "kind": "action",
+            "action": "conversationRetention"
+          },
+          {
+            "kind": "action",
+            "action": "conversationShortRetention"
+          }
+        ]
+      }
+    },
+    {
+      "id": "conversations-028",
+      "promise": "The private thread displays the person message and agent reply.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "ui",
+        "app": "Comms",
+        "contains": [
+          "Please compare replacement pumps",
+          "Three fit. The quiet model"
+        ]
+      }
+    },
+    {
+      "id": "conversations-029",
+      "promise": "A question appears inline with Allow and Deny.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "ui",
+        "app": "Comms",
+        "contains": [
+          "Spend up to 180",
+          "Allow",
+          "Deny"
+        ]
+      }
+    },
+    {
+      "id": "conversations-030",
+      "promise": "Work made in the conversation is listed.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "ui",
+        "app": "Comms",
+        "contains": [
+          "Made here",
+          "Compare garden pumps",
+          "Order the selected pump"
+        ]
+      }
+    },
+    {
+      "id": "conversations-031",
+      "promise": "Sending in Comms persists the message after reload and creates one Inbox delivery item.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "commsSend"
+      }
+    },
+    {
+      "id": "conversations-032",
+      "promise": "A question answered in Inbox becomes answered inline in Comms.",
+      "source": "docs/how-it-works/site/conversations.html",
+      "probe": {
+        "kind": "action",
+        "action": "commsAnswer"
+      }
+    }
+  ],
+  "modelTables": [
+    "conversations",
+    "conversation_people",
+    "turns",
+    "inbox",
+    "digests",
+    "digest_items",
+    "threads",
+    "messages",
+    "thread_refs",
+    "agent_status",
+    "conversation_days",
+    "findings",
+    "deleted_threads"
+  ]
+}

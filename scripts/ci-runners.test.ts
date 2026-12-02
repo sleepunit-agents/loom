@@ -10,7 +10,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 export const TRUSTED_RUNS_ON =
-  "${{ vars.LOOM_SELF_HOSTED_RUNNERS == 'on' && matrix.shard != 3 && matrix.shard != 4 && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"loom\"]') || 'ubuntu-latest' }}";
+  "${{ vars.LOOM_SELF_HOSTED_RUNNERS == 'on' && github.base_ref != 'next' && matrix.shard != 2 && matrix.shard != 3 && matrix.shard != 4 && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"loom\"]') || 'ubuntu-latest' }}";
 
 // GitHub's own images by name: a self-hosted runner can carry any label, even ubuntu-lab.
 const HOSTED = /^(ubuntu-(latest|2\d\.04)(-arm)?|windows-(latest|20\d\d)|macos-(latest|\d+))$/;
@@ -105,31 +105,4 @@ describe('CI runner fork safety', () => {
     expect(checkWorkflow('x.yml', wf("    runs-on: ubuntu-latest\n  u:\n    runs-on: 'ubuntu-24.04'\n"))).toEqual([]);
     expect(checkWorkflow('x.yml', wf(`    runs-on: ${TRUSTED_RUNS_ON}\n`, 'on:\n  push:\n    branches: [main]\n  pull_request:\n  merge_group:\n'))).toEqual([]);
   });
-});
-
-it('People browser evidence runs only in the hosted after job, never in the general CI suite',()=>{
-  const workflow=readFileSync(resolve(__dirname,'../.github/workflows/app-kit-evidence.yml'),'utf8');
-  expect(workflow).toContain('runs-on: ubuntu-latest');expect(workflow).not.toContain('TRUSTED_RUNS_ON');
-  expect(workflow).toContain("if: matrix.version == 'after'\n        env:\n          LOOM_PEOPLE_EVIDENCE: '1'");
-  expect(readFileSync(resolve(__dirname,'../.github/workflows/ci.yml'),'utf8')).not.toContain('LOOM_PEOPLE_EVIDENCE');
-  const test=readFileSync(resolve(__dirname,'../src/ui/mind-people-app.integration.test.ts'),'utf8');
-  expect(test).toContain("process.env.LOOM_PEOPLE_EVIDENCE==='1'");expect(test).toContain("process.env.RUNNER_ENVIRONMENT==='self-hosted'");
-});
-
-it('Projects browser evidence is hosted and opt-in only',()=>{
- const workflow=readFileSync(resolve(__dirname,'../.github/workflows/app-kit-evidence.yml'),'utf8');
- expect(workflow).toContain('runs-on: ubuntu-latest');
- expect(workflow).toContain("if: matrix.version == 'after'\n        env:\n          LOOM_PROJECTS_EVIDENCE: '1'");
- expect(readFileSync(resolve(__dirname,'../.github/workflows/ci.yml'),'utf8')).not.toContain('LOOM_PROJECTS_EVIDENCE');
- const test=readFileSync(resolve(__dirname,'../src/ui/mind-projects-app.integration.test.ts'),'utf8');
- expect(test).toContain("!!process.env.CI&&process.env.LOOM_PROJECTS_EVIDENCE==='1'");expect(test).toContain("process.env.RUNNER_ENVIRONMENT==='self-hosted'");
-});
-
-it('Activity browser evidence is hosted and opt-in only',()=>{
- const workflow=readFileSync(resolve(__dirname,'../.github/workflows/app-kit-evidence.yml'),'utf8');
- expect(workflow).toContain('runs-on: ubuntu-latest');
- expect(workflow).toContain("if: matrix.version == 'after'\n        env:\n          LOOM_ACTIVITY_EVIDENCE: '1'");
- expect(readFileSync(resolve(__dirname,'../.github/workflows/ci.yml'),'utf8')).not.toContain('LOOM_ACTIVITY_EVIDENCE');
- const test=readFileSync(resolve(__dirname,'../src/ui/mind-activity-app.integration.test.ts'),'utf8');
- expect(test).toContain("!!process.env.CI&&process.env.LOOM_ACTIVITY_EVIDENCE==='1'");expect(test).toContain("process.env.RUNNER_ENVIRONMENT==='self-hosted'");
 });

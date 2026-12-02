@@ -1,0 +1,182 @@
+{
+  "page": "machines",
+  "title": "Machines and jobs",
+  "ownerTask": "t-2241",
+  "sourceSha256": "7eddc9a88f7ae59708889fb7b76452d3d67519409f1b23bd202f6beac4bdb9e7",
+  "promises": [
+    {
+      "id": "machines-001",
+      "promise": "Where agents run and what they are running. There are always two programs: loom and a worker. A worker runs agents' bodies and builds, on the same machine as loom or on another. Nothing runs inside loom itself.",
+      "source": "docs/how-it-works/site/machines.html"
+    },
+    {
+      "id": "machines-002",
+      "promise": "Records each machine with a worker, who owns it and which agents may run there.",
+      "source": "docs/how-it-works/site/machines.html",
+      "probe": {
+        "kind": "action",
+        "action": "machineRoster"
+      }
+    },
+    {
+      "id": "machines-003",
+      "promise": "Starts a job when an agent's inbox has something waiting.",
+      "source": "docs/how-it-works/site/machines.html",
+      "probe": {
+        "kind": "action",
+        "action": "scheduledWorker"
+      }
+    },
+    {
+      "id": "machines-004",
+      "promise": "Retries a job that fails to start, up to three times.",
+      "source": "docs/how-it-works/site/machines.html",
+      "probe": {
+        "kind": "action",
+        "action": "workerRetries"
+      }
+    },
+    {
+      "id": "machines-005",
+      "promise": "Shows each agent's current jobs on its card on Home.",
+      "source": "docs/how-it-works/site/machines.html",
+      "probe": {
+        "kind": "action",
+        "action": "homeJobs"
+      }
+    },
+    {
+      "id": "machines-006",
+      "promise": "The agent it runs, the project it is for, and a member when the work is private.",
+      "source": "docs/how-it-works/site/machines.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "jobLabels"
+      }
+    },
+    {
+      "id": "machines-007",
+      "promise": "A job works in one conversation and takes that agent's inbox items there.",
+      "source": "docs/how-it-works/site/machines.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "scheduledWorker"
+      }
+    },
+    {
+      "id": "machines-008",
+      "promise": "A non-empty inbox starts a job. Triggers are one of the things that fill it.",
+      "source": "docs/how-it-works/site/machines.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "scheduledWorker"
+      }
+    },
+    {
+      "id": "machines-009",
+      "promise": "An agent's body carries a token, and one can belong to a single job.",
+      "source": "docs/how-it-works/site/machines.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "installedSecretHolder"
+      }
+    },
+    {
+      "id": "machines-010",
+      "promise": "A grant can be for one job only, and each use names the job.",
+      "source": "docs/how-it-works/site/machines.html#con-h",
+      "probe": {
+        "kind": "action",
+        "action": "installedSecretHolder"
+      }
+    },
+    {
+      "id": "machines-011",
+      "promise": "A job is one run of an agent's body on a box. It is queued, picked up by a worker, runs, and ends done or failed. It can also be stopped or lost.",
+      "source": "docs/how-it-works/site/machines.html#how-h",
+      "probe": {
+        "kind": "action",
+        "action": "jobOutcomes"
+      }
+    },
+    {
+      "id": "machines-012",
+      "promise": "A job that fails to start is tried again, up to three times. Each retry is a new job that points back at the one before.",
+      "source": "docs/how-it-works/site/machines.html#how-h",
+      "probe": {
+        "kind": "action",
+        "action": "workerRetries"
+      }
+    },
+    {
+      "id": "machines-013",
+      "promise": "A box is a machine with a worker on it. A member owns it. A worker can share a machine with loom or sit on another one. Facts such as gpu:5090 match work to a machine.",
+      "source": "docs/how-it-works/site/machines.html#how-h",
+      "probe": {
+        "kind": "action",
+        "action": "machinePlacement"
+      }
+    },
+    {
+      "id": "machines-014",
+      "promise": "Each agent has run settings. The first preferred machine that is up is used. Settings also say how the agent treats each outside person and which tools its body is not given. How a house is defined and built is on the Houses page.",
+      "source": "docs/how-it-works/site/machines.html#how-h",
+      "probe": {
+        "kind": "action",
+        "action": "machinePlacement"
+      }
+    },
+    {
+      "id": "machines-015",
+      "promise": "a Jobs. A job carries its agent, the project it is for, and a member when the work is private.",
+      "source": "docs/how-it-works/site/machines.html#see-h",
+      "probe": {
+        "kind": "action",
+        "action": "jobLabels"
+      }
+    },
+    {
+      "id": "machines-016",
+      "promise": "b Who sees it. Members see jobs in their projects and jobs of agents they own. For another member’s private job on their machine, a household owner sees the agent, machine, state, times and digest summary. The conversation, title, brief and log stay private.",
+      "source": "docs/how-it-works/site/machines.html#see-h",
+      "probe": {
+        "kind": "action",
+        "action": "jobLabels"
+      }
+    },
+    {
+      "id": "machines-017",
+      "promise": "c Boxes. A box belongs to the member who owns it, and lists the agents allowed to run there.",
+      "source": "docs/how-it-works/site/machines.html#see-h",
+      "probe": {
+        "kind": "action",
+        "action": "machineRoster"
+      }
+    },
+    {
+      "id": "machines-018",
+      "promise": "d Checked at the door. Loom applies this to callers from outside: a person, an agent, a machine, someone's own program. Loom's own parts read without asking.",
+      "source": "docs/how-it-works/site/machines.html#see-h",
+      "probe": {
+        "kind": "action",
+        "action": "jobLabels"
+      }
+    }
+  ],
+  "modelTables": [
+    "boxes",
+    "box_agents",
+    "box_facts",
+    "box_readings",
+    "box_alert_settings",
+    "jobs",
+    "job_needs",
+    "job_usage",
+    "agent_run_settings",
+    "agent_boxes",
+    "agent_house_secrets",
+    "agent_house_ports",
+    "agent_people",
+    "agent_denied_tools"
+  ]
+}

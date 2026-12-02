@@ -1,0 +1,50 @@
+name: Rebuild walkthrough
+on:
+  # LOOM_BROWSER_TESTS gates this walkthrough from both entry points, a manual run and CI's call. The advisory
+  # nightly (browser-nightly.yml) is separate: it never blocks a merge.
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+# The caller owns cancellation; the reusable job takes no second concurrency lock.
+jobs:
+  walkthrough:
+    if: vars.LOOM_BROWSER_TESTS == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+      - name: Check that page evidence survives regeneration
+        run: |
+          nice -n 19 python3 scripts/rebuild-checklists.test.py
+          nice -n 19 python3 scripts/rebuild-checklists.py --check
+      - name: Build the actual program
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+        run: |
+          nice -n 19 npm ci --no-audit --no-fund
+          nice -n 19 npm run build
+          npx playwright-core install --with-deps chromium
+      - name: Cache embedding model
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/loom/fastembed
+          key: loom-embedding-model-fast-bge-small-en-v1.5-v1
+      # The desktop walkthrough and its evidence suites went with the desktop page (#2384, t-2428); the browser
+      # suites now are the boards page's (src/ui/**/*.integration.test.ts, the vitest "browser" project). A run
+      # where every test skipped (no Chrome found, say) would pass vitest, so the report must show passes and no failure.
+      - name: The boards page in a real browser
+        env:
+          TZ: America/Chicago
+          LOOM_BROWSER_TESTS: 'on'
+        run: |
+          set -euo pipefail
+          export LOOM_TEST_CHROME="$(node --input-type=module -e 'import {chromium} from "playwright-core"; console.log(chromium.executablePath())')"
+          test -x "$LOOM_TEST_CHROME"
+          report="$RUNNER_TEMP/browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          test ! -e "$report"
+          nice -n 19 npx vitest run --project browser --reporter=default --reporter=json --outputFile.json="$report"
+          node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(`browser project: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`);if(!r.success||r.numFailedTests||!r.numPassedTests)process.exit(1)' "$report"

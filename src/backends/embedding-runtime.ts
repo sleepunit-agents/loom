@@ -10,7 +10,7 @@
  * SyntaxError at import time.
  *
  * So the ~200 lines loom actually used are inlined here, depending directly on
- * `onnxruntime-node`, `@anush008/tokenizers` and `tar@^7`. Dropped along the
+ * `onnxruntime-node`, `@anush008/tokenizers` and `tar` (8 since 2026-12). Dropped along the
  * way: `progress` (loom always passed showDownloadProgress: false) and
  * `@huggingface/hub` (only the unused sparse/SPLADE path needed it).
  *

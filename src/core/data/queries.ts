@@ -1,10 +1,14 @@
 import type Database from 'better-sqlite3';
+import { taskReadiness } from './task-readiness.js';
+import { projectLifecycle, taskShelved } from './project-in-use.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, createTableRelationsHelpers, getOperators, getTableColumns, getTableName, is, Relations, type AnyColumn, SQL, sql } from 'drizzle-orm';
-import type { AnySQLiteTable } from 'drizzle-orm/sqlite-core';
+import { type AnySQLiteTable } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { buildSchema } from 'drizzle-graphql';
-import { GraphQLError, GraphQLInt, GraphQLNonNull, GraphQLSkipDirective, GraphQLIncludeDirective, getDirectiveValues, getNamedType, isObjectType, Kind, type GraphQLResolveInfo, type SelectionSetNode } from 'graphql/index.js';
+import { GraphQLError, GraphQLSchema, GraphQLObjectType, GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLString, GraphQLNonNull, GraphQLSkipDirective, GraphQLIncludeDirective, getDirectiveValues, getNamedType, isObjectType, isInputObjectType, Kind, type GraphQLFieldConfigMap, type GraphQLResolveInfo, type SelectionSetNode } from 'graphql/index.js';
+import type { Viewer } from '../../policy.js';
+import { dataValue } from './subscriptions.js';
 import { schema, tables, taskComments } from './schema.js';
 
 type TableName = keyof typeof tables;
@@ -38,8 +42,11 @@ export function dataQueries(client: Database.Database, options: {
   tables: readonly TableName[];
   visibility: QueryVisibility;
   relationsDepthLimit?: number;
+  readyForAgent?: string;
+  fields?: GraphQLFieldConfigMap<unknown, {viewer:Viewer}>;
 }) {
   if (!options.tables.length) throw new Error('Select at least one query table');
+  const readyForAgent=options.readyForAgent;
   const depth = options.relationsDepthLimit ?? 2;
   if (!Number.isInteger(depth) || depth < 0 || depth > 3) throw new Error('Query relation depth must be between 0 and 3');
   const selected = new Set(options.tables);
@@ -68,21 +75,37 @@ export function dataQueries(client: Database.Database, options: {
       Object.entries(value.config(createTableRelationsHelpers(value.table))).map(([key, relation]) => [key, names.get(getTableName(relation.referencedTable))!]),
     ));
   }
-  function constrain(name: TableName, input: ReadConfig | true, sets = querySelection.getStore()?.fieldNodes.flatMap(node => node.selectionSet ? [node.selectionSet] : []) ?? []): ReadConfig {
+
+  function constrain(name: TableName, input: ReadConfig | true, sets = querySelection.getStore()?.fieldNodes.flatMap(node => node.selectionSet ? [node.selectionSet] : []) ?? [], root = true): ReadConfig {
     const config = input === true ? {} : input;
     const predicate = visibility[name]!;
     const fieldsSelected = selectedFields(sets, querySelection.getStore()!);
     return {
       ...config,
-      ...(name === 'tasks' && selected.has('taskComments') && fieldsSelected.has('commentCount') ? {
+      ...(name === 'projects' && fieldsSelected.has('lifecycle') ? {
+        extras: (fields:Fields) => ({lifecycle:projectLifecycle(fields).as('project_lifecycle')}),
+      } : {}),
+      ...(name === 'triggers' && fieldsSelected.has('hasProgram') ? {
+        extras: (fields:Fields) => ({hasProgram:sql`${fields.program} is not null`.mapWith(Boolean).as('data_has_program')}),
+      } : {}),
+      ...(name === 'tasks' && (fieldsSelected.has('isReady') || fieldsSelected.has('isShelved') || selected.has('taskComments') && fieldsSelected.has('commentCount')) ? {
         extras: (fields: Fields) => {
-          const allowed = visibility.taskComments!(getTableColumns(taskComments));
-          if (!is(allowed, SQL)) throw new Error('SQL visibility required for taskComments');
-          // Defer rendering past Drizzle's alias rewrite, as with row policies.
-          // The parent fields are already aliased; the count's inner tables
-          // and policy subqueries must retain their own column identities.
-          const count = sql`(select count(*) from ${taskComments} where ${taskComments.task} = ${fields.id} and ${allowed})`;
-          return { commentCount: sql`${{ getSQL: () => count }}`.mapWith(Number).as('data_comment_count') };
+          const extras: Record<string, SQL.Aliased> = {};
+          if (fieldsSelected.has('isReady')) {
+            const ready = taskReadiness(fields,readyForAgent);
+            extras.isReady = sql`${{ getSQL: () => ready }}`.mapWith(Boolean).as('data_is_ready');
+          }
+          if (fieldsSelected.has('isShelved')) {
+            const shelved = taskShelved({ status: fields.status, project: fields.project });
+            extras.isShelved = sql`${{ getSQL: () => shelved }}`.mapWith(Boolean).as('data_is_shelved');
+          }
+          if (selected.has('taskComments') && fieldsSelected.has('commentCount')) {
+            const allowed = visibility.taskComments!(getTableColumns(taskComments));
+            if (!is(allowed, SQL)) throw new Error('SQL visibility required for taskComments');
+            const count = sql`(select count(*) from ${taskComments} where ${taskComments.task} = ${fields.id} and ${allowed})`;
+            extras.commentCount = sql`${{ getSQL: () => count }}`.mapWith(Number).as('data_comment_count');
+          }
+          return extras;
         },
       } : {}),
       where: (fields: Fields, operators: ReturnType<typeof getOperators>) => {
@@ -95,13 +118,17 @@ export function dataQueries(client: Database.Database, options: {
         // this relation alias, including unrelated columns inside subqueries.
         // A SQLWrapper defers rendering past that rewrite. fields are already
         // aliased by the relational builder; inner subquery tables stay intact.
-        return and(sql`${{ getSQL: () => allowed }}`, requested);
+        // Readiness is a property of the visible task, not of the subset of
+        // blockers the caller can read. Never return hidden blocker rows/IDs.
+        const ready = root && name === 'tasks' && querySelection.getStore()?.fieldName === 'readyTasks'
+          ? taskReadiness(fields,readyForAgent) : undefined;
+        return and(sql`${{ getSQL: () => allowed }}`, ready ? sql`${{ getSQL: () => ready }}` : undefined, requested);
       },
       with: config.with && Object.fromEntries(Object.entries(config.with).map(([key, nested]) => {
         if (!nested) return [key, nested];
         const target = relations.get(name)?.[key];
         if (!target) throw new Error(`Unknown query relation: ${name}.${key}`);
-        return [key, constrain(target, nested, fieldsSelected.get(key) ?? [])];
+        return [key, constrain(target, nested, fieldsSelected.get(key) ?? [], false)];
       })),
     };
   }
@@ -121,11 +148,56 @@ export function dataQueries(client: Database.Database, options: {
   const generated = buildSchema(db, { mutations: false, relationsDepthLimit: depth }).schema;
   // Relation output types are distinct generated objects. Walk their actual
   // edges rather than guessing type names or defining a second task shape.
+  // A trigger's ordinary read rule is wider than its program's. Hide private values from predicates
+  // and ordering as well as from every relation projection. tempoProgram checks their narrower rule.
+  const programColumns = ['program', 'readStateFrom', 'programState', 'programPeriod'];
+  // A pending placement diagnosis belongs to dispatch. Only jobHistory projects its terminal outcome.
+  for (const [prefix, columns] of [['Triggers', programColumns], ['Jobs', ['signInBlocked']]] as const) {
+    for (const suffix of ['OrderBy', 'Filters', 'FiltersOr']) {
+      const type = generated.getType(prefix + suffix);
+      if (isInputObjectType(type)) for (const column of columns) delete type.getFields()[column];
+    }
+  }
   const visited = new Set<object>();
   function addCounts(name: TableName, output: ReturnType<typeof getNamedType>) {
     if (!output || !isObjectType(output) || visited.has(output)) return;
     visited.add(output);
     const fields = output.getFields();
+    if (name === 'jobs') delete fields.signInBlocked;
+    if (name === 'triggers') for (const key of programColumns) delete fields[key];
+    // drizzle-graphql returns SQLite JSON arrays intact but declares them as scalar strings.
+    if (name === 'triggers' || name === 'jobs' || name === 'agentRunSettings' || name === 'boxes') {
+      for (const key of name === 'triggers' ? ['needs', 'prefers'] : name === 'boxes' ? ['readers'] : ['prefers']) {
+        fields[key].type = new GraphQLList(new GraphQLNonNull(GraphQLString));
+      }
+    }
+    if (name === 'boxReadings') {
+      fields.lastLines.type = dataValue;
+      // drizzle-graphql may stringify SQLite JSON objects before field resolution.
+      fields.lastLines.resolve = row => typeof row.lastLines === 'string' ? JSON.parse(row.lastLines) : row.lastLines;
+    }
+    if (name === 'projects') fields.lifecycle = {
+      name:'lifecycle', type:new GraphQLNonNull(GraphQLString), args:[],
+      description:'Whether the project is active, retired or removed.',
+      resolve:row=>row.lifecycle, extensions:{},astNode:undefined,deprecationReason:undefined,
+    };
+    if (name === 'triggers') fields.hasProgram = {
+      name:'hasProgram',type:new GraphQLNonNull(GraphQLBoolean),args:[],
+      description:'Whether this trigger runs a household program.',
+      resolve:row=>row.hasProgram, extensions:{},astNode:undefined,deprecationReason:undefined,
+    };
+    if (name === 'tasks') fields.isReady = {
+      name: 'isReady', type: new GraphQLNonNull(GraphQLBoolean), args: [],
+      description: 'Open non-epic task with no unclosed blocker, computed in this SQL statement.',
+      resolve: row => row.isReady,
+      extensions: {}, astNode: undefined, deprecationReason: undefined,
+    };
+    if (name === 'tasks') fields.isShelved = {
+      name: 'isShelved', type: new GraphQLNonNull(GraphQLBoolean), args: [],
+      description: 'Unfinished task of a retired project: kept as it is, and not work until the project is revived. Computed in this SQL statement.',
+      resolve: row => row.isShelved,
+      extensions: {}, astNode: undefined, deprecationReason: undefined,
+    };
     if (name === 'tasks' && selected.has('taskComments')) fields.commentCount = {
       name: 'commentCount', type: new GraphQLNonNull(GraphQLInt), args: [],
       description: 'Number of visible comments on this task, counted in the same SQL statement.',
@@ -139,14 +211,28 @@ export function dataQueries(client: Database.Database, options: {
   for (const name of selected) for (const key of [name, `${name}Single`]) {
     addCounts(name, getNamedType(generated.getQueryType()!.getFields()[key].type));
   }
-  for (const field of Object.values(generated.getQueryType()!.getFields())) {
+  const rootFields = generated.getQueryType()!.getFields();
+  // Reuse the generator's Tasks shape and arguments; this is another SQL
+  // selection of the same table, not a separately maintained row definition.
+  if (selected.has('tasks')) rootFields.readyTasks = { ...rootFields.tasks, name: 'readyTasks',
+    description: 'Visible open non-epic tasks with no unclosed blocker, none of them shelved, filtered in SQL before pagination.' };
+  for (const field of Object.values(rootFields)) {
     const resolve = field.resolve!;
     field.resolve = (source, args, context, info) => {
       rejectRelationAliases(info);
       return querySelection.run(info, () => resolve(source, args, context, info));
     };
   }
-  return generated;
+  // The generated schema belongs to this caller and has not escaped. Attach custom
+  // resolvers after wrapping the generated table reads, then register their types
+  // together with the JSON scalar in one traversal of the finished schema.
+  const fields = options.fields ?? {};
+  const extended = Object.keys(fields).length > 0;
+  if (extended) {
+    const extension = new GraphQLObjectType({name:'QueryExtensions',fields});
+    Object.assign(rootFields,extension.getFields());
+  }
+  return extended || selected.has('boxReadings') ? new GraphQLSchema(generated.toConfig()) : generated;
 }
 
 /** Merge field selections by schema field name: scalar aliases, directives
@@ -196,4 +282,13 @@ function rejectRelationAliases(info: GraphQLResolveInfo) {
     }
   }
   for (const node of info.fieldNodes) check(node.selectionSet);
+}
+
+/** Selected schema field names, respecting aliases, fragments and directives.
+ * Custom display projections share the generated reader's selection walker.
+ */
+export function selectedQueryFields(info: GraphQLResolveInfo, path: readonly string[] = []) {
+  let sets = info.fieldNodes.flatMap(node => node.selectionSet ? [node.selectionSet] : []);
+  for (const name of path) sets = selectedFields(sets, info).get(name) ?? [];
+  return new Set(selectedFields(sets, info).keys());
 }

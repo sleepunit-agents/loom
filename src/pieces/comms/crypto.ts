@@ -1,13 +1,12 @@
-/** Only the age library: no program, plaintext cache, or logged crypto error. */
+/** Only the age library: no program, plaintext cache, or logged crypto error.
+ * The key is a file in the home, in clear, that only this OS user can read (docs/accepted-tradeoffs.md,
+ * "Root keys are readable on disk by their own process"). */
 import { Encrypter, Decrypter, generateX25519Identity, identityToRecipient } from 'age-encryption';
 import { constants, closeSync, fstatSync, openSync, readFileSync, writeFileSync, fsyncSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHmac } from 'node:crypto';
-export interface WordsKey {
- seal(words: string): Promise<Buffer>;
- open(blob: Uint8Array): Promise<string>;
- hash(words: string): string;
-}
+import type { WordsKey } from '../../core/conversations/words.js';
+export type { WordsKey } from '../../core/conversations/words.js';
 export function readKey(path: string): string {
  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
  try {

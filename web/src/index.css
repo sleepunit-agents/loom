@@ -1,3 +1,7 @@
+/* The order of the cascade's layers, said before any of them is opened. A layer's place is fixed where it is first
+   named, and the build puts the kit's sheets ahead of the app's: without this line `components` came first and so
+   lowest, under the reset in `base`, and a bare select in a page kept no padding or corners (2026-11-19). */
+@layer properties, theme, base, components, utilities;
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -32,7 +36,6 @@
 @import "@/styles/cojeev/input.css";
 @import "@/styles/cojeev/dialog.css";
 @import "@/styles/cojeev/alert-dialog.css";
-@import "@/styles/cojeev/toast.css";
 @import "@/styles/cojeev/code-block.css";
 @import "@/styles/cojeev/item-adornment.css";
 @import "@/styles/cojeev/empty.css";
@@ -61,9 +64,24 @@
 @import "@/styles/cojeev/toggle.css";
 @import "@/styles/cojeev/toggle-group.css";
 @import "@/styles/cojeev/alert.css";
-@import "@/styles/cojeev/dropdown-menu.css";
 /* The looks (Neon Noir, Low Light, Daylight): Neon's structure and each look's tokens. */
 @import "@/looks/looks.css";
+
+/* Human-readable labels can grow across lines in both the shell and app views. */
+.loom-wrap-label, .desk-need-open b, .loom-choice-trigger > span, .loom-side-fold__what,
+.loom-sheet-bar > span, .loom-pbar__name h1, .loom-pbar__title,
+.v-nav__label, .v-icon-studio__name code,
+.v-select.-block > span:first-child > :is([data-value],span:not(.v-disk)),
+.loom-kit-title, .loom-kit-meta, .loom-split__title, .loom-split__folder-name,
+.loom-lapp__nm, .loom-lapp__sub, .desk-home-talk-title, .desk-solo-about,
+.desk-comms-name, .next-strip > button.next-strip-title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.loom-choice-trigger, .v-select.-block { height:auto; min-height:var(--ctl-lg,40px); }
 
 @theme inline {
     --font-heading: var(--font-sans);
@@ -169,7 +187,7 @@
 @media (hover: none), (pointer: coarse) {
   .v-dock:not([data-variant="rail"]) [data-part="lane"] [data-part="label"] { transform: none !important; }
 }
-/* The launcher (sheets.tsx: Places and More): a phone's home screen, its tiles in the dock's colours, in turn. */
+/* The launcher (shell/launcher.tsx: All apps): a phone's home screen, its tiles in the dock's colours, in turn. */
 /* The ink on an app's colour is the palette's on-accent (dark, in both modes), as the dock's: light text on a pastel tile in dark
    mode read at 1.6:1. */
 .loom-launch-tile { color: var(--v-on-accent); }
@@ -316,27 +334,6 @@ main[data-pending]::before { content: ''; position: fixed; inset: 0 0 auto; heig
 /* How much terrain the contour field shows: 1 is 000h's (three big hills to a screen); more is further out. */
 .loom-ground { --field-zoom: 2.2; }
 
-/* A prose block's markdown (markdown.tsx): headings come two levels down (h3 is a body's #), lists with their marks,
-   code on beige, tables ruled; spaced for reading, at the page's width. */
-.loom-prose { line-height: 1.65; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
-/* A long line of code scrolls inside its box; a table too: neither pushes a phone's page wider (2026-11-03 catalogue). */
-.loom-prose table { display: block; max-width: 100%; overflow-x: auto; }
-.loom-prose > * + * { margin-top: .8em; }
-.loom-prose :is(h3, h4, h5, h6) { font-family: var(--font-display); font-weight: 600; line-height: 1.25; margin-top: 1.4em; }
-.loom-prose > :first-child { margin-top: 0; }
-.loom-prose h3 { font-size: 1.5rem; } .loom-prose h4 { font-size: 1.2rem; } .loom-prose :is(h5, h6) { font-size: 1rem; }
-.loom-prose :is(ul, ol) { padding-inline-start: 1.4em; } .loom-prose ul { list-style: disc; } .loom-prose ol { list-style: decimal; }
-.loom-prose li + li { margin-top: .3em; } .loom-prose li::marker { color: var(--v-text-2); }
-.loom-prose a { text-decoration: underline; text-underline-offset: 3px; }
-.loom-prose code { font-family: var(--font-mono, ui-monospace, monospace); font-size: .88em; background: var(--v-beige); border-radius: 6px; padding: .1em .35em; }
-.loom-prose pre { background: var(--v-beige); border-radius: var(--loom-r-soft); padding: 14px 16px; overflow-x: auto; }
-.loom-prose pre code { background: none; padding: 0; }
-.loom-prose blockquote { border-inline-start: 3px solid var(--v-border); padding-inline-start: 1em; color: var(--v-text-2); }
-.loom-prose hr { border: 0; border-top: 1px solid var(--v-border); }
-.loom-prose table { width: 100%; border-collapse: collapse; font-size: .92em; display: block; overflow-x: auto; }
-.loom-prose :is(th, td) { text-align: start; padding: 6px 10px; border-bottom: 1px solid var(--v-border); }
-.loom-prose th { font-weight: 600; }
-
 /* A profile (profile.tsx): 000h's profile card, rebuilt around loom's data. A cover in their colour (an agent's own
    mark colour through --cover) with three signature shapes drifting on it, and the avatar sitting over its edge. */
 .loom-profile__cover { position: relative; height: 132px; overflow: hidden; background: var(--cover, var(--v-blue)); }
@@ -379,11 +376,13 @@ main[data-pending]::before { content: ''; position: fixed; inset: 0 0 auto; heig
 @media (display-mode: standalone) { html { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))); } }
 html.loom-ios-app { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))); }
 
-/* Toasts on a phone (toasts.tsx; Jonathan, 2026-11-03: one covered the whole screen): a strip at the top centre, under
-   the status bar and clear of the dock; a desktop keeps toast.css's bottom right. toast.css's .v-toaster sits in
-   @layer cojeev-states, which comes after Tailwind's utilities, so a utility class can't move it: its bottom and right
-   won over max-lg:bottom-auto and max-lg:right-auto, and a viewport with a top and a bottom stretched the toast to the
-   screen's height. This rule is unlayered, so it wins. */
+/* Toasts stay clear of the dock. Desktop's dock reserves 104px; a notice
+   under the pointer can stay open, so expiry cannot be relied on to unblock
+   its keys. Phone notices remain at the top, below the safe area. Unlayered
+   placement wins over the component registry's toast defaults. */
+@media (width >= 64rem) {
+  :root:has(.loom-desk .loom-dock-bar) .v-toaster[data-slot="toast-viewport"] { bottom: calc(104px + var(--s-6) + env(safe-area-inset-bottom)); }
+}
 @media (width < 64rem) {
   .v-toaster[data-slot="toast-viewport"] { top: calc(env(safe-area-inset-top) + 12px); bottom: auto; left: 0; right: 0; margin-inline: auto; }
 }
@@ -575,7 +574,7 @@ img { -webkit-user-drag: none; }
 .loom-side-fold > summary::before { content: "›"; flex: none; display: inline-block; width: 10px; color: var(--v-text-3); transition: rotate .15s; }
 .loom-side-fold[open] > summary::before { rotate: 90deg; }
 .loom-side-fold__name { flex: none; font-weight: 600; }
-.loom-side-fold__what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--v-text-3); }
+.loom-side-fold__what { font-size: 13px; color: var(--v-text-3); }
 .loom-side-fold > .loom-side-col { padding: 0 8px 8px; }
 @media (prefers-reduced-motion: reduce) { .loom-side-fold > summary::before { transition: none; } }
 

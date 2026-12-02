@@ -1,33 +1,41 @@
-import type { LiveRecord } from '../../data';
-export interface Task extends LiveRecord {
-  title: string; type: string; status: 'open' | 'in_progress' | 'closed'; priority: number;
-  ready?: boolean; blocked?: boolean; assignee?: string; project?: string; parent?: string; dependsOn: string[];
-  goal?: string; why?: string; doneWhen?: string; description?: string; ask?: string; ifYes?: string; ifNo?: string;
-  createdAt: string; closedAt?: string; closeReason?: string; source?: string;
-  comments: { actor: string; at: string; text: string }[];
+/** A ticket as the household's task reads return it, and the commands a member's page sends about one: types only.
+ * The boards page's ticket bricks (boards/bricks-ticket*.tsx) and data/task-command.ts read these. */
+import type { changes } from '../../../../src/core/data/schema';
+import type { ReviewRound } from '../change-view/model';
+
+/** Field projection accepted from the shared query client; no runtime schema or record adapter. */
+export interface SharedTask {
+  id: string; title: string; type: 'task' | 'bug' | 'feature' | 'epic';
+  status: 'open' | 'in_progress' | 'closed'; priority: number; position: number;
+  ownerKind: 'member' | 'agent' | 'household'; owner: string | null; project: string | null;
+  assigneeKind: 'member' | 'agent' | null; assignee: string | null;
+  goal: string; why: string; doneWhen: string; description: string;
+  ask: string | null; ifYes: string | null; ifNo: string | null; closeReason: string | null;
+  sourceKind: string | null; sourceId: string | null;
+  /** Unfinished, in a retired project: shown under its project marked shelved, and counted nowhere as open work. */
+  isShelved?: boolean;
+  createdAt?: string; createdBy?: string; closedAt?: string | null;
 }
-export interface TaskAnswer { result: { ok: boolean; errors?: string[]; warnings?: string[]; id?: string; entries?: Task[]; task?: Task } }
-export const plainFields = ['title', 'goal', 'why', 'doneWhen', 'description', 'ask', 'ifYes', 'ifNo'] as const;
-export const fieldLabel = { title: 'Title', goal: 'Goal', why: 'Why', doneWhen: 'Done when', description: 'Description', ask: 'Question for Jonathan', ifYes: 'If yes', ifNo: 'If no' };
-export function inFolder(task: Task, folder: string): boolean {
-  if (folder === 'closed') return task.status === 'closed';
-  if (task.status === 'closed') return false;
-  if (folder === 'ready') return task.ready === true;
-  if (folder === 'progress') return task.status === 'in_progress';
-  if (folder === 'jonathan') return task.assignee === 'jonathan';
-  if (folder.startsWith('project:')) return task.project === folder.slice(8);
-  if (folder.startsWith('epic:')) return task.parent === folder.slice(5);
-  return true;
-}
-export function matches(task: Task, query: string) {
-  const text = [task.id, task.title, task.goal, task.why, task.doneWhen, task.description, task.ask, task.project, task.assignee].join(' ').toLowerCase();
-  return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word));
-}
-export function pullRequests(task: Task) {
-  const text = [task.description, ...task.comments.map(c => c.text)].join('\n');
-  const refs = new Map<string, string>();
-  for (const m of text.matchAll(/(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)|(?:github:)?([\w.-]+\/[\w.-]+)#(\d+))/g)) {
-    const repo = m[1] ?? m[3], n = m[2] ?? m[4]; refs.set(`${repo}#${n}`, `https://github.com/${repo}/pull/${n}`);
-  }
-  return [...refs];
-}
+export interface SharedTaskLink { task: string; dependsOn: string; type: 'blocks' | 'parent-child' }
+export interface SharedTaskComment { task: string; seq: number; actorKind: 'member' | 'agent'; actor: string; at: string; text: string }
+export type SharedTaskChange = Pick<typeof changes.$inferSelect, 'id' | 'repository' | 'number' | 'title' | 'state' | 'draft' | 'checks' | 'review' | 'waitingOn'> & { task: string; openedAt?: string; closedAt?: string | null };
+export interface TicketPost { task:string; id:string; at:string; agent:string; thread:string; words:string }
+export type GithubReview = {id:string;change:string;login:string|null;submittedAt:string;headCommit:string|null;
+  state:'COMMENTED'|'CHANGES_REQUESTED'|'DISMISSED'|'APPROVED';body:string;url:string};
+export type TicketReview = ReviewRound & {requestedAt: string; completedAt: string | null};
+export type TaskReaderFields = Pick<SharedTask, 'createdAt' | 'createdBy' | 'closedAt' | 'doneWhen' | 'ifYes' | 'ifNo' | 'sourceKind' | 'sourceId'>;
+export type TaskListRow = Omit<SharedTask, keyof TaskReaderFields>;
+export type TaskAction = 'promote' | 'create' | 'claim' | 'unclaim' | 'close' | 'reopen' | 'comment' | 'edit' | 'priority' | 'project' | 'parent' | 'link' | 'ask';
+
+type Person = { kind: 'member' | 'agent'; id: string };
+type Summary = Pick<SharedTask, 'title' | 'goal' | 'why' | 'doneWhen' | 'description' | 'priority' | 'project'>;
+/** Commands contain intent only. The authenticated root supplies the actor. */
+export type TaskCommand =
+  | { action: 'create'; input: Summary & { type: SharedTask['type']; owner: Person | { kind: 'household' }; parent?: string; source?: { kind: 'conversation'; id: string } } }
+  | { action: 'edit'; id: string; input: Partial<Summary> & {type?: 'epic'} }
+  | { action: 'claim' | 'unclaim' | 'reopen'; id: string }
+  | { action: 'close'; id: string; reason: string }
+  | { action: 'comment'; id: string; text: string }
+  | { action: 'link' | 'unlink'; id: string; dependsOn: string; type: 'blocks' | 'parent-child' }
+  | { action: 'answer'; id: string; question: string; answer: 'yes' | 'no' | 'words'; text?: string }
+  | { action: 'ask'; id: string; input: { to: { kind: 'member'; id: string }; ask: string; ifYes: string; ifNo: string; answers: 'yes-no' | 'words' } };

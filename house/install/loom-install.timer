@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for merged Loom installs and owner decisions
+
+[Timer]
+OnStartupSec=37s
+OnUnitInactiveSec=1min
+Unit=loom-install.service
+
+[Install]
+WantedBy=timers.target

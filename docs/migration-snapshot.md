@@ -1,5 +1,9 @@
 # Snapshot for the move
 
+> **This describes commands that are no longer in the tree.** `loom migrate` and its importers were removed with
+> the older program (commit abbf6857, 2026-11-16) and are in the repository's history. The page is kept, with
+> `migration-plan.md` and `migration-registry.md`, as the record of what an older home holds and what a move must preserve.
+
 Run `loom migrate snapshot --from <old-home> --tasks <taskstore.db> --to <new-directory>`.
 External stores are explicit, read-only inputs:
 
@@ -127,16 +131,3 @@ SIGKILL can leave a private temporary image; the coordinator may remove such
 images only after confirming no migration process owns them and under the same
 backup-retention authorization as other migration artifacts. Structured JSON
 records still require parsing; opaque archives are never parsed as JSON.
-
-
-For a stopped household being staged into the rebuilt home, add
-`--household-memory` to `loom migrate snapshot` or its dry run. It captures
-agent identity and reference pages, Notes databases and attachment bytes, and
-shared Knowledge and People databases. Content-addressed attachments retain
-their exact bytes, including attachments that contain a SQLite database.
-
-An alias for a selected memory input is materialized at the selected name.
-Its backing path is also captured when independently inventoried. Agent aliases
-must resolve within that agent; shared aliases must stay in Commons. Authored
-pages must resolve to another declared authored page. Capture rejects attachments
-whose bytes disagree with the digest in their name.

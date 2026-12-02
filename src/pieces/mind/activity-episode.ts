@@ -8,11 +8,13 @@
  *
  * No I/O here: the caller looks the conversation up (data.ts tapeRows, activity.ts), so this is tested on its own.
  */
+import { CONVERSATION_ID, SLUG_WITHIN } from '../../slug.js';
 
 /** The runtime's spawn preamble, at the start of a title or of a fallback episode's "Ask:" line. */
-const PREAMBLE = /^(?:Ask:\s*)?You are ([a-z][a-z0-9-]{0,39}), in a conversation on ([a-z][a-z0-9-]{0,39})(?::\s*(.*?))?\s*(?:\(bridge\b|Its conversation is\b|$)/s;
+const PREAMBLE = new RegExp(`^(?:Ask:\\s*)?You are (${SLUG_WITHIN}), in a conversation on ([a-z][a-z0-9-]{0,39})(?::\\s*(.*?))?\\s*(?:\\(bridge\\b|Its conversation is\\b|$)`, 's');
 /** The conversation a preamble names. */
-const NAMED = /\bIts conversation is (cv-[0-9a-f]{12})\b/;
+const NAMED = new RegExp(`\\bIts conversation is (${CONVERSATION_ID})\\b`);
+const METADATA_ID = new RegExp(`^${CONVERSATION_ID}$`);
 /** Anything that opens like a prompt to the body, preamble or not: never shown as a title. */
 const PROMPTISH = /^(?:Ask:\s*)?You are (?:a |an |the )?[\w -]{1,40}?[,.:]/;
 
@@ -52,6 +54,10 @@ export function whereOfConversation(c: ConversationFacts): string {
   return `${c.venue}:${label}`;
 }
 
+export function episodeConversationId(title:string,content:string,meta?:Record<string,unknown>){
+  return typeof meta?.conversation === 'string' && METADATA_ID.test(meta.conversation) ? meta.conversation : NAMED.exec(content)?.[1] ?? NAMED.exec(title)?.[1];
+}
+
 /**
  * An episode's title and where, plain. `title` and `content` are the memory's; `where` is its metadata's; `conversation`
  * looks a conversation up by id in the agent's own store (undefined when it isn't there); `meta` is its metadata.
@@ -60,7 +66,7 @@ export function plainEpisode(e: { title: string; content?: string | null; where:
   agentLabel: string, conversation: (id: string) => ConversationFacts | undefined): PlainEpisode {
   const title = e.title ?? '';
   const content = e.content ?? '';
-  const named = typeof e.meta?.conversation === 'string' && /^cv-[0-9a-f]{12}$/.test(e.meta.conversation) ? e.meta.conversation : NAMED.exec(content)?.[1] ?? NAMED.exec(title)?.[1];
+  const named = episodeConversationId(title,content,e.meta);
   // The body's copy first: a title is cut at 72 characters, the body's Ask line at 280.
   const prompt = PREAMBLE.test(title) || PROMPTISH.test(title);
   if (!prompt) return { title, where: e.where, ...(named ? { conversation: named } : {}), wasPrompt: false };

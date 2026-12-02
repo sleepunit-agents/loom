@@ -2,9 +2,10 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDataSchema, type DataDatabase } from '../core/data/database.js';
-import { agents, members, tempoSettings, projects, conversations, inbox, inboxRefs } from '../core/data/schema.js';
+import { agents, approvals, members, tempoSettings, projects, conversations, inbox, inboxRefs } from '../core/data/schema.js';
 import { Conversations } from '../core/conversations/index.js';
 import { approvalService, type ApprovalRequest } from './approvals.js';
+import { lastApprovalAnswer } from './approval-answer.js';
 
 let client: Database.Database, db: DataDatabase, at: string, service: ReturnType<typeof approvalService>;
 const target = `github:house/loom#12@${'a'.repeat(40)}`;
@@ -80,12 +81,13 @@ it('preserves the labels and exact proposal and records the answerer and allowan
   expect(service.record(row.id)[1]).toMatchObject({ event: 'allow', note: 'jonathan', at });
 });
 
-it('keeps reported steps as named facts and lists them in time order', () => {
-  const step = service.report({ agent: 'art', kind: 'command', target: 'worker:one', what: 'Rebuilt the test image' });
-  expect(step).toMatchObject({ agent: 'art', kind: 'command', target: 'worker:one', what: 'Rebuilt the test image', at });
-  at = '2026-11-14T20:01:00.000Z';
-  const second = service.report({ agent: 'art', kind: 'merge', target, what: 'Merged the pump script' });
-  expect(service.notices()).toEqual([step, second]);
+it('keeps non-private tell-rule reported steps as named facts and lists them in time order', () => {
+  const report=(kind:'merge'|'command',target:string,what:string)=>{
+    const row=service.request({...proposal(),kind,target});service.allow(row.id,'jonathan','Standing tell rule fixture for household owner, set by jonathan');service.use(row.id,'art',kind,target);service.reportUsed(row.id,'art',what);return service.notices().at(-1)!;
+  };
+  const step=report('command','worker:one','Rebuilt the test image');
+  expect(step).toMatchObject({agent:'art',kind:'command',target:'worker:one',what:'Rebuilt the test image',at});
+  at='2026-11-14T20:01:00.000Z';const second=report('merge',target,'Merged the pump script');expect(service.notices()).toEqual([step,second]);
 });
 
 it('withdraws an allowed request and permanently records refusal of a later spend', () => {
@@ -133,10 +135,10 @@ it('projects approvals to every owner and returns one source answer to the origi
 
 it('settles denial and withdrawal while preserving question history and notifying later revocation', () => {
   const denied = service.request(proposal());
-  service.deny(denied.id, 'jonathan');
+  service.deny(denied.id, 'jonathan', undefined, 'Please split out the pump fix.');
   expect(db.select().from(inbox).all()).toEqual(expect.arrayContaining([
     expect.objectContaining({ toKind: 'person', waitsOnId: denied.id, state: 'resolved', resolution: 'Denied' }),
-    expect.objectContaining({ toKind: 'agent', fromId: 'jonathan', conversation: null, words: `Deny\n${denied.ask}\n${denied.ifNo}` }),
+    expect.objectContaining({ toKind: 'agent', fromId: 'jonathan', conversation: null, words: `Deny\n${denied.ask}\n${denied.ifNo}\nPlease split out the pump fix.` }),
   ]));
   const withdrawn = service.request(proposal());
   service.withdraw(withdrawn.id, 'art');
@@ -171,4 +173,41 @@ it('rolls back the answer, operation, audit and question resolution if answer de
   client.exec('DROP TRIGGER fail_answer');
   expect(service.allow(row.id, 'jonathan').state).toBe('used');
   expect(db.select().from(inbox).all()).toHaveLength(2);
+});
+
+it('refuses cached automatic merge allowances across heads even without a review loop, until an owner allows', () => {
+  const earlier=service.request(proposal());
+  const laterTarget=target.replace(/a{40}$/, 'b'.repeat(40));
+  const cached=service.request({...proposal(),target:laterTarget});
+  service.allow(cached.id,'jonathan','Standing do rule',undefined,true);
+  service.deny(earlier.id,'jonathan');
+  expect(service.use(cached.id,'art','merge',laterTarget).ok).toBe(false);
+  // The denial overrode the allowance at the other head too (F9): a later owner Allow lifts the denial but revives no
+  // allowance granted before it. A fresh card for that head takes the ordinary path.
+  expect(service.get(cached.id)).toMatchObject({state:'denied',overriddenBy:earlier.id});
+  const reconsidered=service.request(proposal());service.allow(reconsidered.id,'jonathan');
+  expect(service.use(cached.id,'art','merge',laterTarget).ok).toBe(false);
+  const fresh=service.request({...proposal(),target:laterTarget});service.allow(fresh.id,'jonathan','Standing do rule',undefined,true);
+  expect(service.use(fresh.id,'art','merge',laterTarget).ok).toBe(true);
+});
+
+it('refuses an older owner Allow at a revisited head after the owner denied another head (F9)', () => {
+  const a=service.request(proposal());service.allow(a.id,'jonathan');
+  const laterTarget=target.replace(/a{40}$/, 'b'.repeat(40));
+  const b=service.request({...proposal(),target:laterTarget});service.deny(b.id,'jonathan');
+  expect(service.get(a.id)).toMatchObject({state:'denied',overriddenBy:b.id});
+  expect(service.use(a.id,'art','merge',target).ok).toBe(false);
+  // Even an allowance the override missed (allowed again by hand, say) is refused while the denial is the latest answer.
+  const c=service.request(proposal());
+  db.update(approvals).set({state:'allowed',decidedBy:'jonathan',expiresAt:new Date(Date.parse(at)+3600_000).toISOString()}).where(eq(approvals.id,c.id)).run();
+  expect(service.use(c.id,'art','merge',target).ok).toBe(false);
+  expect(service.record(c.id).at(-1)).toMatchObject({event:'refused-use'});
+});
+
+it('holds an owner denial of an untracked pull request against every agent that names it (F3)', () => {
+  db.insert(agents).values({ id: 'other-agent', about: '', markBg: '#fff', markFg: '#000', faceShape: 'pebble', faceEyes: 'dot' }).run();
+  const denied=service.request(proposal());service.deny(denied.id,'jonathan');
+  expect(lastApprovalAnswer(db,'other-agent','merge',target)?.event).toBe('deny');
+  const other=service.request({...proposal(),agent:'other-agent'});service.allow(other.id,'jonathan','Standing do rule',undefined,true);
+  expect(service.use(other.id,'other-agent','merge',target).ok).toBe(false);
 });

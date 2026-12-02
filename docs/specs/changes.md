@@ -265,6 +265,35 @@ The tasks piece shows a task's changes on its own page when Changes is installed
 cited-by <task id> --json` (`[{id, title, state words, page}]`, from the snapshot). That is the tasks piece's change,
 in its own repo.
 
+### Frozen reviews: what a household owner sets
+
+A frozen review (`conversation.review`, `docs/runtime/worker.md`, "Frozen reviews") fetches its copy of the reviewed
+repository from GitHub with one credential, and loom refuses a review up front, with words that say why, when that
+credential could not be handed to its worker. Nothing is spent on such a review: GitHub is not asked for the base, and
+no conversation, job or round is made (`reviewFetchRefusal`, `src/shared-secret-inputs.ts`). For a review of
+`owner/name` by an agent to run, a household owner sets all of these:
+
+1. **A forge binding for the repository's owner.** `githubBindings` in loom's private `program.json` maps the GitHub
+   owner (`acme`, compared without case) to the name of a secret, the same bindings the changes poll reads GitHub with
+   (`docs/shared-github-reader.md`; restart after changing them). None for the owner: "Loom holds no forge credential
+   for this repository's owner, so it runs no review of it."
+2. **That secret, with a value.** Written in Settings, under Secrets. A secret with no value, or one whose value was
+   removed: "Loom's forge credential for this repository's owner (the secret NAME) has no value, so the review could
+   not fetch its copy and was not started. A household owner sets its value in Settings, under Secrets."
+3. **A rule on that secret naming the reviewing agent at startup.** In Settings, under Secrets, the secret's rule lists
+   the agent with "At startup" (`secret_rule_agents.when` = `at_start`) and its answer is "Allow automatically" (handed
+   to the worker with no prompt) or "Ask each time" (an owner is asked when the worker fetches the copy, and the
+   worker waits for the answer). No rule, a rule naming only other agents, a rule naming the agent only "When asked",
+   or "Never allow": "No rule lets AGENT's review use the forge credential for this repository's owner (the secret
+   NAME), so the review could not fetch its copy and was not started. A household owner gives that secret a rule naming
+   AGENT at startup, answered Allow automatically or Ask each time, in Settings, under Secrets."
+
+Both checks are made when the review is prepared and again in the write that starts it. Two things a review also needs
+are not owner settings of the secret and are said elsewhere: a worker that gives frozen reviews their copy, and the
+agent's work role (`docs/runtime/worker.md`). And the agent's house is fetched for a review as for every job of the
+agent: when its run settings name a repository secret, that secret needs its own at-startup rule, which this check does
+not ask (a house whose fetch is refused fails the review's build, and the round is filed with no verdict).
+
 ## Standing rules (the approvals piece)
 
 ### The rule store
@@ -423,3 +452,34 @@ That replaces "may I merge" asks in words. It widens no write access.
 
 Before this doc merges, a context-stripped reviewer reviews it, and each finding is recorded in the PR thread as folded,
 accepted as a trade-off, or rejected with a quote.
+
+### Review loop contract (t-2446)
+
+The detailed runtime contract is [The review loop](../runtime/worker.md#the-review-loop).
+For any change with a loop step, both merge approval doors use the loop's decision
+for every caller without reading standing rules. Only its own owner-woken build
+session can receive an automatic allowance. Each
+round retains its sealed contract under the round's existing visibility and words
+retention; the referee receives the first round's pinned contract and may judge only
+a head already reviewed by an ordinary round. Identical request retries return their
+receipt; changed inputs under the same client id are refused. Owner denial prevents
+a build session requesting further reviews. High-tier completion is serialized at
+filing so the final notice and migration approval are neither lost nor duplicated.
+A second seat proceeds alone if the first brief ends without a job, and each placed
+round exposes its actual family immediately.
+
+Finding lines start with a whole severity word, optionally after Markdown list,
+number, heading or emphasis marks. Explicit none lines do not count. The referee is
+given its findings by reference, as `/review/findings.txt` in its read-only copy,
+never inline in its brief; the file holds up to 640 KiB and says which findings a
+longer list leaves out. No size of the findings stops the loop (t-2462). A round
+churns when its CRITICAL+MAJOR count did not drop and most of those findings cite
+files of the change no earlier round's did; it whittles when at least half cite a
+file the round before's did. Churn calls the referee from round 2; a round that
+neither drops nor whittles calls it from round 3; six rounds call it whatever they
+did (t-2483). Ten review steps since the last CLEAR also end in owner approval if
+the tenth is not CLEAR, even when the head changes before every request. Cards name the reviewed head and say
+when it moved; a failed card write sends truthful failure mail and leaves the
+result pending for delivery retry. Busy
+capable families remain awaited. Schema step 59 contains these unshipped additions;
+step 58 remains unchanged.

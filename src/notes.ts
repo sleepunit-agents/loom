@@ -19,19 +19,24 @@
  * `.md`, or a path inside it (one of its files). A folder named in passing ("lanes write to notes/planning/") cites
  * nothing under it: that would keep a whole folder of scratch for one mention.
  */
+import { DAY_MS } from './core/day.js';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fstatSync, existsSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { SHA256_HEX } from './core/sha256-hex.js';
 import BetterSqlite3, { type Database } from 'better-sqlite3';
-import { resolveKnowledgeDbPath } from './config.js';
 
-export type Lifespan = 'keep' | 'while' | 'short';
-export const LIFESPANS: ReadonlySet<string> = new Set(['keep', 'while', 'short']);
+/** How long a note is kept, once: the store, the `memory.noteWrite` command and the terminal's `note_write` read this. */
+export const LIFESPAN_NAMES = ['keep', 'while', 'short'] as const;
+export type Lifespan = (typeof LIFESPAN_NAMES)[number];
+export const LIFESPANS: ReadonlySet<string> = new Set(LIFESPAN_NAMES);
 export const LIFESPAN_DAYS: Record<Exclude<Lifespan, 'keep'>, number> = { while: 60, short: 14 };
 /** Up to six segments of letters, digits and . _ - (no segment starting with a dot): `homelab/2026-10-30-dns-health`. */
 export const NOTE_PATH = /^(?!.*(^|\/)\.)[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){0,5}$/;
 /** A file's name inside its note: one segment, the same letters. */
 export const FILE_NAME = /^(?!\.)[A-Za-z0-9][A-Za-z0-9._ -]{0,149}$/;
+/** And no longer than this in all. */
+export const NOTE_PATH_MAX = 300;
 export const MAX_NOTE_BYTES = 1024 * 1024;
 /**
  * Notes travel in the household bundle, which is pushed nightly to a git host that refuses a file over 100 MB
@@ -56,16 +61,23 @@ const blobPath = (dir: string, sha: string) => join(noteFilesDir(dir), sha.slice
 /** When a note lets go: never for keep, else its lifespan after its last change. */
 export function expiresAt(lifespan: Lifespan, updated: string): string | null {
   if (lifespan === 'keep') return null;
-  return new Date(Date.parse(updated) + LIFESPAN_DAYS[lifespan] * 86_400_000).toISOString();
+  return new Date(Date.parse(updated) + LIFESPAN_DAYS[lifespan] * DAY_MS).toISOString();
 }
+
+/** The notes store's version, kept in the file header (PRAGMA user_version). A change to its tables raises it. */
+const NOTES_VERSION = 1;
 
 export class Notes {
   private readonly db: Database;
 
-  constructor(readonly dir: string, private readonly now: () => number = Date.now) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  constructor(readonly dir: string, private readonly now: () => number = Date.now, options: {prepared?:boolean;readonly?:boolean} = {}) {
+    if(!options.prepared && !options.readonly)mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = notesDbPath(dir);
-    this.db = new BetterSqlite3(path);
+    this.db = new BetterSqlite3(path, {readonly:!!options.readonly,fileMustExist:!!(options.prepared || options.readonly),timeout:options.prepared?0:5000});
+    // Before anything is created or written: a store a newer program has changed is left as it is.
+    const at = this.db.pragma('user_version', { simple: true }) as number;
+    if (at > NOTES_VERSION) { this.db.close(); throw new Error(`This notes store is from a newer program (version ${at}; this program knows ${NOTES_VERSION})`); }
+    if(options.prepared || options.readonly)return;
     chmodSync(path, 0o600);
     this.db.pragma('journal_mode = WAL');
     this.db.exec(`
@@ -77,14 +89,37 @@ export class Notes {
       CREATE TABLE IF NOT EXISTS note_files (path TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL,
         bytes INTEGER NOT NULL, type TEXT, added TEXT NOT NULL, PRIMARY KEY (path, name));
     `);
+    if (at !== NOTES_VERSION) this.db.pragma(`user_version = ${NOTES_VERSION}`);
   }
 
+  private collectAfterWrite = false;
+
   close(): void { this.db.close(); }
+
+  /** A native command owns this connection and commits its receipt with its note. */
+  atomicWrite<T>(run:(db:Database)=>T):T {
+    try {
+      return this.db.transaction(()=>run(this.db)).immediate();
+    } finally {
+      // Files do not roll back with SQLite. Collect against the committed references only,
+      // after the outermost write (including a failed receipt) releases its transaction.
+      if (!this.db.inTransaction && this.collectAfterWrite) {
+        try {
+          this.db.transaction(()=>this.collect()).immediate();
+          this.collectAfterWrite = false;
+        } catch (error) {
+          // A competing writer can win the lock after commit. Its references are still safe;
+          // leave collection pending for the next write rather than reporting a failed save.
+          if (!(error instanceof BetterSqlite3.SqliteError && error.code.startsWith('SQLITE_BUSY'))) throw error;
+        }
+      }
+    }
+  }
 
   private iso(): string { return new Date(this.now()).toISOString(); }
 
   private check(path: string): void {
-    if (!NOTE_PATH.test(path) || path.length > 300) throw new NoteError('a note path is up to six segments of letters, digits and . _ - (homelab/2026-10-30-dns-health)');
+    if (!NOTE_PATH.test(path) || path.length > NOTE_PATH_MAX) throw new NoteError('a note path is up to six segments of letters, digits and . _ - (homelab/2026-10-30-dns-health)');
   }
 
   /**
@@ -105,7 +140,7 @@ export class Notes {
         this.db.prepare('DELETE FROM note_revisions WHERE path = ? AND id NOT IN (SELECT id FROM note_revisions WHERE path = ? ORDER BY id DESC LIMIT ?)').run(path, path, KEEP_REVISIONS);
         this.db.prepare('UPDATE notes SET body = ?, lifespan = ?, updated = ?, by = ? WHERE path = ?').run(body, lifespan, at, opts.by, path);
       } else {
-        this.db.prepare('INSERT INTO notes (path, body, lifespan, created, updated, by) VALUES (?, ?, ?, ?, ?, ?)').run(path, body, lifespan, at, at, opts.by);
+          this.db.prepare('INSERT INTO notes (path, body, lifespan, created, updated, by) VALUES (?, ?, ?, ?, ?, ?)').run(path, body, lifespan, at, at, opts.by);
       }
     });
     tx();
@@ -132,40 +167,73 @@ export class Notes {
   list(opts: { prefix?: string; limit?: number } = {}): NoteRow[] {
     const prefix = (opts.prefix ?? '').replace(/\/+$/, '');
     if (prefix && !NOTE_PATH.test(prefix)) throw new NoteError('a prefix is a note path or a folder of them');
-    const paths = (prefix
-      ? this.db.prepare("SELECT path FROM notes WHERE path = ? OR path LIKE ? ESCAPE '\\' ORDER BY updated DESC LIMIT ?").all(prefix, `${prefix.replace(/[\\%_]/g, '\\$&')}/%`, opts.limit ?? 500)
-      : this.db.prepare('SELECT path FROM notes ORDER BY updated DESC LIMIT ?').all(opts.limit ?? 500)) as Array<{ path: string }>;
-    return paths.map((p) => this.row(p.path)!);
+    const columns = `SELECT path, lifespan, pinned, created, updated, by, length(CAST(body AS BLOB)) AS bytes,
+      (SELECT COUNT(*) FROM note_files f WHERE f.path = notes.path) AS files FROM notes`;
+    const rows = (prefix
+      ? this.db.prepare(`${columns} WHERE path = ? OR path LIKE ? ESCAPE '\\' ORDER BY updated DESC LIMIT ?`).all(prefix, `${prefix.replace(/[\\%_]/g, '\\$&')}/%`, opts.limit ?? 500)
+      : this.db.prepare(`${columns} ORDER BY updated DESC LIMIT ?`).all(opts.limit ?? 500)) as Array<Omit<NoteRow, 'pinned' | 'expires'> & { pinned: number }>;
+    return rows.map((r) => ({ ...r, pinned: !!r.pinned, expires: r.pinned ? null : expiresAt(r.lifespan, r.updated) }));
   }
 
   /** Attach a file to a note (the note must exist). The bytes are stored once, by their sha256; a name is replaced. */
-  attach(path: string, name: string, from: string, opts: { type?: string } = {}): NoteFile {
+  attach(path: string, name: string, from: string | Buffer, opts: { type?: string } = {}): NoteFile {
     this.check(path);
     if (!FILE_NAME.test(name)) throw new NoteError("a file's name is one segment of letters, digits and . _ - and spaces");
-    if (!this.row(path)) throw new NoteError(`there's no note ${path} to attach to`, 404);
-    const st = statSync(from);
-    if (!st.isFile()) throw new NoteError(`${from} isn't a file`);
-    if (st.size > MAX_FILE_BYTES) throw new NoteError(`a file is at most ${MAX_FILE_BYTES / 1024 / 1024} MB`);
-    const sha = sha256File(from);
-    const to = blobPath(this.dir, sha);
-    if (!existsSync(to)) {
-      mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-      const tmp = `${to}.loom.tmp`;
-      copyFileSync(from, tmp);
-      chmodSync(tmp, 0o600);
-      renameSync(tmp, to);
-    }
-    const f: NoteFile = { name, sha256: sha, bytes: st.size, ...(opts.type ? { type: opts.type } : {}), added: this.iso() };
-    this.db.prepare('INSERT INTO note_files (path, name, sha256, bytes, type, added) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (path, name) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes, type = excluded.type, added = excluded.added')
-      .run(path, name, sha, st.size, opts.type ?? null, f.added);
-    this.collect();
-    return f;
+    return this.atomicWrite(() => {
+      if (!this.row(path)) throw new NoteError(`there's no note ${path} to attach to`, 404);
+      if (typeof from !== 'string' && from.length > MAX_FILE_BYTES) throw new NoteError(`a file is at most ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+      const bytes = typeof from === 'string' ? readAttachment(from) : Buffer.from(from);
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      const to = blobPath(this.dir, sha);
+      this.collectAfterWrite = true;
+      if (!existsSync(to)) {
+        mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+        const tmp = `${to}.loom.tmp`;
+        try {
+          writeFileSync(tmp, bytes, {mode:0o600});
+          renameSync(tmp, to);
+        } finally { rmSync(tmp, {force:true}); }
+      }
+      const f: NoteFile = { name, sha256: sha, bytes: bytes.length, ...(opts.type ? { type: opts.type } : {}), added: this.iso() };
+      this.db.prepare('INSERT INTO note_files (path, name, sha256, bytes, type, added) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (path, name) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes, type = excluded.type, added = excluded.added')
+        .run(path, name, sha, bytes.length, opts.type ?? null, f.added);
+      return f;
+    });
   }
 
   /** Where a note's file's bytes are on disk (read it there; never write it). */
   filePath(path: string, name: string): string | null {
     const r = this.db.prepare('SELECT sha256 FROM note_files WHERE path = ? AND name = ?').get(path, name) as { sha256: string } | undefined;
     return r ? blobPath(this.dir, r.sha256) : null;
+  }
+
+  /** Return only bytes verified against this name's stored attachment manifest. */
+  fileContents(path: string, name: string): {sha256:string;bytes:Buffer}|null {
+    this.check(path);
+    if(!FILE_NAME.test(name))throw new NoteError('Invalid attachment name');
+    const file=this.db.prepare('SELECT sha256, bytes FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number}|undefined;
+    if(!file)return null;
+    if(!SHA256_HEX.test(file.sha256)||!Number.isInteger(file.bytes)||file.bytes<0||file.bytes>MAX_FILE_BYTES)throw new NoteError('Invalid attachment manifest');
+    const bytes=readAttachment(blobPath(this.dir,file.sha256),constants.O_NOFOLLOW);
+    if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256){
+      bytes.fill(0);
+      throw new NoteError('Attachment differs from its manifest');
+    }
+    return {sha256:file.sha256,bytes};
+  }
+
+  /** A note's file opened to be served without holding it whole (the `file` brick, docs/specs/boards.md): its bytes
+   * are checked against the stored manifest in one pass of `FILE_CHUNK_BYTES` at a time, keeping only the first
+   * `headMax` of them, and are then read again from the same open file, a chunk at a time, by `stream`. The blob is
+   * named by its digest and only ever replaced by a rename, so the open file is the bytes that were checked; a size
+   * that changes while streaming errors the stream. The caller must `close` it when it does not stream it. */
+  fileOpen(path: string, name: string, headMax: number): NoteFileOpen | null {
+    this.check(path);
+    if(!FILE_NAME.test(name))throw new NoteError('Invalid attachment name');
+    const file=this.db.prepare('SELECT sha256, bytes, type FROM note_files WHERE path = ? AND name = ?').get(path,name) as {sha256:string;bytes:number;type:string|null}|undefined;
+    if(!file)return null;
+    if(!SHA256_HEX.test(file.sha256)||!Number.isInteger(file.bytes)||file.bytes<0||file.bytes>MAX_FILE_BYTES)throw new NoteError('Invalid attachment manifest');
+    return openVerified(blobPath(this.dir,file.sha256),file.sha256,file.bytes,file.type,headMax);
   }
 
   pin(path: string, pinned: boolean): NoteRow {
@@ -176,13 +244,12 @@ export class Notes {
 
   delete(path: string): boolean {
     this.check(path);
-    const gone = this.db.transaction(() => {
+    return this.atomicWrite(() => {
+      this.collectAfterWrite = true;
       this.db.prepare('DELETE FROM note_files WHERE path = ?').run(path);
       this.db.prepare('DELETE FROM note_revisions WHERE path = ?').run(path);
       return this.db.prepare('DELETE FROM notes WHERE path = ?').run(path).changes > 0;
-    })();
-    this.collect();
-    return gone;
+    });
   }
 
   /**
@@ -192,27 +259,29 @@ export class Notes {
    */
   sweep(cited: Iterable<string>, opts: { dryRun?: boolean } = {}): { gone: string[]; keptCited: string[] } {
     const refs = normaliseRefs(cited);
-    const now = this.now();
-    const due = (this.db.prepare("SELECT path, lifespan, updated FROM notes WHERE pinned = 0 AND lifespan != 'keep'").all() as Array<{ path: string; lifespan: Lifespan; updated: string }>)
-      .filter((n) => Date.parse(expiresAt(n.lifespan, n.updated)!) <= now);
-    const gone: string[] = [];
-    const keptCited: string[] = [];
-    for (const n of due) {
-      if (isCited(n.path, refs)) keptCited.push(n.path);
-      else gone.push(n.path);
-    }
-    if (!opts.dryRun) {
-      const tx = this.db.transaction(() => {
-        for (const p of gone) {
-          this.db.prepare('DELETE FROM note_files WHERE path = ?').run(p);
-          this.db.prepare('DELETE FROM note_revisions WHERE path = ?').run(p);
-          this.db.prepare('DELETE FROM notes WHERE path = ?').run(p);
-        }
-      });
-      tx();
-      this.collect();
-    }
-    return { gone, keptCited };
+    const plan = () => {
+      const now = this.now();
+      const due = this.db.prepare("SELECT path, lifespan, updated FROM notes WHERE pinned = 0 AND lifespan != 'keep'")
+        .all() as Array<{ path: string; lifespan: Lifespan; updated: string }>;
+      const gone: string[] = [], keptCited: string[] = [];
+      for (const note of due) {
+        const expiry = Date.parse(expiresAt(note.lifespan, note.updated)!);
+        if (!(expiry <= now)) continue;
+        (isCited(note.path, refs) ? keptCited : gone).push(note.path);
+      }
+      return { gone, keptCited };
+    };
+    if (opts.dryRun) return plan();
+    return this.atomicWrite(() => {
+      this.collectAfterWrite = true;
+      const result = plan();
+      for (const path of result.gone) {
+        this.db.prepare('DELETE FROM note_files WHERE path = ?').run(path);
+        this.db.prepare('DELETE FROM note_revisions WHERE path = ?').run(path);
+        this.db.prepare('DELETE FROM notes WHERE path = ?').run(path);
+      }
+      return result;
+    });
   }
 
   /** Remove the stored bytes no note's file names any more. */
@@ -227,26 +296,113 @@ export class Notes {
   }
 }
 
-function sha256File(path: string): string {
-  const h = createHash('sha256');
-  const fd = openSync(path, 'r');
+/** How much of a note's file is read at once when it is checked or streamed: 32 KiB. */
+export const FILE_CHUNK_BYTES = 32 * 1024;
+/** A note's file, checked and open (`Notes.fileOpen`). */
+export interface NoteFileOpen {
+  /** The type stored with it, the agent's own words; null when none was. */
+  type: string | null;
+  size: number;
+  /** Its first bytes, at most the `headMax` asked for: the caller's to clear. */
+  head: Buffer;
+  /** Its bytes, a chunk at a time; the file is closed when the stream ends, errors or is cancelled. Once only. */
+  stream(): ReadableStream<Uint8Array>;
+  /** Close it without streaming; nothing once it has been closed. */
+  close(): void;
+}
+/** Note files whose whole digest has been checked, by blob path, with the size and modification time (and inode)
+ * the file had then: a file found with all three the same is not hashed again, only its first bytes read. Any of them
+ * changed and it is hashed whole again. At most `VERIFIED_KEEP` are remembered, the oldest forgotten first. What this
+ * trusts, and what it does not catch (bytes changed in place with the time set back), is in docs/accepted-tradeoffs.md. */
+export const VERIFIED_KEEP = 1024;
+const verified = new Map<string, { size: number; mtimeMs: number; ino: number }>();
+function openVerified(path: string, sha256: string, size: number, type: string|null, headMax: number): NoteFileOpen {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  let open = true;
+  const close = () => { if (open) { open = false; closeSync(fd); } };
   try {
-    const buf = Buffer.allocUnsafe(1 << 20);
-    for (;;) {
-      const n = readSync(fd, buf, 0, buf.length, null);
-      if (!n) break;
-      h.update(buf.subarray(0, n));
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new NoteError(`${path} isn't a file`);
+    if (stat.size !== size) throw new NoteError('Attachment differs from its manifest');
+    const head = Buffer.alloc(Math.min(size, Math.max(0, headMax))), chunk = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, Math.max(size, 1)));
+    const known = verified.get(path), same = known !== undefined && known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ino === stat.ino;
+    try {
+      if (same) {
+        // Checked before and unchanged since: only its first bytes are read.
+        for (let at = 0; at < head.length;) {
+          const count = readSync(fd, head, at, head.length - at, at);
+          if (!count) throw new NoteError('attachment changed while reading');
+          at += count;
+        }
+      } else {
+        verified.delete(path);
+        const digest = createHash('sha256');
+        for (let at = 0; at < size;) {
+          const count = readSync(fd, chunk, 0, Math.min(chunk.length, size - at), at);
+          if (!count) throw new NoteError('attachment changed while reading');
+          digest.update(chunk.subarray(0, count));
+          if (at < head.length) chunk.copy(head, at, 0, Math.min(count, head.length - at));
+          at += count;
+        }
+        if (readSync(fd, Buffer.alloc(1), 0, 1, size)) throw new NoteError('attachment changed while reading');
+        if (digest.digest('hex') !== sha256) throw new NoteError('Attachment differs from its manifest');
+        verified.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino });
+        while (verified.size > VERIFIED_KEEP) verified.delete(verified.keys().next().value!);
+      }
+    } catch (error) { head.fill(0); throw error; } finally { chunk.fill(0); }
+    let streamed = false;
+    return { type, size, head, close, stream() {
+      if (streamed || !open) throw new NoteError('Attachment already read');
+      streamed = true;
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!open) return;
+          try {
+            if (at >= size) { close(); controller.close(); return; }
+            // A chunk of its own each time: what is queued is never written over.
+            const part = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, size - at)), count = readSync(fd, part, 0, part.length, at);
+            if (!count) throw new NoteError('attachment changed while reading');
+            at += count;
+            controller.enqueue(count === part.length ? part : part.subarray(0, count));
+          } catch (error) { close(); controller.error(error); }
+        },
+        cancel() { close(); },
+      }, { highWaterMark: 0 });
+    } };
+  } catch (error) { close(); throw error; }
+}
+
+/** The metadata and blob must describe the same bytes even if a local producer changes its file. */
+function readAttachment(path: string, flags=0): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | flags);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new NoteError(`${path} isn't a file`);
+    if (stat.size > MAX_FILE_BYTES) throw new NoteError(`a file is at most ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length-offset, null);
+      if (!count) throw new NoteError('attachment changed while reading');
+      offset += count;
     }
+    if (readSync(fd, Buffer.alloc(1), 0, 1, null)) throw new NoteError('attachment changed while reading');
+    return bytes;
   } finally { closeSync(fd); }
-  return h.digest('hex');
 }
 
 /** `notes/homelab/x.md`, `note:homelab/x` → the paths they name; a folder (ending in `/`) names none. */
 function normaliseRefs(cited: Iterable<string>): Set<string> {
   const exact = new Set<string>();
   for (const raw of cited) {
-    const r = raw.trim().replace(/^note:/, '').replace(/^notes\//, '').replace(/[)\].,;:`'"*>]+$/, '');
-    if (r && !r.endsWith('/')) exact.add(r.replace(/\.md$/, ''));
+    const literal = raw.trim().replace(/^(?:note:|notes\/)/, '');
+    const r = literal.replace(/[)\].,;:`'"*>]+$/, '');
+    if (r && !r.endsWith('/')) {
+      exact.add(literal);
+      exact.add(r);
+      exact.add(r.replace(/\.md$/, ''));
+    }
   }
   return exact;
 }
@@ -256,26 +412,4 @@ function isCited(path: string, refs: Set<string>): boolean {
   if (refs.has(path)) return true;
   for (const r of refs) if (r.startsWith(`${path}/`)) return true;
   return false;
-}
-
-const CITE = /(?:\bnote:|\bnotes\/)[A-Za-z0-9][A-Za-z0-9._\/-]*/g;
-
-/**
- * Every note path an agent's live memories and the knowledge pages cite: what sweep must keep. Read straight from
- * the databases (read-only), so a sweep needs no running server.
- */
-export function citedPaths(contextDir: string): Set<string> {
-  const out = new Set<string>();
-  const scan = (db: string, sql: string) => {
-    if (!existsSync(db)) return;
-    const d = new BetterSqlite3(db, { readonly: true, fileMustExist: true });
-    try {
-      for (const row of d.prepare(sql).raw().iterate() as Iterable<unknown[]>) {
-        for (const v of row) if (typeof v === 'string') for (const m of v.match(CITE) ?? []) out.add(m);
-      }
-    } catch { /* a stack without that table: nothing it cites */ } finally { d.close(); }
-  };
-  scan(join(contextDir, 'memories.db'), 'SELECT title, content FROM memories WHERE archived = 0');
-  scan(resolveKnowledgeDbPath(contextDir), "SELECT title, body FROM pages WHERE status = 'active'");
-  return out;
 }

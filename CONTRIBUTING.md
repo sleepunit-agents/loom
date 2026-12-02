@@ -16,6 +16,9 @@
   To catch it before you push, enable the local hook once per clone:
   `git config core.hooksPath .githooks` (this replaces any hooks you keep
   in `.git/hooks`).
+  In a build house, an ordinary push to `sleepunit-agents/loom` checks
+  outgoing commits against branches and tags already at that destination.
+  A resumed worktree keeps its configured hooks.
 - No CLA. No copyright assignment. You keep your copyright; you license
   it to the project under AGPL.
 

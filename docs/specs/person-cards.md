@@ -2,9 +2,8 @@
 
 *2026-10-19. Status: **proposed**. Taskstore t-1376 (parent t-179, the people
 model). Design doc in the `docs/specs/` sense: it says what loom will build and
-the acceptance criteria the implementation's vitest suite must pin. Per
-`docs/archive/felag-specs/README.md`, loom's contract is `npm test`; this doc
-is the agreement that precedes those tests, not a substitute for them.*
+the acceptance criteria the implementation's vitest suite must pin. Loom's
+executable checks run with `npm test`; this doc is the agreement that precedes those tests, not a substitute for them.*
 
 ## Why
 
@@ -120,6 +119,14 @@ field):
   reserved key may not appear as a field name in `where` or `how`, and may not
   be a key inside any value. These are the harness's gating names (see
   "`may` is descriptive"). The list is fixed in loom's code, not configured.
+
+An outside account can be recorded on a directory card with two `where`
+fields. Use `slack` and `slack_workspace` for Slack, or `discord` and
+`discord_workspace` for Discord. Set their values to the account and workspace
+IDs respectively. For a person with multiple accounts in one workspace, the account
+value can be a list of IDs. Owner approval previews match each ID exactly.
+Direct messages require a single account ID.
+If multiple live cards match the same pair, the directory supplies no name.
 
 There is no `live` section. Things like open tasks or the last conversation are
 for the caller to compute; loom does not store them.

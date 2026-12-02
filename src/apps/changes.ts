@@ -1,7 +1,10 @@
+import { withdrawStaleMergeCards } from './stale-merge-cards.js';
+import { mergeTargetFor } from './merge-target.js';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { DataDatabase } from '../core/data/database.js';
-import { agentAccounts, changes, changeChecks, changePeople, changeTasks, changeSync, projectRepositories, tasks } from '../core/data/schema.js';
-import { changeSchema, repoId, tasksCited, waitsOn, type Change, type Rule } from '../pieces/changes/model.js';
+import { agentAccounts, changes, githubReviews, changeChecks, changeFiles, changePeople, changeTasks, changeSync, projectRepositories, tasks, approvals } from '../core/data/schema.js';
+import { lastApprovalAnswer } from './approval-answer.js';
+import { changeSchema, repoId, repositoryKey, tasksCited, waitsOn, type Change, type Rule } from '../pieces/changes/model.js';
 
 export type ChangeRow = typeof changes.$inferSelect;
 export type ChangeDetail = ChangeRow & {
@@ -11,35 +14,53 @@ export type ChangeDetail = ChangeRow & {
 };
 export type MergeRuleReader = (target: string, agent: string) => Rule | undefined;
 export type PullRequestReader = (repository: string, now: number) => Promise<Change[]>;
-const order = ['you', 'agent', 'ci', 'reviewer', 'author', 'done'];
+const order: readonly string[] = changes.waitingOn.enumValues;
+
+export class AttributionConflict extends Error {}
+function agentFor(db:DataDatabase,login:string){
+ const found=db.select().from(agentAccounts).where(and(eq(agentAccounts.service,'github'),sql`lower(${agentAccounts.login}) = ${login.toLowerCase()}`)).all();
+ if(new Set(found.map(row=>row.agent)).size>1)throw new AttributionConflict('GitHub login belongs to more than one agent');
+ return found[0]?.agent??null;
+}
+
+function projectFor(db: DataDatabase, repository: string) {
+  const found = db.select().from(projectRepositories).all().filter(r => repoId(r.repository) === repoId(repository));
+  if (new Set(found.map(r => r.project)).size > 1) throw new Error('Repository belongs to more than one project');
+  return found[0]?.project ?? null;
+}
 
 /** Copy GitHub facts into the shared model. A reader performs the outside IO;
  * rendering and sorting read this cache only. Merge answers belong to Approvals,
  * and this module never merges a PR itself.
  */
-export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () => string = () => new Date().toISOString()) {
+export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () => string = () => new Date().toISOString(),
+  commit: <T>(run: () => T) => T = run => db.transaction(run)) {
   const get = (id: string): ChangeRow => {
     const row = db.select().from(changes).where(eq(changes.id, id)).get();
     if (!row) throw new Error('Change not found');
     return row;
   };
-  const projectFor = (repository: string) => {
-    const found = db.select().from(projectRepositories).all().filter(r => repoId(r.repository) === repoId(repository));
-    if (new Set(found.map(r => r.project)).size > 1) throw new Error('Repository belongs to more than one project');
-    return found[0]?.project ?? null;
-  };
   const store = (raw: Change) => {
     const c = changeSchema.parse(raw), repository = repoId(c.repo).slice(7);
-    const project = projectFor(repository);
+    const project = projectFor(db, repository);
     // Attribution comes from the household's GitHub account rows, never a branch prefix.
-    const accounts = db.select().from(agentAccounts).where(and(eq(agentAccounts.service, 'github'), sql`lower(${agentAccounts.login}) = ${c.author.login.toLowerCase()}`)).all();
-    if (new Set(accounts.map(a => a.agent)).size > 1) throw new Error('GitHub login belongs to more than one agent');
-    const agent = accounts[0]?.agent ?? null;
+    const agent=agentFor(db,c.author.login);
     const id = `github:${repository}#${c.number}`;
     if (c.id !== id) throw new Error('Pull request identity differs from repository and number');
     if (!c.created || !c.updated) throw new Error('Pull request timestamps are required');
     const held = { ...c, ...(agent ? { agent } : {}) };
-    const waitingOn = waitsOn(held, agent ? rule(`${id}@${c.head.id}`, agent) : undefined).group;
+    const target = mergeTargetFor(id, c.head.id);
+    let answer = agent ? rule(target, agent) : undefined;
+    const decision = agent ? lastApprovalAnswer(db, agent, 'merge', target) : undefined;
+    if (decision) {
+      const card = db.select().from(approvals).where(eq(approvals.id, decision.approval)).get();
+      // Keep the exact-head human answer across source refreshes. This is only
+      // a waiting-group projection; spending still checks the current allowance.
+      const allowed = decision.event === 'allow' && card?.project === project
+        && (card.state === 'used' || card.state === 'allowed' && !!card.expiresAt && Date.parse(card.expiresAt) > Date.parse(now()));
+      answer = {tier:'ask',approval:{state:allowed ? 'allowed' : decision.event === 'deny' ? 'denied' : 'expired'}};
+    }
+    const waitingOn = waitsOn(held, answer).group;
     const row: typeof changes.$inferInsert = {
       id, repository, number: c.number, title: c.title, body: c.body, url: c.url,
       state: c.state, draft: c.draft, authorLogin: c.author.login, project, agent,
@@ -47,15 +68,29 @@ export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () =
       checks: c.checks.state, review: c.review.state, mergeable: c.mergeable, waitingOn,
       openedAt: new Date(c.created).toISOString(), updatedAt: new Date(c.updated).toISOString(), closedAt: c.closed ? new Date(c.closed).toISOString() : null,
     };
+    const before = db.select({ head: changes.headCommit }).from(changes).where(eq(changes.id, id)).get()?.head;
     db.insert(changes).values(row).onConflictDoUpdate({ target: changes.id, set: row }).run();
+    withdrawStaleMergeCards(db, now, id);
+    if (c.submittedReviews !== undefined) {
+      db.delete(githubReviews).where(eq(githubReviews.change, id)).run();
+      for (const review of c.submittedReviews) {
+        db.insert(githubReviews).values({...review,change:id}).run();
+      }
+    }
     db.delete(changeChecks).where(eq(changeChecks.change, id)).run();
     // A failing check wins if GitHub names it in both lists.
     const checks = new Map<string, 'running' | 'failing'>();
     for (const name of c.checks.running) checks.set(name, 'running');
     for (const name of c.checks.failing) checks.set(name, 'failing');
     for (const [name, state] of checks) db.insert(changeChecks).values({ change: id, name, state }).run();
+    // A read that did not ask for the files keeps those stored, while the head is the one they were read with. A read
+    // that moves the head without them drops them: the files stored are always the stored head's, or none (t-2483: the
+    // review loop matches a round's citations against them, and an empty list is a change loom has not read, which
+    // carriesMigration takes to carry one until the files are read again).
+    if (c.files !== undefined || before !== undefined && before !== c.head.id) db.delete(changeFiles).where(eq(changeFiles.change, id)).run();
+    if (c.files !== undefined) for (const f of c.files) db.insert(changeFiles).values({ change: id, ...f }).run();
     db.delete(changePeople).where(eq(changePeople.change, id)).run();
-    const roles = ['author', 'reviewer', 'requested', 'assignee', 'commenter'] as const;
+    const roles = changePeople.role.enumValues;
     for (const p of [...c.people, { login: c.author.login, role: 'author' }]) {
       if (!(roles as readonly string[]).includes(p.role)) continue;
       db.insert(changePeople).values({ change: id, login: p.login, role: p.role as typeof roles[number] }).onConflictDoNothing().run();
@@ -66,7 +101,7 @@ export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () =
     return get(id);
   };
   return {
-    put(input: Change) { return db.transaction(() => store(input)); },
+    put(input: Change) { return commit(() => store(input)); },
     get(id: string): ChangeDetail {
       return { ...get(id), checksDetail: db.select().from(changeChecks).where(eq(changeChecks.change, id)).all(),
         people: db.select().from(changePeople).where(eq(changePeople.change, id)).orderBy(asc(changePeople.role), asc(changePeople.login)).all(),
@@ -81,21 +116,57 @@ export function changeService(db: DataDatabase, rule: MergeRuleReader, now: () =
         const repositories = [...new Set(db.select().from(projectRepositories).all().map(r => repoId(r.repository).slice(7)))];
         const rows: Change[] = [];
         for (const repository of repositories) {
-          projectFor(repository);
+          projectFor(db, repository);
           for (const c of await read(repository, Date.parse(now()))) {
             if (repoId(c.repo).slice(7) !== repository) throw new Error('Reader returned another repository');
             rows.push(c);
           }
         }
-        return db.transaction(() => {
+        return commit(() => {
           const stored = rows.map(store);
           db.insert(changeSync).values({ readAt: now(), failed: false, nextAt }).onConflictDoUpdate({ target: changeSync.singleton, set: { readAt: now(), failed: false, nextAt } }).run();
           return stored;
         });
       } catch {
-        db.insert(changeSync).values({ failed: true, nextAt }).onConflictDoUpdate({ target: changeSync.singleton, set: { failed: true, nextAt } }).run();
+        commit(() => db.insert(changeSync).values({ failed: true, nextAt }).onConflictDoUpdate({ target: changeSync.singleton, set: { failed: true, nextAt } }).run());
         throw new Error('GitHub read unavailable');
       }
     },
   };
+}
+
+/** Does loom read this repository: is it one of a project's, or is a change of it held here? For a
+ * repository loom reads, a merge card is held to the change loom holds. For one it does not, loom has no
+ * facts about the pull request, and the card's own words (one exact commit) are all there is. */
+export function readsRepository(db: DataDatabase, repository: string): boolean {
+  // Compared by the repository's one identity, so a stored `Acme/App.git` is the repository `acme/app`.
+  const wanted = repositoryKey(repository);
+  return db.select({ repository: projectRepositories.repository }).from(projectRepositories).all().some(row => repositoryKey(row.repository) === wanted)
+    || db.select({ repository: changes.repository }).from(changes).all().some(row => repositoryKey(row.repository) === wanted);
+}
+
+/** Trusted repository-label refresh. The caller owns the enclosing DataWrites
+ * transaction and current write authority. No GitHub facts or timestamps change.
+ * Returning IDs lets that caller report affected Changes without another feed. */
+export function reprojectChanges(db: DataDatabase): string[] {
+  return db.transaction(() => {
+    // Validate every current mapping before changing any cached label.
+    const updates = db.select({ id: changes.id, repository: changes.repository, project: changes.project }).from(changes).all()
+      .map(row => ({ ...row, nextProject: projectFor(db, row.repository) }))
+      .filter(row => row.project !== row.nextProject);
+    for (const row of updates) db.update(changes).set({ project: row.nextProject }).where(eq(changes.id, row.id)).run();
+    return updates.map(row => row.id);
+  });
+}
+
+/** Trusted account metadata edits refresh attribution and its derived group together. */
+export function reattributeChanges(db:DataDatabase,rule:MergeRuleReader=()=>undefined){
+ return db.transaction(()=>{
+  const updates=db.select().from(changes).all().map(row=>{
+   const agent=agentFor(db,row.authorLogin),waitingOn=waitsOn({state:row.state,draft:row.draft,mergeable:row.mergeable,conflicts:row.mergeable==='no',checks:{state:row.checks},review:{state:row.review},...(agent?{agent}:{})},agent?rule(mergeTargetFor(row.id,row.headCommit),agent):undefined).group;
+   return{row,agent,waitingOn};
+  });
+  for(const {row,agent,waitingOn}of updates)if(row.agent!==agent||row.waitingOn!==waitingOn)db.update(changes).set({agent,waitingOn}).where(eq(changes.id,row.id)).run();
+  return updates.filter(({row,agent,waitingOn})=>row.agent!==agent||row.waitingOn!==waitingOn).map(({row})=>row.id);
+ });
 }

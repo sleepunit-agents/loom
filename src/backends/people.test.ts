@@ -3,10 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import BetterSqlite3 from 'better-sqlite3';
-import { PeopleStore, openPeopleStore, renderCard, validateCard, MAX_RENDER, type PersonCard } from './people.js';
-import { remember } from '../tools/remember.js';
-import { closeAllBackends } from './index.js';
-import { resolveSqliteDbPath } from '../config.js';
+import { PeopleStore, renderCard, validateCard, MAX_RENDER, type PersonCard } from './people.js';
+import { SqliteVecBackend } from './sqlite-vec.js';
 
 // Acceptance criteria 1–3, 6, 7, 9 and 11 of docs/specs/person-cards.md, on
 // the store itself. Criteria 4, 5 and 8 (identity) are in tools/identity-room.test.ts,
@@ -14,6 +12,13 @@ import { resolveSqliteDbPath } from '../config.js';
 
 const DAY = 86_400_000;
 const T0 = Date.parse('2026-10-19T12:00:00.000Z');
+
+/** The agent's memory store in the same file, opened as the memory commands open it; each text gets its own vector. */
+function memoryStore(dir: string): SqliteVecBackend {
+  const vector = (text: string) => Array.from({ length: 4 }, (_, i) => text.charCodeAt(i % text.length) + i);
+  return new SqliteVecBackend({ dbPath: join(dir, 'memories.db') },
+    { dimensions: 4, embed: async (text) => vector(text), embedBatch: async (texts) => texts.map(vector) });
+}
 
 describe('PeopleStore', () => {
   let dir: string;
@@ -28,8 +33,44 @@ describe('PeopleStore', () => {
 
   afterEach(() => {
     store.close();
-    closeAllBackends();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('records each account separately and ignores older, ambiguous, or unmatched sightings', () => {
+    const where = {slack_workspace:{value:'T1'}, slack:{value:['U1','U2'], source:'confirmed accounts'}};
+    store.write({slug:'robin', name:'Robin', where});
+    const earlier = new Date(now - DAY).toISOString(), later = new Date(now).toISOString();
+    expect(store.observeAccount('slack','T1','U1',later,'Robin')).toBe(true);
+    expect(store.observeAccount('slack','T1','U2',earlier,'Robin at work')).toBe(true);
+    expect(store.observeAccount('slack','T1','U1',earlier,'Old name')).toBe(false);
+    expect(store.observeAccount('slack','T1','U1',later,'Robin')).toBe(false);
+    expect(store.observeAccount('slack','T2','U1',later,'Robin')).toBe(false);
+    store.write({slug:'another', name:'Another', where});
+    expect(store.observeAccount('slack','T1','U2',later,'Ambiguous')).toBe(false);
+    const reader = new BetterSqlite3(join(dir,'memories.db'), {readonly:true});
+    try {
+      expect(reader.prepare('SELECT account,label,seen_at FROM person_account_sightings ORDER BY account').all()).toEqual([
+        {account:'U1',label:'Robin',seen_at:later}, {account:'U2',label:'Robin at work',seen_at:earlier},
+      ]);
+      expect(JSON.parse((reader.prepare("SELECT card_json FROM people WHERE slug='robin'").get() as {card_json:string}).card_json).where).toEqual(where);
+    } finally { reader.close(); }
+  });
+
+  it('orders Slack postings inside one millisecond, despite clock skew or a replay after reassignment',()=>{
+    const workspace='T1',account='U1',where={slack_workspace:{value:workspace},slack:{value:account}};
+    store.write({slug:'first',name:'First',where});
+    const instant = new Date(now+2000).toISOString().slice(0,-5);
+    const earlier=instant+'.123001Z',later=instant+'.123999Z';
+    expect(store.observeAccount('slack',workspace,account,earlier,'Before')).toBe(true);
+    expect(store.observeAccount('slack',workspace,account,later)).toBe(true);
+    expect(store.observeAccount('slack',workspace,account,later,'After')).toBe(true);
+    store.write({slug:'first',where:{slack:null}});
+    store.write({slug:'next',name:'Next',where});
+    expect(store.observeAccount('slack',workspace,account,later,'After')).toBe(false);
+    expect(store.observeAccount('slack',workspace,account,earlier,'Before')).toBe(false);
+    expect(store.database.prepare('SELECT slug,label,seen_at FROM person_account_sightings').all()).toEqual([{slug:'first',label:'After',seen_at:later}]);
+    expect(store.observeAccount('slack',workspace,account,instant+'.124001Z')).toBe(true);
+    expect(store.database.prepare('SELECT slug,label FROM person_account_sightings').all()).toEqual([{slug:'next',label:null}]);
   });
 
   const seed = () =>
@@ -105,11 +146,12 @@ describe('PeopleStore', () => {
 
     it('merge: false without summary removes it and resets synthesized_at; every tagged memory counts', async () => {
       const ctx = mkdtempSync(join(tmpdir(), 'loom-people-ctx-'));
+      const memories = memoryStore(ctx);
       try {
-        await remember(ctx, { category: 'user', title: 'pk tz', content: 'Eastern', metadata: { person: 'patrick-kells' } });
-        await remember(ctx, { category: 'user', title: 'pk terse', content: 'Concise', metadata: { person: 'patrick-kells' } });
-        await remember(ctx, { category: 'user', title: 'other', content: 'x', metadata: { person: 'someone-else' } });
-        const s = openPeopleStore(ctx)!;
+        await memories.remember({ category: 'user', title: 'pk tz', content: 'Eastern', metadata: { person: 'patrick-kells' } });
+        await memories.remember({ category: 'user', title: 'pk terse', content: 'Concise', metadata: { person: 'patrick-kells' } });
+        await memories.remember({ category: 'user', title: 'other', content: 'x', metadata: { person: 'someone-else' } });
+        const s = new PeopleStore({ dbPath: join(ctx, 'memories.db') });
         try {
           s.write({ slug: 'patrick-kells', name: 'Patrick Kells', summary: 'Field lead.' });
           expect(s.list()[0].memories_since_synthesis).toBe(0);
@@ -121,23 +163,24 @@ describe('PeopleStore', () => {
           s.close();
         }
       } finally {
-        closeAllBackends();
+        memories.close();
         rmSync(ctx, { recursive: true, force: true });
       }
     });
 
     it('memories_since_synthesis counts only memories created after the summary', async () => {
       const ctx = mkdtempSync(join(tmpdir(), 'loom-people-ctx-'));
+      const memories = memoryStore(ctx);
       try {
-        await remember(ctx, { category: 'user', title: 'old', content: 'a', metadata: { person: 'pk' } });
-        await remember(ctx, { category: 'user', title: 'new', content: 'b', metadata: { person: 'pk' } });
-        await remember(ctx, { category: 'user', title: 'gone', content: 'c', metadata: { person: 'pk' }, ttl: '1h' });
-        const db = new BetterSqlite3(resolveSqliteDbPath(ctx));
+        await memories.remember({ category: 'user', title: 'old', content: 'a', metadata: { person: 'pk' } });
+        await memories.remember({ category: 'user', title: 'new', content: 'b', metadata: { person: 'pk' } });
+        await memories.remember({ category: 'user', title: 'gone', content: 'c', metadata: { person: 'pk' }, ttl: '1h' });
+        const db = new BetterSqlite3(join(ctx, 'memories.db'));
         db.prepare("UPDATE memories SET created = ? WHERE title = 'old'").run(new Date(T0 - DAY).toISOString());
         db.prepare("UPDATE memories SET created = ? WHERE title = 'new'").run(new Date(T0 + 1000).toISOString());
         db.prepare("UPDATE memories SET expires_at = ? WHERE title = 'gone'").run(new Date(T0 - 1).toISOString());
         db.close();
-        const s = openPeopleStore(ctx, { now: () => T0 })!;
+        const s = new PeopleStore({ dbPath: join(ctx, 'memories.db'), now: () => T0 });
         try {
           s.write({ slug: 'pk', name: 'PK', summary: 'S' });
           expect(s.list()[0].memories_since_synthesis).toBe(1);
@@ -145,7 +188,7 @@ describe('PeopleStore', () => {
           s.close();
         }
       } finally {
-        closeAllBackends();
+        memories.close();
         rmSync(ctx, { recursive: true, force: true });
       }
     });

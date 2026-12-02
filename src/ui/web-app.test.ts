@@ -3,7 +3,7 @@
  * type loom accepts has a way to be drawn there, and the first page stays
  * inside its weight (JS under 230 KB, CSS under 120 KB, gzipped).
  */
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
@@ -12,16 +12,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const casesIn = (src: string) => new Set([...src.matchAll(/^\s*case '([a-z]+)':/gm)].map((m) => m[1]));
 
 describe('the app (web/)', () => {
-  it('draws every block type vocab.ts accepts', () => {
-    const vocab = readFileSync(`${root}src/ui/vocab.ts`, 'utf-8');
-    const body = vocab.slice(vocab.indexOf('function block('), vocab.indexOf('unknown block type'));
-    const accepted = casesIn(body);
-    expect(accepted.size).toBeGreaterThan(10);
-    const drawn = casesIn(readFileSync(`${root}web/src/blocks.tsx`, 'utf-8'));
-    expect([...accepted].filter((t) => !drawn.has(t)), 'a block type with no case in web/src/blocks.tsx BlockView').toEqual([]);
-  });
-
-  it.runIf(existsSync(`${root}dist/web/index.html`)).each(['index', 'next'])('keeps %s first page under 230 KB of JS and 120 KB of CSS, gzipped', (page) => {
+  // The one page this build ships is the sign-in gate (next.html); the boards page is vite.boards.config.ts's.
+  it.runIf(existsSync(`${root}dist/web/next.html`)).each(['next'])('keeps %s first page under 230 KB of JS and 120 KB of CSS, gzipped', (page) => {
     const index = readFileSync(`${root}dist/web/${page}.html`, 'utf-8');
     const named = (re: RegExp) => [...index.matchAll(re)].map((m) => gzipSync(readFileSync(`${root}dist/web/${m[1]}`)).length).reduce((a, b) => a + b, 0);
     const js = named(/<script[^>]+src="\/app\/([^"]+\.js)"/g) + named(/<link rel="modulepreload"[^>]+href="\/app\/([^"]+\.js)"/g);
@@ -33,57 +25,5 @@ describe('the app (web/)', () => {
     expect(css).toBeGreaterThan(0);
     expect(js, 'first-page JS, gzipped').toBeLessThan(230_000);
     expect(css, 'first-page CSS, gzipped').toBeLessThan(120_000);
-  });
-
-  it.runIf(existsSync(`${root}dist/web/.vite/manifest.json`))('keeps app screens out of both initial import graphs', () => {
-    const manifest = JSON.parse(readFileSync(`${root}dist/web/.vite/manifest.json`, 'utf-8')) as Record<string, { imports?: string[]; isDynamicEntry?: boolean }>;
-    const screens = readdirSync(`${root}web/src/pieces`).filter(piece => existsSync(`${root}web/src/pieces/${piece}/registration.ts`))
-      .map(piece => `src/pieces/${piece}/index.tsx`);
-    expect(screens.length).toBeGreaterThan(10);
-    for (const page of ['index.html', 'next.html']) {
-      expect(manifest[page], page).toBeDefined();
-      const initial = new Set<string>();
-      const visit = (key: string) => {
-        if (initial.has(key)) return;
-        initial.add(key);
-        for (const dependency of manifest[key]?.imports ?? []) visit(dependency);
-      };
-      visit(page);
-      expect(screens.filter(key => initial.has(key)), page).toEqual([]);
-    }
-    expect(screens.filter(key => !manifest[key]?.isDynamicEntry)).toEqual([]);
-  });
-
-  // And each place that named a Tailwind colour now names the token that holds that colour (web/src/tones.ts, one map).
-  it('each swept class names the token for the colour it replaced', () => {
-    const src = (p: string) => readFileSync(`${root}web/src/${p}`, 'utf-8');
-    const tones = src('tones.ts');
-    const was: Array<[string, string]> = [
-      ["ok: 'bg-[var(--loom-ok)]'", 'bg-emerald-500'], ["warn: 'bg-[var(--loom-warn)]'", 'bg-amber-500'], ["bad: 'bg-[var(--loom-bad)]'", 'bg-red-500'],
-      ["muted: 'bg-[var(--loom-muted)]'", 'bg-neutral-400'],
-      ["s.tone === 'bad' ? 'ring-1 ring-[var(--loom-ring-bad)]' : s.tone === 'warn' ? 'ring-1 ring-[var(--loom-ring-warn)]'", 'ring-red-400 / ring-amber-400'],
-      ["ok: 'bg-[color-mix(in_oklab,var(--loom-ok)_15%,transparent)] text-[color:var(--loom-ok-ink)]'", 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'],
-      ["warn: 'bg-[color-mix(in_oklab,var(--loom-warn)_15%,transparent)] text-[color:var(--loom-warn-ink)]'", 'bg-amber-500/15 text-amber-700 dark:text-amber-300'],
-      ["bad: 'bg-[color-mix(in_oklab,var(--loom-bad)_15%,transparent)] text-[color:var(--loom-bad-ink)]'", 'bg-red-500/15 text-red-700 dark:text-red-300'],
-      ["muted: 'bg-[color-mix(in_oklab,var(--loom-muted-wash)_15%,transparent)] opacity-80'", 'bg-neutral-500/15 opacity-80'],
-    ];
-    expect(was.filter(([now]) => !tones.includes(now)).map(([, w]) => w)).toEqual([]);
-    const sites: Array<[string, string, string]> = [
-      ['views.tsx', "state === 'working' ? 'bg-[var(--loom-live)]' : state === 'broken' ? 'bg-[var(--loom-bad)]' : state === 'unavailable' ? 'bg-[var(--loom-warn)]' : 'bg-[var(--loom-ok)]'", 'the agent dot: sky/red/amber/emerald-500'],
-      ['views.tsx', "a.tone === 'bad' ? 'ring-1 ring-[var(--loom-ring-bad)]' : 'ring-1 ring-[var(--loom-ring-warn-soft)]'", 'an ask: ring-red-400 / ring-amber-300'],
-      ['views.tsx', "p.tone === 'bad' ? 'bg-[color-mix(in_oklab,var(--loom-bad)_10%,transparent)]' : 'bg-[color-mix(in_oklab,var(--loom-warn)_10%,transparent)]'", 'a problem: bg-red-500/10 / bg-amber-500/10'],
-      ['views.tsx', '<span className="size-2 rounded-full bg-[var(--loom-warn)]" />', 'Needs you: bg-amber-500'],
-      ['views.tsx', 'bg-[var(--loom-accent,var(--loom-unread))]', 'the unread dot: #2563eb'],
-      ['sheets.tsx', 'bg-[var(--loom-count)] px-1.5 text-[11px] font-semibold text-[color:var(--loom-count-ink)]', 'a count: #e5484d, white'],
-      ['blocks.tsx', 'bg-[var(--loom-track)]', 'a meter loading: bg-black/10'],
-    ];
-    expect(sites.filter(([f, now]) => !src(f).includes(now)).map(([f, , w]) => `${f}: ${w}`)).toEqual([]);
-  });
-
-  // A look re-points loom's six agent marks by their colours: the page's map is the household's palette.
-  it('the page knows each of loom\'s six marks by the household\'s colour for it', async () => {
-    const { MARKS } = await import('../household.js');
-    const look = readFileSync(`${root}web/src/look.ts`, 'utf-8');
-    for (const m of MARKS) expect(look, m.name).toContain(`'${m.bg.toLowerCase()}': '${m.name.toLowerCase()}'`);
   });
 });

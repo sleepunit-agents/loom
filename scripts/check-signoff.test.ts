@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -143,4 +143,27 @@ describe('check-signoff --message', () => {
     expect(check()).toBe(2);
     expect(check('--range', 'HEAD')).toBe(2);
   });
+});
+
+it('checks the published ancestry on stdin and fails on unknown revisions', () => {
+  const base = git(['rev-parse', 'HEAD']);
+  commit(`signed fix\n\n${SIGNED}`);
+  const checkInput = (input: string) => spawnSync('bash', [SCRIPT, '--range', '--stdin', 'HEAD'], { cwd: dir, input }).status;
+  expect(checkInput('')).toBe(1);
+  expect(checkInput(`^${base}\n`)).toBe(0);
+  expect(checkInput('^unknown-revision\n')).not.toBe(0);
+});
+
+it.skipIf(process.platform !== 'linux')('exercises the installed house Git push path', () => {
+  const house = resolve(__dirname, '../house/core');
+  const bin = join(dir, 'bin');
+  const hooks = join(dir, 'share/loom/git-hooks');
+  mkdirSync(bin);
+  mkdirSync(hooks, { recursive: true });
+  copyFileSync(join(house, 'git'), join(bin, 'git'));
+  for (const file of ['pre-push', 'check-signoff.sh']) copyFileSync(join(house, file), join(hooks, file));
+  const result = spawnSync('bash', [join(house, 'test-fix-push')], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH }, encoding: 'utf8',
+  });
+  expect(result.status, result.stderr).toBe(0);
 });

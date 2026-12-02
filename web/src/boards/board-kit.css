@@ -1,0 +1,625 @@
+/* The bricks' design kit (./brick-kit.tsx): the few things every brick is made of. Quiet and typographic: one
+   accent, hairlines instead of boxes, air instead of rules. The page's own tokens are at the top of ./board.css;
+   every colour, family, size, radius and shadow used here is a token declared there, so a theme is those tokens redefined. Labels wrap. */
+
+/* ── The frame of a placement ─────────────────────────────────────────────────────────────────────────────── */
+.board-placement { container-type: inline-size; }
+.board-placement > header { position: relative; display: flex; align-items: flex-start; gap: var(--bk-0); padding: var(--bk-3) var(--bk-4) var(--bk-2); }
+.board-names { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--bk-25); }
+.board-placement .board-names h2 { flex: 0 0 auto; max-width: 100%; font-size: var(--bk-md); font-weight: 500; line-height: 1.5; color: var(--muted-foreground); }
+.board-placement .board-names small { flex: 0 1 auto; min-width: 0; margin-right: auto; overflow-wrap: anywhere; font-size: var(--bk-xs); line-height: 1.5; color: var(--faint); }
+.board-placement > header .board-flag { flex: none; }
+/* Maximize and remove: over the header's end, taking no room, unseen until the placement is pointed at or holds the
+   keyboard. Behind them the card's own ground fades in, so they never sit on top of words. */
+.board-tools { position: absolute; z-index: 1; top: .5rem; right: .4rem; display: flex; gap: var(--bk-0); padding-left: var(--bk-5); border-radius: var(--radius-small);
+  background: linear-gradient(90deg, transparent, var(--card) 1.2rem); opacity: 0; pointer-events: none; }
+.board-placement[data-form='primary'] .board-tools { top: .8rem; right: .7rem; }
+.board-placement[data-form='compact'] .board-tools { top: .35rem; }
+.board-placement:is(:hover, :focus-within) .board-tools { opacity: 1; pointer-events: auto; }
+.board-tools > button { display: grid; place-items: center; width: 1.6rem; height: 1.6rem; padding: 0; border-radius: var(--radius-small); color: var(--faint); }
+.board-tools > button svg { width: .8rem; height: .8rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.board-tools > button:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
+/* Where nothing can point (a phone), they are always there, quietly. */
+@media (hover: none) { .board-tools { opacity: .75; pointer-events: auto; } }
+@media (pointer: coarse) { .board-tools > button { width: 2.5rem; height: 2.5rem; } .board-tools { top: 0; right: 0; } .board-placement[data-form='primary'] .board-tools { top: .2rem; right: .2rem; } }
+@media (prefers-reduced-motion: no-preference) { .board-tools { transition: opacity .2s; } .board-tools > button { transition: color .2s, background-color .2s; } }
+.board-placement > div { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--bk-4) var(--bk-4); font-size: var(--bk-md); line-height: 1.5; color: var(--muted-foreground); scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
+.board-placement > div > * + * { margin-top: var(--bk-3); }
+.board-placement[data-form='primary'] > header { padding: var(--bk-4) var(--bk-5) var(--bk-25); }
+.board-placement[data-form='primary'] > div { padding: 0 var(--bk-5) var(--bk-5); }
+.board-placement[data-form='primary'] > div > * + * { margin-top: var(--bk-4); }
+.board-placement[data-form='compact'] > header { padding-top: var(--bk-25); padding-bottom: var(--bk-0); }
+.board-placement[data-form='compact'] > div { overflow: hidden; padding-bottom: var(--bk-2); }
+/* In the compact form the name and its reference are one line: a long reference fades where the line ends. */
+.board-placement[data-form='compact'] .board-names { flex-wrap: nowrap; }
+.board-placement[data-form='compact'] .board-names small { flex: 0 1 auto; max-height: 1lh; overflow: hidden; }
+@supports (animation-timeline: scroll()) { .board-placement[data-form='compact'] .board-names small { animation: board-clip linear both; animation-timeline: scroll(self); } }
+/* A body that scrolls fades at its foot until its end is reached, so a cut line reads as "more below". */
+@keyframes board-more { from, 96% { mask-image: linear-gradient(black calc(100% - 1.6rem), transparent); } to { mask-image: none; } }
+@supports (animation-timeline: scroll()) { .board-placement:not([data-form='compact']) > div { animation: board-more linear both; animation-timeline: scroll(self); } }
+.board-brief { font-size: var(--bk-sm); line-height: 1.4; max-height: 2lh; overflow: hidden; overflow-wrap: anywhere; color: var(--muted-foreground); }
+.board-placement[data-form='compact'] .board-brief { max-height: min(2lh, round(down, 100%, 1lh)); }
+/* Words that go on past their room fade at the end of their last line: no ellipsis, and no word cut in half. */
+.board-excerpt { max-height: calc(var(--lines, 3) * 1lh); overflow: hidden; overflow-wrap: anywhere; }
+@keyframes board-clip { from, to { mask-image: linear-gradient(black, black), linear-gradient(90deg, black calc(100% - 5rem), transparent); mask-size: 100% calc(100% - 1lh), 100% 1lh; mask-position: top, bottom; mask-repeat: no-repeat; } }
+@supports (animation-timeline: scroll()) { .board-brief, .board-excerpt { animation: board-clip linear both; animation-timeline: scroll(self); } }
+/* "and N more": the quiet end of a list; where it is a control, it makes the brick the big one. */
+.board-more { display: block; width: fit-content; font-size: var(--bk-sm); line-height: 1.45; color: var(--faint); text-align: left; }
+button.board-more { margin: calc(-1 * var(--bk-1)) calc(-1 * var(--bk-2)); padding: var(--bk-1) var(--bk-2); border-radius: var(--radius-small); }
+button.board-more:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
+.board-rows + .board-more, .board-rows + .board-note { margin-top: var(--bk-1); }
+.board-brief > .board-state { margin-right: var(--bk-15); }
+.board-brief b, .board-brief strong { font-weight: 500; color: var(--foreground); }
+.board-brief .board-time { font-size: inherit; color: inherit; }
+
+/* Getting new data: one small breathing mark in the header's margin while a brick is drawn from what the page remembered. It takes no room. */
+.board-settling { position: absolute; left: .42rem; top: calc(var(--bk-3) + .5lh - 2px); width: 4px; height: 4px; border-radius: 50%; background: var(--board-accent); opacity: 0; animation: board-settling-in 0s linear .35s forwards; }
+/* A refresh that is answered in a blink shows nothing: the mark waits a third of a second before it appears. */
+@keyframes board-settling-in { to { opacity: .8; } }
+.board-placement[data-form='primary'] .board-settling { left: .8rem; top: calc(var(--bk-4) + .5lh - 2px); }
+.board-placement[data-form='compact'] .board-settling { top: calc(var(--bk-25) + .5lh - 2px); }
+@media (prefers-reduced-motion: no-preference) { .board-settling { animation: board-settling-in 0s linear .35s forwards, board-breathe 1.6s ease-in-out .35s infinite; } }
+
+/* The flag: a word in the waiting tone and a rim of the same, never a filled badge. */
+.board-flag { align-self: center; display: inline-flex; align-items: center; gap: var(--bk-15); margin-right: var(--bk-1); padding: 0; border-radius: 0; background: none;
+  font-size: var(--bk-xs); font-weight: 500; color: var(--flag); white-space: normal; text-align: right; }
+.board-flag::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.board-placement[data-flagged='true'] { border-color: color-mix(in srgb, var(--flag) 55%, var(--surface-edge)); }
+@keyframes board-flag { 0%, 100% { box-shadow: inset 0 1px var(--rim), 0 1px 2px var(--contact), 0 0 0 0 transparent; } 35% { box-shadow: inset 0 1px var(--rim), 0 1px 2px var(--contact), 0 0 0 5px color-mix(in srgb, var(--flag) 28%, transparent); } }
+@media (prefers-reduced-motion: no-preference) { .board-placement[data-flagged='true'] { animation: board-flag 1.4s var(--ease-settle) 2; } }
+
+/* The folded row: the board's last line. How many placements did not fit, then each as a quiet chip, under the
+   hairline that ends the field. Empty, it is nothing. */
+.boards-folded { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--bk-2); margin-top: var(--bk-3); padding-top: var(--bk-2); border-top: 1px solid var(--surface-edge);
+  overflow-x: auto; scrollbar-width: none; white-space: nowrap; font-size: var(--bk-sm); color: var(--muted-foreground); }
+.boards-folded > * { flex: none; }
+.boards-folded:empty { display: none; }
+.boards-folded-count { font-size: var(--bk-xs); letter-spacing: .06em; text-transform: uppercase; color: var(--faint); font-variant-numeric: tabular-nums; }
+.boards-folded .board-chip { font-size: var(--bk-sm); color: var(--muted-foreground); background: transparent; }
+.boards-folded .board-chip small { margin-left: var(--bk-0); font-family: var(--font-mono); font-size: var(--bk-xs); color: var(--faint); }
+.boards-folded[data-flagged='true'] .boards-folded-count { color: var(--flag); }
+
+/* ── Words ────────────────────────────────────────────────────────────────────────────────────────────────── */
+.board-lead { margin: 0; font-size: var(--bk-lg); font-weight: 500; line-height: 1.35; letter-spacing: -.005em; color: var(--foreground); overflow-wrap: anywhere; text-wrap: pretty; }
+.board-placement[data-form='side'] .board-lead { font-size: var(--bk-md); line-height: 1.4; letter-spacing: 0; }
+.board-placement[data-form='primary'] .board-lead { font-size: var(--bk-xl); font-weight: 450; line-height: 1.25; letter-spacing: -.012em; }
+/* A lead inside a section leads that section, not the brick: a size down. */
+.board-placement[data-form='primary'] .board-section .board-lead { font-size: var(--bk-lg); font-weight: 500; line-height: 1.35; letter-spacing: -.005em; }
+/* On a narrow placement (a phone) the primary form's lead is a size down, so a long title is not a wall. */
+@container (max-width: 26rem) { .board-placement[data-form='primary'] .board-lead { font-size: var(--bk-lg); font-weight: 500; line-height: 1.35; letter-spacing: -.005em; } .board-placement[data-form='primary'] > header { padding-inline: var(--bk-4); } .board-placement[data-form='primary'] > div { padding-inline: var(--bk-4); } }
+.board-note { font-size: var(--bk-sm); line-height: 1.45; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.board-placement[data-form='primary'] .board-note { font-size: var(--bk-md); }
+.board-problem { font-size: var(--bk-sm); line-height: 1.45; color: var(--tone-bad); overflow-wrap: anywhere; }
+/* Something said aloud on this page is a line of words where it happened: it does not float (../pair/screen.css gives its own alerts a shadow). */
+.boards-page :is(.board-placement, .boards-talk) [role='alert'] { box-shadow: none; }
+.board-time { font-size: var(--bk-sm); color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.board-placement .font-mono { font-size: .86em; }
+.board-placement :is(p, li, dd) a:not([class]) { color: var(--foreground); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: .18em; }
+
+/* A state: a mark and a word. The mark alone carries the tone; the word stays ink. */
+@keyframes board-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+/* ── Structure ────────────────────────────────────────────────────────────────────────────────────────────── */
+.board-section > h3, .board-placement dt, .board-choice-label, .board-field > span {
+  font-size: var(--bk-xs); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; line-height: 1.5; color: var(--faint); }
+.board-section > h3 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--bk-2); margin-bottom: var(--bk-1); }
+.board-section > h3 small { font-size: inherit; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.board-section > * + * { margin-top: var(--bk-2); }
+.board-section > h3 + * { margin-top: 0; }
+.board-placement[data-form='primary'] .board-section + .board-section { margin-top: var(--bk-5); }
+/* A section that opens (Fold): its heading is the control, a step up in ink from a plain heading, with the mark of
+   a thing that opens. Closed, the heading is all there is of it. */
+.board-fold { margin: calc(-1 * var(--bk-1)) calc(-1 * var(--bk-15)); padding: var(--bk-1) var(--bk-15); border-radius: var(--radius-small); font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; color: var(--muted-foreground); }
+.board-fold::after { content: ''; display: inline-block; width: .35rem; height: .35rem; margin-left: var(--bk-2); border: solid currentColor; border-width: 0 1.2px 1.2px 0; rotate: -45deg; translate: 0 -.1rem; }
+.board-fold[aria-expanded='true']::after { rotate: 45deg; translate: 0 -.18rem; }
+.board-fold:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
+.board-fold:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+.board-section > h3:has(> .board-fold[aria-expanded='true']) { margin-bottom: var(--bk-2); }
+/* What a Fold holds stands in the section as if it were written there (Collapsible's content is one element round it):
+   the same air between its parts, and a list straight under the heading is ruled off from it as in any section. */
+.board-section > [data-slot='collapsible-content'] > * + * { margin-top: var(--bk-2); }
+
+.board-placement dl { display: grid; gap: var(--bk-3); }
+.board-placement dd { color: var(--foreground); overflow-wrap: anywhere; min-width: 0; }
+.board-facts { grid-template-columns: minmax(4.5rem, max-content) minmax(0, 1fr); column-gap: var(--bk-4); row-gap: var(--bk-2) !important; }
+.board-facts > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
+.board-facts > div[data-wide] { display: block; }
+.board-facts > div[data-wide] + div, .board-facts > div + div[data-wide] { margin-top: var(--bk-1); }
+.board-facts dt { padding-top: var(--bk-0); }
+.board-facts dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-1) var(--bk-2); }
+.board-facts > div[data-wide] dd { display: block; }
+.board-placement dd :is(p, ul, ol) + :is(p, ul, ol) { margin-top: var(--bk-2); }
+
+.board-rows { display: block; }
+.board-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-3); padding: var(--bk-2) 0; border-top: 1px solid var(--surface-edge); }
+.board-row:first-child { border-top: 0; padding-top: var(--bk-0); }
+/* A row that left its list while what took it away is under way (the `approvals` brick's answered request). */
+.board-row[hidden] { display: none; }
+.board-section > h3 + .board-rows > .board-row:first-child, .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row:first-child { border-top: 1px solid var(--surface-edge); padding-top: var(--bk-2); }
+/* A row's title shares its first line with what stands at the row's end; the quiet line under it has the row's whole width. */
+.board-row-main { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: subgrid; min-width: 0; text-align: left; color: inherit; }
+.board-row-title, .board-row-meta { grid-column: 1 / -1; }
+.board-row:has(> .board-row-end) .board-row-title { grid-column: 1; }
+.board-row-end { grid-column: 2; grid-row: 1; align-self: start; padding-top: .1em; }
+button.board-row-main { margin: calc(-1 * var(--bk-15)) calc(-1 * var(--bk-15)); padding: var(--bk-15) var(--bk-15); border-radius: var(--radius-control); }
+button.board-row-main:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
+.board-row-title { display: block; color: var(--foreground); line-height: 1.4; overflow-wrap: anywhere; }
+.board-row-meta { display: block; margin-top: var(--bk-0); font-size: var(--bk-sm); line-height: 1.45; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.board-row-meta .board-chip { vertical-align: baseline; }
+.board-row-end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: var(--bk-1) var(--bk-2); font-size: var(--bk-sm); color: var(--muted-foreground); text-align: right; }
+.board-row-more { grid-column: 1 / -1; margin-top: var(--bk-2); display: grid; gap: var(--bk-2); }
+/* What a row holds under its words keeps its own width: a chip there is a chip, not a bar. */
+.board-row-more > :is(.board-chip, .board-meta) { justify-self: start; }
+/* A row's own controls (RowTools): unseen until the row is pointed at or holds the keyboard; always there where
+   nothing can point. They keep their room, so nothing moves when they appear. */
+.board-row-tools { display: inline-flex; align-items: baseline; gap: var(--bk-0); opacity: 0; }
+.board-row:is(:hover, :focus-within) > .board-row-end > .board-row-tools { opacity: 1; }
+@media (hover: none) { .board-row-tools { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) { .board-row-tools { transition: opacity .15s; } }
+.board-row-end > .board-row-tools > .board-action[data-kind='quiet'] { margin-block: calc(-1 * var(--bk-15)); }
+/* A flagged row's mark hangs in the margin, so its words stay in line with the rows around it. */
+.board-row[data-flagged] { position: relative; }
+.board-row[data-flagged] .board-row-title::before { content: ''; position: absolute; left: -.68rem; top: calc(var(--bk-2) + .5lh - 2.5px); width: 5px; height: 5px; border-radius: 50%; background: var(--flag); }
+.board-row[data-flagged]:first-child .board-row-title::before { top: calc(var(--bk-0) + .5lh - 2.5px); }
+.board-section > h3 + .board-rows > .board-row[data-flagged]:first-child .board-row-title::before, .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row[data-flagged]:first-child .board-row-title::before { top: calc(var(--bk-2) + .5lh - 2.5px); }
+@container (max-width: 22rem) {
+  .board-rows:not([data-ends='beside']) > .board-row { grid-template-columns: minmax(0, 1fr); }
+  .board-rows:not([data-ends='beside']) > .board-row > .board-row-end { grid-column: 1; grid-row: auto; justify-content: flex-start; margin-top: var(--bk-1); padding-top: 0; }
+  .board-rows:not([data-ends='beside']) > .board-row:has(> .board-row-end) .board-row-title { grid-column: 1 / -1; }
+}
+
+/* ── Controls ─────────────────────────────────────────────────────────────────────────────────────────────── */
+.board-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); margin-top: var(--bk-3); }
+.board-line:first-child { margin-top: 0; }
+.board-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); }
+.board-action:focus-visible, .board-seg button:focus-visible, .board-menu:focus-visible, .board-menu-list button:focus-visible, .board-input:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+/* The keyboard's ring on a control of the kit's (./ui): the page's own sheet clears every outline (../pair/screen.css), so it is said here once. */
+.board-placement :is([data-slot='button'], [data-slot='input'], [data-slot='textarea'], [data-slot='toggle-group-item'], [data-slot='select-trigger']):focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+/* The page's focus cue lays a wash of the control's own ink over it (../pair/screen.css); a filled control keeps its fill. */
+.board-placement :is([data-slot='button'][data-variant='default'], [data-slot='toggle-group-item'][data-state='on']):focus-visible { background-image: none; }
+/* Under a finger every control is at least 40 px tall. What sits in a line of words (a chip, a title that opens)
+   keeps its look and grows its touch area instead. */
+@media (pointer: coarse) {
+  .board-action, .board-seg button, .board-menu, .board-menu-list button, .board-input, .board-picker-found button, .board-ticket, button.board-step-line, .board-threads-line > a, .board-approval-reason > summary, .board-person-note > summary { min-height: 2.5rem; }
+  .board-action, .board-seg button, .board-menu, .board-approval-reason > summary { display: inline-flex; align-items: center; }
+  button.board-row-main { min-height: 2.5rem; align-content: center; }
+  :is(.board-chip, button.board-more, .board-opens, .board-fold, .board-activity-open, .board-placement :is(p, li, dd) a:not([class])) { position: relative; }
+  :is(.board-chip, button.board-more, .board-activity-open, .board-placement :is(p, li, dd) a:not([class]))::after, :is(.board-opens, .board-fold)::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2.5rem; translate: 0 -50%; }
+  .board-check { min-height: 2.5rem; align-items: center; }
+}
+@media (prefers-reduced-motion: no-preference) { .board-action, .board-seg button, .board-chip, button.board-row-main { transition: border-color .2s, background-color .2s, color .2s; } }
+.board-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bk-2); }
+.board-confirm > p { flex: 1 0 100%; font-size: var(--bk-sm); color: var(--foreground); }
+
+.board-field { display: grid; gap: var(--bk-1); }
+.board-placement label.board-line > span { min-width: 5.5rem; }
+.board-form { display: grid; gap: var(--bk-3); }
+
+.board-choice { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-1) var(--bk-3); }
+.board-choice-label { flex: none; min-width: 4.5rem; }
+/* Choices written by hand (`className="board-seg"`, where several may be pressed at once): the look of ./ui/toggle-group.tsx, said again for markup that is not the kit's. */
+.board-seg:where(:not([data-slot])) { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--radius-inner); background: var(--wash); }
+.board-seg:where(:not([data-slot])) button { font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-1) var(--bk-25); border-radius: var(--radius-small); color: var(--muted-foreground); text-align: left; }
+.board-seg:where(:not([data-slot])) button:hover:enabled { color: var(--foreground); }
+.board-seg:where(:not([data-slot])) button[aria-pressed='true'] { background: var(--popover); color: var(--foreground); box-shadow: var(--shadow-raised); }
+.board-seg:where(:not([data-slot])) button:disabled { opacity: .45; }
+/* The list in place (Menu's `inPlace`, plain elements): its control wears the look of ./ui/select.tsx's trigger, said again here. */
+.board-menu:where(:not([data-slot])) { display: inline-flex; align-items: center; gap: var(--bk-15); font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2) var(--bk-15) var(--bk-25); border: 1px solid var(--surface-edge); border-radius: var(--radius-control); color: var(--foreground); text-align: left; }
+.board-menu:where(:not([data-slot])):hover:enabled { background: var(--wash); }
+.board-menu:where(:not([data-slot])) svg { flex: none; width: .8rem; height: .8rem; fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.board-menu:where(:not([data-slot]))[aria-expanded='true'] svg { rotate: 180deg; }
+.board-menu-list { flex: 1 0 100%; display: grid; margin-top: var(--bk-1); padding: var(--bk-1); border: 1px solid var(--surface-edge); border-radius: var(--radius-inner); background: var(--popover); max-height: 14rem; overflow: auto; scrollbar-width: thin; }
+.board-menu-list button { font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2); border-radius: var(--radius-small); color: var(--foreground); text-align: left; }
+.board-menu-list button:hover { background: var(--wash); }
+.board-menu-list button[aria-selected='true'] { font-weight: 500; }
+.board-menu-list button[aria-selected='true']::after { content: '✓'; float: right; color: var(--board-accent); }
+
+.board-meter { display: block; height: 3px; border-radius: var(--radius-bar); background: var(--wash); overflow: hidden; }
+.board-meter i { display: block; height: 100%; border-radius: var(--radius-bar); background: var(--tone-working); }
+.board-meter[data-tone='waiting'] i { background: var(--tone-waiting); }
+.board-meter[data-tone='bad'] i { background: var(--tone-bad); }
+.board-meter[data-tone='neutral'] i { background: var(--muted-foreground); }
+@media (prefers-reduced-motion: no-preference) { .board-meter i { transition: width .6s var(--ease-settle); } }
+
+/* A chip: a reference that places its brick. A mark, its words, a hairline round them. */
+/* A chip's words wrap like any label's; over two lines its ends are still round. */
+.boards-folded .board-chip { white-space: nowrap; max-width: none; }
+.board-chip:focus-visible { outline: 0; }
+.board-chip i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--board-accent); }
+.board-chip[data-flagged='true'] { border-color: var(--flag); }
+.board-chip[data-flagged='true'] i { background: var(--flag); }
+/* Output as it was written: a program's last lines, a command in full. */
+.board-tail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; font-size: var(--bk-xs); line-height: 1.5; color: var(--muted-foreground); scrollbar-width: thin; }
+
+/* A line of small things under a lead: a state, who, where, when. */
+.board-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-1) var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-meta > * { min-width: 0; }
+.board-meta .board-time { color: inherit; }
+.board-priority { font-family: var(--font-mono); font-size: var(--bk-xs); color: var(--muted-foreground); border: 1px solid var(--surface-edge); border-radius: var(--radius-small); padding: 0 var(--bk-15); }
+.board-linked { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--bk-2); color: var(--muted-foreground); font-size: var(--bk-sm); }
+.board-linked-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--bk-2); }
+.board-pick { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-2); }
+.board-pick .board-input { flex: 1 1 12rem; width: auto; }
+
+/* ── Steps: a session's log. One line a step: a mark, what ran, and what it said when opened. No boxes. ─────── */
+.board-steps { display: block; font-size: var(--bk-sm); line-height: 1.5; }
+/* A session's big form reads as a conversation (session-trace.tsx): the chat's own messages and folds, in a log that
+   scrolls on its own and keeps the newest in view. */
+/* It is read as the thread's own pane is (pair/screen.css, .pair-chat-body): its own surface, the asker's bubbles
+   filled and edged, the agent's words in the foreground colour at the chat's size, each speaker's turn apart from the
+   next, and tool steps quiet between them. Both looks come from the page's colours. */
+.board-session-talk { --secondary: light-dark(#dfe3e1, #3b4048); --border: light-dark(#c3c8c6, #555c66); --input: var(--border);
+  display: flex; flex-direction: column; gap: var(--bk-5); font-size: var(--bk-md); line-height: 1.55; color: var(--foreground); }
+.board-session-talk[data-scroll] { max-height: 36rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent;
+  padding: var(--bk-4); border: 1px solid var(--surface-edge); border-radius: var(--radius-frame);
+  background: light-dark(color-mix(in srgb, var(--foreground) 2.5%, transparent), var(--wash)); }
+.board-session-turn { display: flex; flex-direction: column; gap: var(--bk-3); min-width: 0; }
+.board-session-talk [data-slot='message'] { font-size: inherit; }
+.board-session-talk [data-slot='message-header'] { font-size: var(--bk-xs); letter-spacing: .01em; color: var(--muted-foreground); }
+.board-session-talk [data-slot='bubble-content'] { font-size: inherit; line-height: 1.55; }
+.board-session-talk [data-variant='ghost'] > [data-slot='bubble-content'] { color: var(--foreground); }
+.board-session-talk [data-variant='secondary'] > [data-slot='bubble-content'] { border-color: var(--border); color: var(--foreground); }
+.board-session-talk [data-variant='destructive'] > [data-slot='bubble-content'] { color: var(--tone-bad); }
+.board-session-talk [data-slot='trace-line'] { font-size: var(--bk-sm); }
+.board-session-talk [data-slot='trace-collapsible-content-inner'] > .board-steps { margin-top: 0; }
+.board-session-run[data-folded='false'] > .board-steps { margin-inline-start: calc(-1 * var(--bk-0)); }
+.board-step-code { min-width: 0; }
+.board-step-code [data-slot='code-block'] { background: var(--card); }
+.board-step-code [data-slot='code-block-content'] { font-size: var(--bk-xs); line-height: 1.5; }
+.board-step-code[data-failed] [data-slot='code-block-content'] { color: var(--tone-bad); }
+.board-steps[data-scroll] { max-height: 26rem; overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--surface-edge) transparent; }
+.board-step-line { display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--bk-2); width: 100%; padding: var(--bk-1) var(--bk-15) var(--bk-1) var(--bk-0); margin-inline: calc(-1 * var(--bk-0)); border-radius: var(--radius-small); text-align: left; color: var(--muted-foreground); }
+button.board-step-line:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
+/* A step's mark: the chat's icon for its kind (terminal, subagent, tool), in the colour of where it stands. */
+.board-step-line > i { align-self: center; justify-self: center; display: flex; color: var(--faint); opacity: .85; }
+.board-step-line > i > svg { width: .875rem; height: .875rem; }
+.board-step[data-state='running'] > .board-step-line > i { color: var(--tone-working); opacity: 1; }
+.board-step[data-state='failed'] > .board-step-line > i { color: var(--tone-bad); opacity: 1; }
+@media (prefers-reduced-motion: no-preference) { .board-step[data-state='running'] > .board-step-line > i { animation: board-breathe 2.4s ease-in-out infinite; } }
+.board-step [data-slot='trace-title'] { color: var(--foreground); overflow-wrap: anywhere; }
+.board-step [data-slot='trace-title'][data-command] { font-family: var(--font-mono); font-size: .92em; }
+.board-step [data-slot='trace-description'] { grid-column: 3; grid-row: 1; font-size: var(--bk-xs); color: var(--faint); }
+.board-step[data-state='done'] > .board-step-line > [data-slot='trace-description'] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.board-step[data-state='failed'] > .board-step-line > [data-slot='trace-description'] { color: var(--tone-bad); }
+.board-step[data-state='running'] > .board-step-line > [data-slot='trace-description'] { color: var(--tone-working); }
+button.board-step-line::after { content: ''; grid-column: 3; grid-row: 1; justify-self: end; width: .35rem; height: .35rem; border: solid var(--faint); border-width: 0 1.2px 1.2px 0; rotate: -45deg; opacity: 0; translate: 0 -.15rem; }
+.board-step[data-state='done'] > button.board-step-line:is(:hover, :focus-visible)::after, .board-step[data-state='done'][data-open='true'] > button.board-step-line::after { opacity: 1; }
+.board-step[data-open='true'] > button.board-step-line::after { rotate: 45deg; }
+.board-step { position: relative; }
+.board-step-more { margin: var(--bk-0) 0 var(--bk-2) 1.25rem; padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); display: grid; gap: var(--bk-2); }
+.board-step-more .board-tail { max-height: 14rem; margin: 0; }
+.board-tail[data-failed] { color: var(--tone-bad); }
+.board-tool-counts { display: inline-flex; flex-wrap: wrap; gap: 0 var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+
+/* ── What the work bricks add ─────────────────────────────────────────────────────────────── */
+
+/* lanes: three columns of quiet cards while the placement has the room, one column of plain rows when it has not. */
+.board-lanes { display: flex; flex-direction: row; align-items: flex-start; gap: var(--bk-3); }
+.board-lanes > section { flex: 1 1 0; min-width: 0; }
+.board-lanes > section[data-empty='true'] { flex: 0 0 6.5rem; }
+.board-lanes h3 { display: flex; justify-content: space-between; margin-bottom: var(--bk-2); padding-bottom: var(--bk-15); border-bottom: 1px solid var(--surface-edge);
+  font-size: var(--bk-xs); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.board-lanes h3 small { font-size: inherit; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.board-lanes ul { display: grid; gap: var(--bk-15); }
+.board-ticket { display: block; width: 100%; padding: var(--bk-2) var(--bk-25); border: 1px solid var(--surface-edge); border-radius: var(--radius-inner);
+  background: color-mix(in srgb, var(--popover) 70%, transparent); color: var(--foreground); font-size: var(--bk-sm); line-height: 1.35; text-align: left; }
+.board-ticket:hover { border-color: var(--ring); }
+.board-ticket small { display: block; margin-top: var(--bk-1); font-size: var(--bk-xs); line-height: 1.45; color: var(--faint); overflow-wrap: anywhere; }
+.board-ticket small + small { margin-top: 0; color: var(--muted-foreground); }
+.board-lanes li > .board-more { padding-left: var(--bk-0); }
+@container (max-width: 26rem) {
+  .board-lanes, .board-placement[data-form='side'] .board-lanes { flex-direction: column; align-items: stretch; gap: var(--bk-4); }
+  .board-lanes > section, .board-lanes > section[data-empty='true'] { flex: none; }
+  .board-lanes > section[data-empty='true'] ul { display: none; }
+  .board-lanes ul { gap: 0; }
+  .board-lanes .board-ticket { border: 0; border-radius: var(--radius-small); background: none; padding: var(--bk-15) var(--bk-15); margin-inline: calc(-1 * var(--bk-15)); width: calc(100% + .7rem); }
+  .board-lanes .board-ticket:hover { background: var(--wash); }
+  .board-lanes .board-ticket small { display: inline; margin-left: var(--bk-2); }
+  .board-lanes .board-ticket small + small { display: none; }
+}
+@container (min-width: 26.01rem) { .board-placement[data-form='side'] .board-lanes { flex-direction: row; align-items: flex-start; } .board-placement[data-form='side'] .board-lanes > section { flex: 1 1 0; } }
+.board-lanes-tools { display: grid; gap: var(--bk-4); }
+.board-lanes-tools .board-row-end .board-action { margin-block: calc(-1 * var(--bk-15)); }
+
+/* project */
+.board-project-goal { color: var(--foreground); }
+.board-placement[data-form='side'] .board-project-goal { font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-project-said { display: block; }
+.board-project-said + .board-project-said { margin-top: var(--bk-0); }
+
+/* trend: two totals as the lead, two series in the page's two tones (warm for opened, the accent for closed). */
+.board-trend { --opened: var(--series-opened); --closed: var(--series-closed); gap: var(--bk-2); height: auto; }
+.board-trend-key { gap: var(--bk-1) var(--bk-5); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-trend-key b { font-size: var(--bk-lg); font-weight: 500; margin-right: var(--bk-15); font-variant-numeric: tabular-nums; }
+.board-trend[data-form='primary'] .board-trend-key b { font-size: var(--bk-xl); font-weight: 450; letter-spacing: -.012em; }
+.board-trend-key i { width: 10px; height: 2px; border-radius: var(--radius-bar); margin-right: var(--bk-2); vertical-align: middle; }
+.board-trend rect[data-series] { opacity: .85; }
+.board-trend g[data-on='true'] rect[data-series] { opacity: 1; }
+.board-trend svg { height: 72px; }
+.board-trend[data-form='primary'] .board-trend-plot { margin-top: var(--bk-5); }
+.board-trend-tip { font-size: var(--bk-xs); border-radius: var(--radius-small); color: var(--muted-foreground); }
+.board-trend-tip b { font-weight: 500; color: var(--foreground); }
+.board-trend-axis { font-size: var(--bk-xs); color: var(--faint); }
+.board-trend-day { border-top: 0; padding-top: var(--bk-3); display: block; }
+.board-trend-list { display: grid; }
+.board-trend-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--bk-2); padding: var(--bk-15) 0; color: var(--foreground); }
+.board-trend-list li > i { align-self: center; width: 10px; height: 2px; border-radius: var(--radius-bar); }
+.board-trend-list li > span:first-of-type { min-width: 3.4rem; font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-trend-hint { color: var(--faint) !important; }
+.board-trend rect[data-series] { rx: 2px; }
+
+/* comments: who and when in one quiet line, then the words. */
+.board-comments { display: grid; }
+.board-comments > li { padding: var(--bk-25) 0; border-top: 1px solid var(--surface-edge); color: var(--foreground); }
+.board-comments > li:first-child { border-top: 0; padding-top: var(--bk-0); }
+.board-comments .board-meta { margin-bottom: var(--bk-0); }
+.board-comments .board-meta b { font-weight: 500; color: var(--foreground); }
+.board-comments .board-meta .board-time { color: var(--faint); }
+.board-comments :is(p, ul, ol) + :is(p, ul, ol) { margin-top: var(--bk-2); }
+
+/* the ticket picker: what was found, as a short list under the input. */
+.board-picker-found { flex: 1 0 100%; display: grid; padding: var(--bk-1); border: 1px solid var(--surface-edge); border-radius: var(--radius-inner); background: var(--popover); }
+.board-picker-found button { font-size: var(--bk-sm); line-height: 1.4; padding: var(--bk-15) var(--bk-2); border-radius: var(--radius-small); color: var(--foreground); text-align: left; }
+.board-picker-found button:hover:enabled, .board-picker-found button:focus-visible { background: var(--wash); outline: 0; }
+.board-picker-found button .font-mono { color: var(--faint); }
+.board-picker-found .board-note { padding: var(--bk-15) var(--bk-2); }
+.board-field .board-picker-found, .board-field > .board-note { margin-top: var(--bk-1); }
+
+/* rows whose end holds a quiet control: the control sits on the row's first line without making it taller. */
+.board-row-end > .board-action[data-kind='quiet'] { margin-block: calc(-1 * var(--bk-15)); margin-right: calc(-1 * var(--bk-2)); }
+.board-row-more > .board-pick { align-items: center; }
+.board-repository-number { color: var(--faint); margin-right: var(--bk-0); }
+.board-pull-list { display: grid; gap: var(--bk-0); justify-items: start; }
+.board-pull-list .board-state { white-space: normal; }
+/* A changed file's patch: code keeps its lines. A line longer than the placement is reached by scrolling the
+   patch sideways (the one thing on a board that may), so indentation still reads as structure. The lines are as
+   wide as the longest, so an added or removed line's ground runs the whole way. */
+/* A long line wraps, and what runs over hangs two characters in from the line's sign, so a wrapped line is never
+   taken for a new one (Jonathan, 2026-11-28: "ok lets wrap"; GitLab wraps a diff's long lines by default). */
+.board-patch { margin: 0; font-family: var(--font-mono); font-size: var(--bk-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; color: var(--muted-foreground); }
+.board-patch > code { display: block; font: inherit; }
+.board-patch > code > span { display: block; padding-inline: calc(var(--bk-2) + 2ch) var(--bk-2); text-indent: -2ch; }
+.board-patch-add { color: var(--foreground); background: color-mix(in srgb, var(--tone-good) 13%, transparent); }
+.board-patch-remove { color: var(--foreground); background: color-mix(in srgb, var(--tone-bad) 13%, transparent); }
+.board-patch-hunk { margin-block: var(--bk-1); color: var(--muted-foreground); background: var(--wash); }
+.board-patch-hunk:first-child { margin-top: 0; }
+/* file: a file the agent placed (./bricks-file.tsx). An image fitted to the brick, pressed open to its full size in place
+   (never wider than the brick: nothing on a board scrolls sideways); text and code numbered by the sheet, wrapping as a
+   patch does; markdown as all prose is (../pair/prose.css). */
+.board-file-picture { display: block; width: 100%; padding: 0; border: 0; background: transparent; border-radius: var(--radius-inner); cursor: zoom-in; }
+.board-file-picture[data-size='full'] { cursor: zoom-out; }
+.board-file-picture[data-size='thumb'] { cursor: default; }
+.board-file-picture:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 2px; }
+.board-file-image { display: block; margin-inline: auto; max-width: 100%; height: auto; object-fit: contain; border-radius: var(--radius-small);
+  background: repeating-conic-gradient(var(--wash) 0% 25%, transparent 0% 50%) 50% / 16px 16px; }
+.board-file-picture[data-size='fit'] .board-file-image { max-height: min(60vh, 34rem); }
+.board-file-picture[data-size='thumb'] .board-file-image { max-height: 9.5rem; margin-inline: 0; }
+.board-file-caption { overflow-wrap: anywhere; }
+.board-file-where { overflow-wrap: anywhere; }
+.board-file-text { margin: 0; font-family: var(--font-mono); font-size: var(--bk-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
+  color: var(--foreground); counter-reset: board-file-line; }
+.board-file-text:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 2px; }
+.board-file-text > code { display: block; font: inherit; }
+.board-file-line { display: block; position: relative; padding-left: 5ch; counter-increment: board-file-line; }
+.board-file-line::before { content: counter(board-file-line); position: absolute; left: 0; width: 3.5ch; text-align: right; color: var(--faint); user-select: none; }
+.board-row-ref { color: var(--faint); margin-left: var(--bk-15); white-space: nowrap; }
+.board-placement[data-form='side'] form[aria-label='File a ticket'] { gap: var(--bk-2); }
+.board-placement[data-form='side'] form[aria-label='File a ticket'] textarea { min-height: 2.2em; }
+.board-backlog-priority { margin-right: var(--bk-2); vertical-align: .08em; }
+
+/* ── What the attention bricks add ─────────────────────────────────────────────────────────────── */
+/* approval: the question it asks, in ink under the lead; what to weigh before an answer; the reason for denying. */
+.board-approval-ask { color: var(--foreground); overflow-wrap: anywhere; }
+.board-approval-caution { font-size: var(--bk-sm); color: var(--tone-waiting); overflow-wrap: anywhere; }
+.board-approval-reason > summary { width: fit-content; font-size: var(--bk-sm); color: var(--muted-foreground); cursor: pointer; list-style: none; }
+.board-approval-reason > summary::-webkit-details-marker { display: none; }
+.board-approval-reason > summary:is(:hover, :focus-visible) { color: var(--foreground); outline: 0; text-decoration: underline; text-underline-offset: .18em; }
+.board-approval-reason[open] > summary { margin-bottom: var(--bk-2); }
+.board-approval-change { display: grid; gap: var(--bk-3); padding-top: var(--bk-3); border-top: 1px solid var(--surface-edge); }
+/* inbox: the folder being read, among the counts of the others. */
+.board-meta > [data-on] { color: var(--foreground); }
+/* threads: a conversation is an ordinary link: its title in ink, its agent quiet beside it, its marks after. */
+.board-placement .board-rows .board-threads-line > a { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--bk-2); margin: calc(-1 * var(--bk-15)) calc(-1 * var(--bk-15)); padding: var(--bk-15) var(--bk-15); border-radius: var(--radius-control); color: var(--foreground); text-decoration: none; }
+.board-threads-line > a:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
+.board-threads-line small { font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-state[data-unread='true'] { --tone: var(--tone-waiting); }
+
+/* ── What the agents bricks add ─────────────────────────────────────────────────────────────── */
+/* An agent's face beside its name: the lead of the agent brick, and small in a roster row. */
+.board-agent-head { display: flex; align-items: center; gap: var(--bk-3); }
+.board-agent-head > div { min-width: 0; display: grid; gap: var(--bk-1); }
+.board-agent-name { display: inline-flex; align-items: center; gap: var(--bk-2); }
+.board-agents-more { color: var(--faint); }
+.board-agents .board-row-more { margin-top: var(--bk-1); }
+/* A roster row's state stands level with the name beside the face. */
+.board-agents .board-row-end { align-self: center; padding-top: 0; }
+.board-row-end .board-action { padding: var(--bk-0) var(--bk-2); }
+.board-row-end .board-confirm { justify-content: flex-end; }
+.board-agents .board-row-more { padding-left: calc(32px + var(--bk-2)); }
+.board-tempo .board-row-meta > span { display: block; }
+.board-tempo-times { font-variant-numeric: tabular-nums; }
+.board-tempo-times { color: var(--faint); }
+.board-tempo-failed { color: var(--tone-bad); }
+
+/* ── What the knowledge bricks add ─────────────────────────────────────────────────────────────── */
+/* A knowledge page is read: a comfortable measure; its markdown is prose as everywhere (../pair/prose.css). */
+.board-knowledge-body { max-width: 40rem; color: var(--foreground); line-height: 1.6; overflow-wrap: anywhere; }
+.board-knowledge-body[data-form='side'] { font-size: var(--bk-sm); color: var(--muted-foreground); line-height: 1.5; }
+.board-knowledge-add { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-2); }
+.board-knowledge-add .board-input { flex: 1 1 12rem; width: auto; }
+/* A person: a sentence of who they are under the name; an address with what is known of it small beside it. */
+.board-person-summary { color: var(--foreground); overflow-wrap: anywhere; text-wrap: pretty; }
+.board-person-reach { display: grid; gap: var(--bk-0); min-width: 0; }
+.board-person-reach > small { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-person-reach > small .board-state { color: inherit; }
+.board-person-card { display: grid; gap: var(--bk-2); padding: var(--bk-3) 0; border-top: 1px solid var(--surface-edge); }
+.board-person-note > summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--bk-3); cursor: pointer; color: var(--foreground); list-style: none; }
+.board-person-note > summary::-webkit-details-marker { display: none; }
+.board-person-note > summary > span::before { content: '›'; display: inline-block; width: 1em; color: var(--faint); }
+.board-person-note[open] > summary > span::before { rotate: 90deg; }
+.board-person-note > p { margin: var(--bk-1) 0 0 1em; }
+.board-person-reach .board-time, .board-person-note .board-time { color: inherit; }
+.board-placement[data-form='side'] .board-person-summary { font-size: var(--bk-sm); color: var(--muted-foreground); }
+/* A list's search: one field, and its control beside it. */
+.board-search { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-2); }
+.board-search .board-input { flex: 1 1 12rem; width: auto; }
+/* Activity: an entry's title opens it in place; what it holds sits under a hairline at its left. */
+.board-activity-open { display: inline; margin: calc(-1 * var(--bk-1)) calc(-1 * var(--bk-15)); padding: var(--bk-1) var(--bk-15); border-radius: var(--radius-small); color: inherit; text-align: left; overflow-wrap: anywhere; }
+.board-activity-open:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
+.board-activity-open[aria-expanded='true'] { font-weight: 500; }
+.board-activity-entry { padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); }
+/* The household's zone, said once in a brick whose times are the household's clock (a schedule, a day's log). */
+.board-zone { font-size: var(--bk-xs); letter-spacing: .02em; color: var(--faint); white-space: nowrap; }
+.board-actions > .board-zone { margin-left: auto; }
+/* A time inside a quiet line is part of that line. */
+:is(.board-row-meta, .board-note, .board-meta, .board-secrets-grant) .board-time { color: inherit; font-size: inherit; }
+/* What a row holds under its title is always the smaller hand, in any form, and a primary form's rows have more air. */
+.board-row .board-note { font-size: var(--bk-sm); }
+.board-placement[data-form='primary'] .board-row { padding-block: var(--bk-25); }
+.board-placement[data-form='primary'] .board-row:first-child { padding-top: var(--bk-0); }
+.board-placement[data-form='primary'] .board-section > h3 + .board-rows > .board-row:first-child, .board-placement[data-form='primary'] .board-section > h3 + [data-slot='collapsible-content'] > .board-rows:first-child > .board-row:first-child { padding-top: var(--bk-25); }
+
+/* ── What the settings bricks add ─────────────────────────────────────────────────────────────── */
+/* A row that opens in place: its name is the control, a small mark says which way it goes. */
+.board-opens { display: inline; text-align: left; color: var(--foreground); border-radius: var(--radius-small); margin: calc(-1 * var(--bk-0)) calc(-1 * var(--bk-15)); padding: var(--bk-0) var(--bk-15); }
+.board-opens::after { content: ''; display: inline-block; width: .35rem; height: .35rem; margin-left: var(--bk-2); border: solid var(--faint); border-width: 0 1.2px 1.2px 0; rotate: -45deg; translate: 0 -.12rem; }
+.board-opens[aria-expanded='true']::after { rotate: 45deg; translate: 0 -.2rem; }
+.board-opens:is(:hover, :focus-visible) { background: var(--wash); outline: 0; }
+.board-opened { display: grid; gap: var(--bk-4); margin: var(--bk-1) 0 var(--bk-2) var(--bk-0); padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); min-width: 0; }
+.board-number { font-variant-numeric: tabular-nums; color: var(--foreground); }
+/* The catch-up's numbers: the period in small capitals, then a row of figures, each a number over its label, set apart
+   by a hairline at its start, not boxed. A figure that places a brick is quiet until pointed at, as a chip is. */
+.board-numbers-period { font-size: var(--bk-xs); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; line-height: 1.5; color: var(--faint); }
+.board-numbers > * + * { margin-top: var(--bk-2); }
+.board-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: var(--bk-2) var(--bk-3); }
+.board-tile { display: grid; align-content: start; gap: var(--bk-0); width: 100%; height: 100%; padding: var(--bk-1) var(--bk-2) var(--bk-1) var(--bk-25);
+  border-left: 1px solid var(--surface-edge); text-align: left; font: inherit; color: inherit; }
+button.board-tile { border-radius: 0 var(--radius-small) var(--radius-small) 0; }
+button.board-tile:is(:hover, :focus-visible) { background: var(--wash); border-left-color: var(--board-accent); outline: 0; }
+.board-tile-n { font-size: var(--bk-xl); font-weight: 450; line-height: 1.15; letter-spacing: -.012em; }
+.board-tile-label { font-size: var(--bk-sm); line-height: 1.35; color: var(--muted-foreground); }
+.board-tile-detail { font-size: var(--bk-xs); line-height: 1.4; color: var(--faint); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) { button.board-tile { transition: background-color .2s, border-color .2s; } }
+/* Usage windows: a name, a bar, how full, and when it resets, on one line each. */
+.board-windows { display: grid; grid-template-columns: max-content minmax(3rem, 1fr) max-content; align-items: center; gap: var(--bk-15) var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-windows > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.board-windows-none { grid-column: 2 / -1; color: var(--faint); }
+.board-windows small { grid-column: 2 / -1; font-size: var(--bk-xs); color: var(--faint); }
+.board-windows small .board-time { font-size: inherit; color: inherit; }
+.board-account-link { overflow-wrap: anywhere; color: var(--foreground); padding: var(--bk-2) var(--bk-3); border-radius: var(--radius-control); background: var(--wash); }
+/* Appearance: each choice a name on the left and its options on the right, on one line where there is room. */
+.board-appearance { display: grid; gap: var(--bk-3); }
+.board-appearance .board-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--bk-0) var(--bk-3); }
+.board-appearance-name { color: var(--foreground); }
+.board-appearance small { grid-column: 1 / -1; grid-row: 2; font-size: var(--bk-sm); color: var(--muted-foreground); max-width: 34rem; }
+@container (max-width: 26rem) { .board-appearance .board-choice { grid-template-columns: minmax(0, 1fr); } .board-appearance small { grid-row: auto; } }
+/* A machine's open alert: its reading in the brick's own ink, after the small mark of something that waits. It does not shout. */
+.board-machines-alert { position: relative; padding-left: var(--bk-3); font-size: var(--bk-sm); color: var(--foreground); }
+.board-machines-alert::before { content: ''; position: absolute; left: 0; top: calc(.5lh - 2.5px); width: 5px; height: 5px; border-radius: 50%; background: var(--tone-waiting); }
+.board-machines-lines { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: var(--bk-3); align-items: end; }
+.board-check { display: flex; align-items: baseline; gap: var(--bk-2); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-check input { accent-color: var(--board-accent); translate: 0 .1rem; }
+.board-secrets-grant { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--bk-1) var(--bk-3); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-bridges-text { max-height: 7.5em; font-family: inherit; font-size: var(--bk-sm); color: var(--foreground); padding-left: var(--bk-3); border-left: 1px solid var(--surface-edge); }
+.board-bridges-text[data-short] { max-height: 4.5em; overflow: hidden; }
+.board-household-who { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--bk-2); flex: 1 0 100%; font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-household-token { overflow-wrap: anywhere; user-select: all; }
+/* A flagged row's mark is its own: a row opened inside it does not wear it. */
+.board-row[data-flagged] .board-row:not([data-flagged]) .board-row-title::before { content: none; }
+/* Two questions side by side: while one is open, the other's control steps aside. */
+.board-bridges-review:has(> .board-confirm) > .board-action { display: none; }
+/* A body that failed to load, after the placement's own retries (brick-kit.tsx, Lost): a quiet line and its ways on. */
+.board-lost { display: grid; gap: var(--bk-25); }
+/* A long form's groups (Group): a small heading over a few fields, parted from the next by air. */
+.board-group { display: grid; gap: var(--bk-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+.board-group > legend { padding: 0; margin-bottom: var(--bk-2); font-size: var(--bk-sm); font-weight: 500; color: var(--foreground); }
+.board-form > .board-group { margin-top: var(--bk-3); }
+/* Where the placement is wide, a group's short fields stand two to a row; a choice, a long field and a note keep the row. */
+@container (min-width: 34rem) {
+  .board-group { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--bk-4); align-items: start; }
+  .board-group > :is(.board-choice, .board-note, .board-problem, .board-field:has(> textarea)) { grid-column: 1 / -1; }
+}
+/* In a group a choice stands like a field: its label over it, so every control starts at the same edge. */
+.board-group > .board-choice { display: grid; justify-items: start; gap: var(--bk-1); }
+/* A brick's last quiet line: when it was last read, and the control that reads it again. */
+.board-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--bk-1) var(--bk-3); padding-top: var(--bk-3); border-top: 1px solid var(--surface-edge); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.board-foot > .board-action[data-kind='quiet'] { margin-block: calc(-1 * var(--bk-15)); }
+.board-lost-why { font-size: var(--bk-xs); color: var(--faint); overflow-wrap: anywhere; user-select: all; }
+
+/* ── The board's header row (added 2026-11-28, t-2428) ───────────────────────────────────────────────────── */
+/* The header row (./board-head.tsx): one line of a fixed height whatever comes and goes in it. The heading, the
+   attention chips (they take what room is left, and what does not fit is a +N), the page's notices, one quiet mark
+   while the board gets new data, and Close as an icon at the far end. Nothing in it wraps; its lists open over the
+   field beneath, never inside the row. */
+.boards-head { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: var(--bk-3); block-size: 2rem; margin-bottom: 1rem; white-space: nowrap; }
+.boards-head h1 { flex: 0 1 auto; min-width: 4rem; max-width: 45%; overflow: hidden; font-size: 1.05rem; font-weight: 600; }
+.boards-head h1:empty { display: none; }
+/* Words cut where the row runs out fade at the line's end, as the kit's do (`board-clip`): no ellipsis. Only words
+   that overflow fade: the timeline of one that fits is inactive. */
+@keyframes boards-head-fade { from, 96% { mask-image: linear-gradient(90deg, black calc(100% - 2rem), transparent); } to { mask-image: none; } }
+@supports (animation-timeline: scroll()) { .boards-head :is(h1, .boards-attention span, .boards-notice-words) { animation: boards-head-fade linear both; animation-timeline: scroll(self inline); } }
+.boards-head-chips { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: var(--bk-2); overflow: hidden; }
+/* With chips to show the strip keeps room, beside any notices, for one chip and its +N (`CHIP_ROOM` and `MORE_ROOM`),
+   or on a phone for the count: the notices' words are what give way. */
+.boards-head-chips[data-some='true'] { min-width: 16rem; }
+.boards-head .board-chip { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow-wrap: normal; }
+.boards-attention { max-width: 12.5rem; }
+.boards-attention span { min-width: 0; overflow: hidden; }
+.boards-head-more { flex: none; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+/* The page's notices: one is said in the row, two or more fold to one button that opens them (./board-head.tsx). */
+.boards-notices { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; }
+.boards-notice-fold { display: none; flex: none; align-items: center; gap: var(--bk-15); font-size: var(--bk-sm); font-weight: 500; color: var(--flag); }
+.boards-notice-fold::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.boards-notices[data-folded='true'] .boards-notice-fold { display: inline-flex; }
+/* A notice: its words in the waiting tone, cut short where the row runs out, and its one control. */
+.boards-notice { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: var(--bk-2); font-size: var(--bk-sm); color: var(--flag); }
+.boards-notice::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.boards-notice-words { min-width: 0; overflow: hidden; color: inherit; text-align: left; }
+.boards-notice[data-notice='lost'] .boards-notice-words { flex: none; }
+/* The app's alerts float and arrive with a movement (../pair/screen.css); a notice in this row is a line of words. */
+.boards-page .boards-head [role='alert'] { box-shadow: none; animation: none; }
+button.boards-notice-words { text-decoration: underline dotted; text-underline-offset: 3px; }
+.boards-head-act { flex: none; font-size: var(--bk-sm); font-weight: 500; color: var(--foreground); border-radius: var(--radius-small); padding: 0 var(--bk-1); }
+.boards-head-act:hover { color: var(--board-accent); }
+.boards-head :is(button, .board-chip):focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+/* Getting new data, for the whole board: the bricks' own small mark, once. */
+.boards-getting { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--board-accent); opacity: 0; animation: board-settling-in 0s linear .35s forwards; }
+@media (prefers-reduced-motion: no-preference) { .boards-getting { animation: board-settling-in 0s linear .35s forwards, board-breathe 1.6s ease-in-out .35s infinite; } }
+.boards-close { flex: none; margin-left: auto; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: var(--radius-control); color: var(--faint); }
+.boards-close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.boards-close:hover { color: var(--foreground); background: var(--wash); }
+.boards-reopen { margin-left: auto; color: var(--faint); }
+/* What +N, the count and a token notice open: a small sheet over the board, at the row's end. */
+.boards-head-panel { position: absolute; top: calc(100% + var(--bk-15)); right: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--bk-15);
+  max-width: min(26rem, 100%); max-height: 50vh; overflow: auto; padding: var(--bk-3); white-space: normal;
+  background: var(--popover); border: 1px solid var(--surface-edge); border-radius: var(--radius-inner); box-shadow: var(--shadow-float); }
+.boards-head-panel[hidden] { display: none; }
+.boards-head-panel .boards-attention { max-width: 100%; }
+.boards-notice-list { display: grid; gap: var(--bk-3); font-size: var(--bk-sm); }
+.boards-notice-list li { display: grid; gap: var(--bk-1); justify-items: start; }
+.boards-notice-list p { color: var(--foreground); }
+.boards-notice-list .boards-head-act { margin-left: calc(-1 * var(--bk-1)); }
+/* A chip in the row (added 2026-11-28, t-2428): as wide as its words, which the row measures in an unseen ruler to
+   know how many really fit (./board-head.tsx). Where it must shorten, its subject (the brick's name and reference)
+   gives way with an ellipsis, to the width the row sets on it and never under `SUBJECT_LEAST`; its flag word is never
+   cut. A chip that cannot fit even so goes into the +N. The row sizes the chips itself, so flex does not shrink them. */
+.boards-head .boards-head-chip { flex: none; max-width: none; }
+.boards-head-panel .boards-head-chip { max-width: 100%; }
+.boards-chip-words { display: flex; min-width: 0; }
+/* The row cuts a subject itself, where a character ends; only where it could not read the layout is a subject cut by
+   its width, and then it fades at its end as the row's other words do (no CSS ellipsis: src/ui/label-wrap.test.ts). */
+.boards-chip-subject { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.boards-chip-subject[style*='max-width'] { mask-image: linear-gradient(90deg, black calc(100% - 1rem), transparent); }
+.boards-chip-flag { flex: none; white-space: pre; }
+.boards-head-ruler { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.boards-head-ruler > div { display: flex; width: max-content; }
+.boards-head-ruler .board-chip { flex: none; }
+/* On a phone the header row keeps its line: the chips fold to a count, and the notices to one button that names them (./board-head.tsx). */
+@media (max-width: 639px) {
+  .boards-notices .boards-notice { display: none; }
+  .boards-notices .boards-notice-fold { display: inline-flex; }
+  .boards-head { gap: var(--bk-2); }
+  .boards-head-chips[data-some='true'] { min-width: 6.5rem; }
+}
+/* Every brick on the board has nothing to show (docs/specs/boards.md, "The page"): one quiet line in place of empty frames. */
+.boards-empty { margin: 0; padding: 1rem 0; color: var(--muted-foreground); }

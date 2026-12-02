@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Only push needs the house's preflight. Keep Git's global options, including
+# -C, so a resumed linked worktree resolves its own configured hook correctly.
+set -euo pipefail
+original=("$@")
+global=()
+while (($#)); do
+  case "$1" in
+    push) shift; break ;;
+    -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)
+      (($# >= 2)) || exec /usr/bin/git "${original[@]}"
+      global+=("$1" "$2"); shift 2 ;;
+    -*) global+=("$1"); shift ;;
+    *) exec /usr/bin/git "${original[@]}" ;;
+  esac
+done
+[[ ${original[${#global[@]}]:-} == push ]] || exec /usr/bin/git "${original[@]}"
+house=$(cd "$(dirname "$0")" && pwd)
+# Choose the guard for loom checkouts (including forks with a loom upstream)
+# and explicit loom push URLs. Other repositories retain ordinary Git behavior.
+sources=$(/usr/bin/git "${global[@]}" config --get-regexp '^remote\..*\.(url|pushurl)$' || :)
+if ! printf '%s\n' "$sources" "$@" | grep -Ei '(^|[[:space:]])(https?://([^/@]+@)?github\.com/|ssh://(git@)?github\.com/|(git@)?github\.com:)sleepunit-agents/loom(\.git)?/?$' >/dev/null; then
+  exec /usr/bin/git "${original[@]}"
+fi
+export LOOM_ORIGINAL_PRE_PUSH
+LOOM_ORIGINAL_PRE_PUSH=$(/usr/bin/git "${global[@]}" rev-parse --path-format=absolute --git-path hooks/pre-push)
+export LOOM_SKIP_ORIGINAL_PRE_PUSH=0
+args=()
+while (($#)); do
+  case "$1" in
+    --) break ;;
+    --no-verify) LOOM_SKIP_ORIGINAL_PRE_PUSH=1 ;;
+    --verify) LOOM_SKIP_ORIGINAL_PRE_PUSH=0 ;;
+    -o|--push-option|--repo|--receive-pack|--exec)
+      (($# >= 2)) || exec /usr/bin/git "${original[@]}"
+      args+=("$1" "$2"); shift 2; continue ;;
+  esac
+  args+=("$1"); shift
+done
+# The scoped hook directory lasts for this push. Preserve other hooks, e.g.
+# a reference-transaction hook when Git updates its remote-tracking ref.
+hooks=$(mktemp -d)
+trap 'rm -rf "$hooks"' EXIT
+for hook in "$(dirname "$LOOM_ORIGINAL_PRE_PUSH")"/*; do
+  [[ -x "$hook" && ${hook##*/} != pre-push ]] || continue
+  ln -s "$hook" "$hooks/"
+done
+export LOOM_SIGNOFF_CHECKER="$house/../share/loom/git-hooks/check-signoff.sh"
+ln -s "$house/../share/loom/git-hooks/pre-push" "$hooks/pre-push"
+/usr/bin/git "${global[@]}" -c core.hooksPath="$hooks" push "${args[@]}" --verify "$@"

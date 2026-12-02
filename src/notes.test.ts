@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import BetterSqlite3 from 'better-sqlite3';
-import { citedPaths, expiresAt, LIFESPAN_DAYS, noteFilesDir, Notes } from './notes.js';
+import { expiresAt, LIFESPAN_DAYS, MAX_FILE_BYTES, noteFilesDir, Notes } from './notes.js';
 
 const DAY = 86_400_000;
 
@@ -17,6 +17,19 @@ describe('notes', () => {
     n = new Notes(dir, () => now);
   });
   afterEach(() => { n.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  it('returns verified attachment bytes by note and name, including empty and maximum-size files',()=>{
+    n.write('files','attachments',{by:'art',lifespan:'short'});
+    expect(n.fileContents('files','missing')).toBeNull();
+    for(const bytes of [Buffer.alloc(0),Buffer.alloc(MAX_FILE_BYTES,0xfd)]){
+      const file=n.attach('files','data.bin',bytes);
+      const loaded=n.fileContents('files','data.bin');
+      expect(loaded?.sha256).toBe(file.sha256);
+      expect(loaded?.bytes.equals(bytes)).toBe(true);
+    }
+    writeFileSync(n.filePath('files','data.bin')!,Buffer.alloc(MAX_FILE_BYTES,0xfa));
+    expect(()=>n.fileContents('files','data.bin')).toThrow(/manifest/);
+  });
 
   it('a note is written whole, with a lifespan when new, and keeps its old text as revisions', () => {
     expect(() => n.write('planning/2026-10-30', 'x', { by: 'art' })).toThrow(/needs its lifespan/);
@@ -56,6 +69,43 @@ describe('notes', () => {
     expect(blobs()).toEqual([]);
   });
 
+  it('stores the full binary attachment limit, an empty file, and rejects oversize replacement', () => {
+    n.write('fixtures/upload', 'files', { lifespan: 'keep', by: 'art' });
+    const content = Buffer.alloc(MAX_FILE_BYTES, 0xff);
+    content[0] = 0;
+    const file = n.attach('fixtures/upload', 'full.bin', content);
+    expect(file).toMatchObject({bytes:content.length, sha256:createHash('sha256').update(content).digest('hex')});
+    expect(n.attach('fixtures/upload', 'empty.bin', Buffer.alloc(0)).bytes).toBe(0);
+    expect(()=>n.attach('fixtures/upload', 'full.bin', Buffer.alloc(MAX_FILE_BYTES+1))).toThrow(/at most/);
+    expect(readFileSync(n.filePath('fixtures/upload', 'full.bin')!).equals(content)).toBe(true);
+  });
+
+  it('keeps committed attachment bytes when a surrounding receipt rolls back', () => {
+    const path = 'fixtures/receipt', name = 'sample.bin';
+    n.write(path, 'attachment', { lifespan:'short', by:'art' });
+    const old = n.attach(path, name, Buffer.from('original'));
+    now += LIFESPAN_DAYS.short * DAY;
+    for (const change of [
+      ()=>n.attach(path, name, Buffer.from('replacement')),
+      ()=>n.delete(path),
+      ()=>n.sweep([]),
+    ]) {
+      expect(()=>n.atomicWrite(()=>{
+        change();
+        const reader = new Notes(dir, () => now, {readonly:true});
+        try {
+          expect(reader.read(path)?.fileList).toEqual([old]);
+          expect(readFileSync(reader.filePath(path, name)!, 'utf8')).toBe('original');
+        } finally { reader.close(); }
+        throw Error('receipt failed');
+      })).toThrow('receipt failed');
+      expect(n.read(path)?.fileList).toEqual([old]);
+      expect(readFileSync(n.filePath(path, name)!, 'utf8')).toBe('original');
+      const root = noteFilesDir(dir);
+      expect(readdirSync(root).flatMap(shard=>readdirSync(join(root,shard)))).toEqual([old.sha256]);
+    }
+  });
+
   it('a sweep lets expired notes go, but keeps the ones a memory or page cites, the pinned, and keep', () => {
     n.write('decisions/2026-10-30-x', 'ruling', { lifespan: 'keep', by: 'art' });
     n.write('planning/2026-10-01', 'old plan', { lifespan: 'while', by: 'art' });
@@ -76,20 +126,5 @@ describe('notes', () => {
     now += 60 * DAY;
     expect(n.sweep([]).gone.sort()).toEqual(['making/after-sunday', 'planning/2026-10-01', 'r0210/run']);
     expect(n.list().map((r) => r.path).sort()).toEqual(['decisions/2026-10-30-x', 'teardowns/thing']);
-  });
-
-  it("citedPaths reads live memories and active knowledge pages, not archived ones", () => {
-    const mem = new BetterSqlite3(join(dir, 'memories.db'));
-    mem.exec('CREATE TABLE memories (title TEXT, content TEXT, archived INTEGER)');
-    mem.prepare('INSERT INTO memories VALUES (?, ?, 0)').run('DNS', 'see notes/homelab/2026-10-30-dns-health.md for the numbers');
-    mem.prepare('INSERT INTO memories VALUES (?, ?, 1)').run('old', 'notes/gone/x.md');
-    mem.close();
-    const kn = new BetterSqlite3(join(dir, 'knowledge.db'));
-    kn.exec('CREATE TABLE pages (title TEXT, body TEXT, status TEXT)');
-    kn.prepare("INSERT INTO pages VALUES (?, ?, 'active')").run('wunder', 'bench: note:homelab/2026-10-30-household-lock');
-    kn.close();
-    const c = citedPaths(dir);
-    expect([...c].sort()).toEqual(['note:homelab/2026-10-30-household-lock', 'notes/homelab/2026-10-30-dns-health.md']);
-    expect(existsSync(join(dir, 'memories.db'))).toBe(true);
   });
 });

@@ -6,25 +6,20 @@
   "main": "dist/index.js",
   "bin": {
     "loom": "dist/index.js",
-    "loom-clock-worker": "dist/clock-worker.js",
-    "loom-secret-holder": "dist/secret-holder.js",
-    "loom-secrets-client": "dist/secrets-client.js",
+    "loom-worker": "dist/worker.js",
     "loom-household": "dist/household-client.js",
-    "loom-bridges": "dist/bridges-client.js",
-    "loom-attention": "dist/attention-client.js",
     "loom-taskstore": "dist/taskstore-client.js",
-    "loom-changes": "dist/changes-client.js",
-    "loom-approvals-client": "dist/approvals-client.js",
-    "loom-wake-client": "dist/wake-client.js",
+    "loom-wake": "dist/tempo-client.js",
     "loom-token": "dist/token-client.js",
     "loom-account": "dist/account-client.js",
     "loom-sessions": "dist/sessions-client.js",
-    "loom-claude-worker": "dist/claude-worker.js",
-    "loom-secret-worker": "dist/secret-worker.js"
+    "loom-body": "dist/body.js"
   },
   "files": [
     "dist",
     "assets",
+    "house",
+    "src/core/data/shipped-shapes",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"
@@ -41,12 +36,15 @@
     "url": "https://github.com/sleepunit-agents/loom/issues"
   },
   "scripts": {
-    "build": "tsc && node scripts/build-widgets.mjs && npm run build:web",
+    "build": "tsc && npm run build:web",
     "prepare": "tsc",
     "prepublishOnly": "npm run build && npm test",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:shadow": "LOOM_LIVE_SCOPE=shadow vitest run",
+    "test:live-scope": "LOOM_LIVE_SCOPE=on vitest run",
+    "test:live-off": "LOOM_LIVE_SCOPE=off vitest run",
     "build:web": "npm --prefix web ci --no-audit --no-fund --silent && npm --prefix web run build",
     "schema:generate": "tsx scripts/generate-data-schema.ts"
   },
@@ -78,13 +76,15 @@
     "drizzle-graphql": "0.8.5",
     "drizzle-orm": "0.45.4",
     "graphql": "16.15.0",
+    "graphql-ws": "^6.4.2",
     "graphql-yoga": "6.1.0",
     "hono": "^4.13.18",
     "markdown-it": "^14.3.3",
     "onnxruntime-node": "1.21.0",
+    "pngjs": "7.0.0",
     "preact": "^11.0.1",
     "sqlite-vec": "^0.1.9",
-    "tar": "^7.5.22",
+    "tar": "^8.0.5",
     "web-push": "^3.6.7",
     "ws": "^8.23.0",
     "zod": "^4.4.3"
@@ -93,11 +93,13 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.4.0",
+    "@types/pngjs": "6.0.5",
     "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "drizzle-kit": "0.31.11",
     "es-module-lexer": "^3.0.4",
     "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
     "playwright-core": "^1.63.0",
     "tsx": "^4.23.12",
     "typescript": "^7.0.2",
@@ -107,5 +109,10 @@
     "better-sqlite3": true,
     "esbuild": true,
     "onnxruntime-node": true
+  },
+  "overrides": {
+    "onnxruntime-node": {
+      "tar": "$tar"
+    }
   }
 }

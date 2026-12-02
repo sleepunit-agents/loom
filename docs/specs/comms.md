@@ -1,5 +1,8 @@
 # Comms: talking with your agents inside loom
 
+> **The desktop was removed 2026-11-28 (t-2428).** What this says about the desktop's Comms app (its dock key, panes, bands and composer) describes a page that
+> is gone: the boards page ([boards.md](boards.md)) is the only page after sign-in. The threads, messages, routes and records below are loom's and stay; the boards page draws a conversation its own way.
+
 *2026-11-05. Status: **proposed**. This is a design doc in the `docs/specs/` sense: what loom will build, and the
 acceptance criteria its suites must pin. It adds one venue, `loom`, delivered through the runtime the way Discord and
 Slack are ([agent-runtime.md](agent-runtime.md) section 5, [bridges.md](bridges.md), [conversations.md](conversations.md)).
@@ -60,7 +63,11 @@ _Avoid_: log, trace, transcript
    whose `agents` is `"*"` or lists the agent. Today that's the household owner, for Art and Mark. A member who owns
    their own agent, running on their own box with their own CLI login, gets Comms for that agent and no other.
 2. **A thread is its opener's.** With several owners on one agent (owners.md), each owner sees only the threads they
-   opened. A thread's words are never shown to another member, household owner included. The conversation record
+   opened. A thread's words are never shown to another member, household owner included. The agent the thread is
+   with reads it back in the two places where its opener is the only person it could show it to: a body doing that
+   member's own work, and a session at that member's own terminal (owner's ruling, 2026-11-19: the rule is that an
+   agent must not expose what a person said to it, not that it must not know it; `itsOwnPrivateTalk` in
+   `src/policy.ts`). Any other body of the agent, whoever woke it, reads none of it. The conversation record
    (its metadata and digests) is still visible to the agent's owners, as for any venue (conversations.md, "Reading").
    Its asks are its member's too (t-2084): a Needs you of its conversation, an approval asked from it, and either's
    history are in their Inbox, Home, badges, live attention records, Projects counts and devices' pushes alone, and
@@ -93,7 +100,7 @@ _Avoid_: log, trace, transcript
 4. **The live streams.** A thread's live updates come on its own stream, `GET /comms/<thread>/events`, which the app
    opens while that thread is on screen. It's a thread route like the others: `403` unless rule 3 passes, checked when
    it opens and again before each event it sends, so a member who stops owning the agent is cut off at the next event.
-   The app's shared stream, `GET /events` (ui-app.md, "Live"), carries nothing of Comms but a bare `change` (so the
+   The app's shared stream, `GET /events` (docs/archive/ui-app.md, "Live"), carries nothing of Comms but a bare `change` (so the
    dock's unread count refreshes), sent only to the streams of the thread's own member. That needs a member-scoped
    `changed` in `src/ui/live.ts`: today's `changed(about)` reaches every owner of an agent.
 5. **Agent tokens and pieces can't reach Comms' routes.** Comms routes take a signed-in page session and its
@@ -168,7 +175,10 @@ choice, and the body's brief. The new parts follow.
   `src/delivery.mjs`; 14 is also agent-runtime.md's ceiling). For `loom`, 14 days is the window this doc assumes, and
   Comms' history is tied to it. A household that shortens the runtime's window for `loom` (its
   `LOOM_RUNTIME_CONTINUITY` setting) should shorten Comms' too: the window is household.json's `comms_days` (1–14,
-  default 14), set to match by the owner. Comms never keeps words longer than `comms_days`.
+  default 14), set to match by the owner. Comms never keeps a message's words longer than `comms_days`. One thing
+  loom keeps is outside it, decided by the owner on 2026-11-27: the work steps of a session handed off from a thread
+  (`job_trace`) are kept 90 days on their own clock, whatever `comms_days` is, and go at once when the thread is
+  deleted (docs/specs/boards.md, "Sessions").
 - **Delivering a member's message.** Core delivers it as its own delivery, through `deliverAsOwner` (source `loom`).
   That's how the Inbox's Reply already delivers the owner's words (conversations.md, "Needs you").
   - Core's own delivery skips the checks that are for pieces: a declared venue, and `from: person` only from an
@@ -411,8 +421,8 @@ nothing like Claude Code's own "allow this tool?" ever reaches a venue. The asks
 
 ### 6. Links in what the agent says
 
-A reply is drawn as the app's markdown (`web/src/markdown.tsx`). These become links, by the same rules as the Needs-you
-sheet (conversations.md):
+A reply is drawn as the app's markdown (`web/src/pair/prose.tsx`, `Prose`, the one renderer of an agent's or a
+member's words). These become links, by the same rules as the Needs-you sheet (conversations.md):
 
 - `t-N` opens the task in the tasks piece's page (as the sheet's, and so are the next two);
 - `owner/repo#N` opens GitHub, and so does `repo#N`, under household.json's `github`;
@@ -560,18 +570,19 @@ Messages (`comms_messages`):
 - **Unread.** A thread is unread when its newest `reply` has a `seq` past `read_seq`. The app sets `read_seq` while
   the thread is on screen and the app is in front.
 - **Archive and unarchive.**
-  - Archiving hides a thread from the default list (an "Archived" filter shows it). It ends its body, so the runtime
-    saves its slot: core calls the runtime's piece API as the household owner, `run {argv: ["deliver", "end",
-    "<conversation>"]}`, a runtime verb that ends that conversation's body if it has one (a no-op if not). A runtime
-    that doesn't answer leaves the body to its warm-idle timeout, and the archive still stands.
+  - Archiving hides the thread from the default list and leaves it in the Archived filter. Before archiving
+    or deleting, the piece API asks the runtime to interrupt the thread's conversation on the member's behalf.
+    Either action can proceed once the runtime accepts the interrupt or confirms with a 404 that there is
+    no such conversation. If the runtime is unavailable, the route returns 503 and keeps the thread and its
+    messages. Other runtime refusals also leave the thread in place.
   - Its conversation, digests and record stay, as for every conversation.
   - Unarchiving brings it back. Sending to an archived thread is a `409`: unarchive first.
 - **Pinning** puts a thread at the top of the list. A member has at most 8 pinned threads, and a ninth pin is a `409`.
 - **Stop.** The Stop button sets `stop` for the thread's next `status` call: the runtime's own stop path, as the
   bridges' stop word uses it.
-- **Delete** removes the thread's row and every message of it, words included, at once. `comms.db` runs with SQLite's
+- **Delete** asks for confirmation, waits for the same interrupt response as Archive, then removes the thread's row and messages, including their words. `comms.db` runs with SQLite's
   `secure_delete` on, so freed pages are zeroed. The
-  conversation record and its digests stay, as they do for every venue. It asks first.
+  conversation record and its digests stay, as they do for every venue.
 
 **What the conversation page shows.** A `loom` conversation has no venue render: `conversation({id})` and
 `loom:conversation/<id>` show core's generic render (conversations.md, "Rendering": metadata, digests, turn counts),
@@ -614,6 +625,23 @@ remembers.
 **Why 14 days.** The same words already sit on loom's machine for 14 days, in the thread's continuity slot, because the
 body needs them to resume. Showing them to the owner for that window keeps no word longer than the slot does. The only
 reader is the member who said half of it.
+
+**As built (2026-11-27): a thread's jobs continue one harness session.** The "continuity slot" is the kept harness
+session of accepted-tradeoffs.md ("A harness session is kept between bodies, sealed, for the next body alone"), and
+until this date only bridge conversations had one: every job of a thread started fresh with the thread's kept
+history. Now the body of a job in one member's own thread asks loom for the session the thread's last body left,
+continues it, and hands its own back; loom is where it waits, so the next job may run on any machine.
+
+- A continuing body is told its new mail and what can change between jobs (the boards brief, who the job works for,
+  how to post activity and hand off), not the thread's history again and not its own last answer.
+- The session is erased with the oldest word it was handed, by the sweep that erases that word; with the thread, when
+  its member deletes it; and when the thread is archived.
+- A job that cannot continue starts fresh with the kept history and never fails for it: none kept, another harness
+  or family of models than last time, a session over 700 KB packed, a worker that runs bodies as plain processes.
+  Where the job could have continued and did not, the thread gets one step, tool `Session`, saying so.
+- Suite: `src/shared-conversation-sessions.test.ts` (the doors, expiry, archive, deletion, what each body is told),
+  with `src/runtime/body-program.test.ts`, `src/runtime/body-session.test.ts` and
+  `src/core/conversations/sessions.test.ts`.
 
 **Considered and not chosen:**
 - keeping words only until seen (an hour), after which a thread is a list of digests;
@@ -810,6 +838,11 @@ Neon OS's own, not copied from any game.
   another thread doesn't hold it back. It uses the existing push path
   (`src/ui/push.ts`), to that member's subscriptions only, titled as "Push and privacy" says.
 - A tap opens the thread.
+- **As built in the shared program (2026-11-27).** The rules above are the earlier program's. A reply is pushed
+  only to a device that chose replies, 10 seconds after it was stored and only if the thread's read mark is still
+  before it; there is no "in front" call and no two minutes. The push says no words, no thread title and no agent
+  name: a fixed title and the thread's two addresses. The whole rule is in docs/specs/boards.md, "Coming back, and
+  installing".
 
 ## Work in this thread
 

@@ -1,0 +1,233 @@
+/* The boards page: a conversation and a second window (docs/specs/boards.md). Tokens come from the ticket
+   screen's sheet; this file is the two halves, the placements and their motion. */
+/* The look, from the design pass (docs/specs/boards-design): a darker ground, the two card tones, one quiet
+   accent, and the system's own sans. The page sets the app's tokens for itself and everything in it follows. */
+.boards-page {
+  --canvas-cool: light-dark(#e1e6e8, #151a20); --canvas-center: light-dark(#ebece8, #121314); --canvas-warm: light-dark(#ece6e2, #1d1819);
+  --background: var(--canvas-center);
+  --foreground: light-dark(#17181a, #e3e4e0); --card-foreground: var(--foreground); --popover-foreground: var(--foreground);
+  --muted-foreground: light-dark(#5d6266, #9a9ea3); --faint: light-dark(#63686d, #8a8f94);
+  --card: light-dark(#f4f3ef, #1c1d1f); --popover: light-dark(#fbfaf7, #232427); --secondary: var(--popover); --muted: var(--popover);
+  --secondary-foreground: var(--foreground);
+  --surface-edge: light-dark(rgb(48 57 70 / 13%), rgb(230 235 244 / 10%)); --border: var(--surface-edge); --input: var(--surface-edge);
+  --rim: light-dark(rgb(255 255 255 / 76%), rgb(255 255 255 / 5%));
+  --contact: light-dark(rgb(30 40 54 / 9%), rgb(0 0 0 / 32%)); --ambient: var(--contact);
+  --board-accent: light-dark(#1f6f63, #6fd3bf); --ring: var(--board-accent);
+  /* Type: two families and five sizes. */
+  --font-sans: 'Inter', system-ui, sans-serif; --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --bk-xs: .72rem; --bk-sm: .82rem; --bk-md: .92rem; --bk-lg: 1.05rem; --bk-xl: 1.4rem;
+  /* Space: one scale, from the hair between a label and its value to the room round a primary form. */
+  --bk-0: .125rem; --bk-1: .25rem; --bk-15: .375rem; --bk-2: .5rem; --bk-25: .625rem; --bk-3: .75rem; --bk-4: 1rem; --bk-5: 1.5rem;
+  --tone-neutral: var(--muted-foreground); --tone-muted: var(--faint); --tone-working: var(--board-accent);
+  --tone-waiting: light-dark(#96560c, #e0b072); --tone-good: light-dark(#3c7a4c, #8fcb9b); --tone-bad: light-dark(#b13a29, #f0907f);
+  --flag: var(--tone-waiting); --series-opened: var(--tone-waiting); --series-closed: var(--board-accent);
+  --wash: color-mix(in srgb, var(--foreground) 5%, transparent);
+  /* Shape and depth. */
+  --radius: 14px; --radius-inner: 10px; --radius-control: 8px; --radius-small: 6px; --radius-bar: 3px; --radius-pill: 999px; --radius-sheet: 18px; --radius-field: 16px; --radius-field-large: 20px; --radius-frame: 12px;
+  --shadow-card: inset 0 1px var(--rim), 0 1px 2px var(--contact), 0 6px 18px -10px var(--ambient);
+  --shadow-raised: 0 0 0 1px var(--surface-edge), 0 1px 2px var(--contact);
+  --shadow-float: 0 10px 30px -12px var(--contact); --shadow-field: inset 0 1px var(--rim), 0 2px 6px -2px var(--contact);
+  font-family: var(--font-sans); font-size: 16px; line-height: 1.5; color: var(--foreground);
+  background-color: var(--canvas-center);
+}
+.boards-page::before { content: none; }
+.boards-page .font-mono { font-family: var(--font-mono); font-size: .86em; }
+.boards-page { display: grid; height: 100dvh; grid-template-columns: 1fr; overflow: hidden; position: relative; isolation: isolate;
+  background: linear-gradient(172deg, var(--canvas-cool) 6%, var(--canvas-center) 53%, var(--canvas-warm) 95%); }
+.boards-page[data-board='true'] { grid-template-columns: minmax(0, 1.55fr) minmax(22rem, 1fr); }
+.boards-stage { position: relative; min-width: 0; overflow: hidden; }
+.boards-map { position: relative; height: 100%; }
+/* A board's room on the map's plane: a column to the right, a floor up (./main.tsx sets left and top). */
+.boards-map-room { position: absolute; width: 100%; height: 100%; }
+.boards-board { flex: 0 0 100%; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 1rem; }
+.boards-field { position: relative; flex: 1; min-height: 0; }
+/* A layout with no small place (compare): everything is big and nothing folds, so on a phone the bricks stand one under
+   the other (./layout.ts) and the board scrolls to reach them. Side by side they fill the height and nothing scrolls. */
+.boards-field-all-big { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+/* The minimap (./minimap.tsx): the map's rooms, columns left to right, floors bottom to top. The board on screen is lit
+   (ink); its column and floor are plain and the rest quieter. A mark has a shape of its own as well as a tone: needs
+   you is a filled dot and a ring on the room, changed since you were here a small dot, working a bar, done a tick. */
+.boards-minimap { position: absolute; left: 50%; bottom: .5rem; translate: -50% 0; display: flex; align-items: flex-end; gap: 4px; padding: 4px;
+  border-radius: var(--radius-field); background: color-mix(in srgb, var(--card) 80%, transparent); backdrop-filter: blur(6px); z-index: 2; }
+/* Where there is room the map stands on the page: the phone's button and its Done are not drawn, and the sheet is no box. */
+.boards-map-open, .boards-map-done { display: none; }
+.boards-map-sheet { display: contents; }
+.boards-minimap-column { display: flex; flex-direction: column-reverse; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.boards-room { position: relative; display: block; width: 22px; height: 13px; border-radius: 3px; border: 1px solid var(--surface-edge);
+  background: color-mix(in srgb, var(--muted-foreground) 18%, transparent); opacity: .55; outline-offset: 2px; }
+.boards-room[data-plain='true'] { opacity: .9; }
+.boards-room[data-on='true'] { opacity: 1; background: var(--foreground); border-color: var(--foreground); }
+.boards-room:hover, .boards-room:focus-visible { opacity: 1; border-color: var(--foreground); }
+.boards-room:focus-visible { outline: 2px solid var(--ring); }
+/* The title on focus, over the minimap, as the room's title attribute gives it on hover. */
+.boards-room:focus-visible::after { content: attr(data-title); position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; white-space: nowrap;
+  padding: 2px 6px; border-radius: 4px; font-size: .75rem; color: var(--popover-foreground); background: var(--popover); border: 1px solid var(--surface-edge); pointer-events: none; }
+.boards-room > i { position: absolute; display: block; pointer-events: none; }
+.boards-room[data-mark='needs-you'] { opacity: 1; border-color: var(--tone-waiting); box-shadow: 0 0 0 1.5px var(--tone-waiting); }
+.boards-room[data-mark='needs-you'] > i { width: 7px; height: 7px; right: -4px; top: -4px; border-radius: 50%; background: var(--tone-waiting); box-shadow: 0 0 0 1.5px var(--card); }
+.boards-room[data-mark='moved'] { opacity: 1; }
+.boards-room[data-mark='moved'] > i { width: 5px; height: 5px; right: -2.5px; top: -2.5px; border-radius: 50%; background: var(--board-accent); box-shadow: 0 0 0 1.5px var(--card); }
+.boards-room[data-mark='working'] > i { left: 3px; right: 3px; bottom: 2px; height: 2px; border-radius: var(--radius-bar); background: var(--tone-working); }
+.boards-room[data-mark='done'] > i { left: 50%; top: 50%; width: 7px; height: 4px; translate: -50% -70%; rotate: -45deg; border: solid var(--tone-good); border-width: 0 0 1.5px 1.5px; }
+.boards-room[data-on='true'][data-mark='working'] > i { background: var(--canvas-center); }
+/* A mark carried down from a dig above: the same shape, on the ground room, drawn as a ring rather than filled. */
+.boards-room[data-carried='true'][data-mark='needs-you'] { box-shadow: none; }
+.boards-room[data-carried='true'][data-mark='needs-you'] > i, .boards-room[data-carried='true'][data-mark='moved'] > i { background: var(--card); border: 1.5px solid var(--tone-waiting); box-shadow: none; }
+.boards-room[data-carried='true'][data-mark='moved'] > i { border-color: var(--board-accent); }
+
+.board-placement { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; overflow: hidden;
+  background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--surface-edge); border-radius: var(--radius);
+  box-shadow: var(--shadow-card); }
+/* shadcn's own names for the roles a control's colours play, as the bricks' kit (./ui) reads them: inside a placement
+   (and in a list a placement's control floats over the page) the primary is ink, an accent is the wash a pointed-at control takes, and destructive is the bad tone. */
+.board-placement, .boards-page [data-slot='select-content'] { --primary: var(--foreground); --primary-foreground: var(--canvas-center); --accent: var(--wash); --accent-foreground: var(--foreground); --destructive: var(--tone-bad); }
+.board-placement[hidden] { display: none; }
+.board-placement[data-entering='true'] { opacity: 0; scale: .97; translate: 0 10px; }
+/* A placement takes the keyboard only from an attention chip of the header row (./board-head.tsx): where that was by keyboard, a ring says where it went. */
+.board-placement:focus { outline: 0; }
+.board-placement:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .boards-page { transition: grid-template-columns .55s var(--ease-settle); }
+  .boards-map { transition: transform .6s var(--ease-settle); }
+  .boards-room[data-mark='working'] > i { animation: boards-room-working 1.6s ease-in-out infinite; }
+  .board-placement { transition: transform .55s var(--ease-settle), width .55s var(--ease-settle), height .55s var(--ease-settle), opacity .3s, scale .3s, translate .3s; }
+}
+
+
+.board-trend { display: flex; flex-direction: column; gap: .5rem; height: 100%; }
+.board-trend-key { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; }
+.board-trend-key b { font-size: 1.25rem; font-weight: 600; color: var(--foreground); margin-right: .15rem; }
+.board-trend[data-form='primary'] .board-trend-key b { font-size: 1.7rem; }
+.board-trend-key i { display: inline-block; width: 9px; height: 9px; border-radius: var(--radius-bar); margin-right: .35rem; }
+.board-trend [data-series='opened'] { fill: var(--opened); background: var(--opened); }
+.board-trend [data-series='closed'] { fill: var(--closed); background: var(--closed); }
+.board-trend-plot { position: relative; flex: 0 0 auto; }
+.board-trend[data-form='primary'] .board-trend-plot { margin-top: 1.7rem; }
+.board-trend svg { display: block; width: 100%; height: 90px; overflow: visible; }
+.board-trend[data-form='primary'] svg { height: 220px; }
+.board-trend-base, .board-trend-grid { stroke: var(--surface-edge); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.board-trend-hit { fill: transparent; cursor: pointer; }
+.board-trend g[data-on='true'] .board-trend-hit { fill: color-mix(in srgb, var(--foreground) 7%, transparent); }
+.board-trend-tip { position: absolute; top: -.2rem; translate: -50% -100%; white-space: nowrap; pointer-events: none; font-size: .8rem; padding: .15rem .5rem;
+  border-radius: var(--radius-control); border: 1px solid var(--surface-edge); background: var(--popover); color: var(--foreground); }
+.board-trend-tip[data-end='true'] { translate: -90% -100%; }
+.board-trend-axis { display: flex; justify-content: space-between; font-size: .78rem; color: var(--muted-foreground); }
+.board-trend-day { border-top: 1px solid var(--surface-edge); padding-top: .6rem; display: grid; gap: .4rem; overflow: auto; }
+.board-trend-day h3 { font-weight: 600; color: var(--foreground); }
+.board-trend-day p { display: grid; gap: .3rem; }
+.board-trend-hint { font-size: .85rem; }
+
+.boards-talk { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
+.boards-page[data-board='true'] .boards-talk { border-left: 1px solid var(--surface-edge); background: color-mix(in srgb, var(--card) 55%, transparent); }
+/* No board open: the conversation is a card on the page's ground, as a placement is (.board-placement above): its
+   ground, edge, radius and depth. Centred, at most 44rem wide, as tall as the window less the board's own margins; its
+   history scrolls inside it and the field stays at its foot. On a phone the margins are small (the media rule below). */
+.boards-page[data-board='false'] .boards-talk { box-sizing: border-box; width: auto; max-width: 44rem; height: auto; min-height: 0; margin: 1.25rem auto 1rem; overflow: hidden;
+  background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--surface-edge); border-radius: var(--radius);
+  box-shadow: var(--shadow-card); }
+@media (min-width: 640px) { .boards-page[data-board='false'] .boards-talk { width: calc(100% - 2 * clamp(1rem, 3vw, 2.5rem)); } }
+.boards-presence { display: flex; align-items: center; gap: .75rem; padding: 1rem .5rem .75rem 1.25rem; text-align: left; }
+.boards-who { min-width: 0; display: grid; gap: .1rem; }
+.boards-name { font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.boards-where { display: flex; flex-wrap: wrap; gap: 0 .45rem; font-size: var(--bk-sm); line-height: 1.4; color: var(--muted-foreground); }
+.boards-where > .boards-thread-title:not(:last-child)::after { content: '·'; margin-left: .45rem; color: var(--faint); }
+/* An agent's face (./agent-face.tsx): a square of the size it is given. Large, it sits in a quiet frame. */
+.boards-face { flex: none; position: relative; display: inline-grid; place-items: center; overflow: hidden; vertical-align: middle; }
+.boards-face[data-framed='true'] { border-radius: var(--radius-frame); background: var(--popover); border: 1px solid var(--surface-edge); }
+.boards-face[data-framed='true'][data-drawn='true'] { padding: 3px; }
+.boards-face .boards-face { border: 0; background: none; padding: 0; }
+/* Art's built-in sprite is one 56 by 84 cell holding a bust about 33 by 43, centred near (28, 43). The frame shows the bust, at the frame's own scale. */
+.boards-face[data-sprite='art'] .art-portrait { position: absolute; left: 0; top: 0; zoom: var(--face, 1); translate: -2px -17px; }
+/* A stored sprite, drawn by the desktop's renderer: its canvas centred, in whole pixels. */
+.boards-face .loom-pixel-face { position: relative; display: block; }
+.boards-face .loom-pixel-face canvas { position: absolute; left: 50%; top: 50%; translate: -50% -50%; image-rendering: pixelated; max-width: none; pointer-events: none; }
+/* The presence, the control that lists the member's conversations, and the list it opens under them. */
+.boards-top { position: relative; display: flex; flex-wrap: wrap; align-items: center; }
+/* Stop for the whole conversation (./threads.tsx, ThreadStop): one control before the header's own. Its question,
+   and anything that went wrong, take a line of their own under the presence instead of pressing on it. */
+.boards-stop { flex: none; margin-right: var(--bk-1); }
+.boards-stop:has(> :is(.board-confirm, [role='alert'])) { order: 1; flex: 1 0 100%; display: grid; gap: var(--bk-2); justify-items: start; margin: 0; padding: 0 1.25rem .75rem; }
+/* The bridge receipt: one small line under the header, in the header's margins. */
+.boards-talk > .boards-receipt { padding: 0 1.25rem .6rem; font-size: var(--bk-xs); line-height: 1.5; color: var(--muted-foreground); }
+.boards-top .boards-presence { flex: 1; min-width: 0; }
+/* The one control of the header: three small dots, no box, seen when it is looked for. */
+.boards-threads-open { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; margin-right: 1rem; border-radius: var(--radius-control); color: var(--faint); }
+.boards-threads-open svg { width: 1rem; height: 1rem; fill: currentColor; }
+.boards-threads-open:is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--foreground); background: var(--wash); outline: 0; }
+@media (pointer: coarse) { .boards-threads-open { width: 2.5rem; height: 2.5rem; margin-right: .6rem; } }
+/* The command menu (./command-menu.tsx) is shadcn's CommandDialog (./ui/command.tsx) at the middle of the page. Under
+   cmdk's list: its notes, then this conversation and notifications, each above a hairline. */
+.boards-command { gap: 0; }
+/* Never taller than the room under its top: what stands under the list (an open Notifications) scrolls into reach. */
+.boards-command { max-height: calc(100dvh - max(14dvh, 4rem) - 1rem); overflow: hidden auto; scrollbar-width: thin; }
+/* A conversation's link covers its whole option, so a modified click anywhere on the row is the browser's. */
+.boards-command-link { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: var(--bk-0) var(--bk-2); margin: calc(-1 * var(--bk-15)) calc(-1 * var(--bk-2)); padding: var(--bk-15) var(--bk-2); color: inherit; }
+.boards-command > :is(.board-note, .board-problem) { padding: .45rem .9rem; }
+.boards-command > :is(.boards-thread, .boards-notify-part) { padding: .55rem .9rem .5rem; border-top: 1px solid var(--surface-edge); }
+.boards-command .board-line { margin-top: 0; gap: var(--bk-1) var(--bk-2); }
+.boards-command .board-line + .board-line, .boards-command .board-confirm { margin-top: var(--bk-2); }
+.boards-notify-open { display: inline-flex; align-items: center; gap: .45rem; margin: 0 -.35rem; padding: .2rem .35rem; border-radius: var(--radius-small); font-size: var(--bk-sm); color: var(--muted-foreground); }
+.boards-notify-open:is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--foreground); background: var(--wash); outline: 0; }
+.boards-notify { display: grid; gap: .5rem; padding: .5rem 0 .25rem; justify-items: start; font-size: var(--bk-sm); color: var(--muted-foreground); }
+.boards-command [aria-current='page'] { font-weight: 600; }
+.boards-command-back { flex: none; width: 1.75rem; height: 1.75rem; border-radius: var(--radius-control); color: var(--muted-foreground); }
+.boards-command-back:is(:hover, :focus-visible) { color: var(--foreground); background: var(--wash); outline: 0; }
+.boards-thread { display: grid; gap: .4rem; }
+.boards-thread-title { overflow-wrap: anywhere; }
+/* This conversation in the panel: its title on a line of its own, its quiet controls in one row under it, their words in line with the title. */
+.boards-thread .boards-thread-title { flex: 1 0 100%; font-weight: 500; color: var(--foreground); }
+.boards-thread .board-line > .boards-thread-title + .board-state { margin-right: var(--bk-2); }
+.boards-thread .board-line > .board-action[data-kind='quiet']:first-of-type { margin-left: calc(-1 * var(--bk-2)); }
+.boards-log { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.boards-ask { padding: .75rem 1.25rem 1.25rem; }
+.boards-page[data-board='false'] .boards-ask textarea { font-size: 1.15rem; }
+
+@media (max-width: 639px) {
+  .boards-page[data-board='false'] .boards-talk { margin: .9rem; }
+  .boards-page[data-board='true'] { grid-template-columns: 1fr; }
+  /* The room the closed sheet takes (the presence and the field), so the board's last line, the folded row, is above it. */
+  .boards-page[data-board='true'] .boards-stage { padding-bottom: 15rem; }
+  /* The map is behind a button on a phone (the owner, 2026-12-02), so a swipe on the board is only ever the board's
+     scrolling. The button stands just above the closed sheet, never under it, and carries the strongest mark of the
+     boards not on screen. Pressed, the map comes up over the whole page, its rooms large enough to read and press;
+     a swipe there moves between boards, seen through it, until it is dismissed. */
+  .boards-map-open { display: inline-flex; align-items: center; gap: .4rem; position: absolute; right: .9rem; bottom: calc(15rem + .5rem); z-index: 2; min-height: 2.25rem;
+    padding: .35rem .8rem; border-radius: var(--radius-field); border: 1px solid var(--surface-edge); font-size: .85rem;
+    background: color-mix(in srgb, var(--card) 85%, transparent); backdrop-filter: blur(6px); }
+  .boards-map-open > i { width: 7px; height: 7px; border-radius: 50%; background: var(--board-accent); }
+  .boards-map-open[data-mark='needs-you'] { border-color: var(--tone-waiting); }
+  .boards-map-open[data-mark='needs-you'] > i { background: var(--tone-waiting); }
+  .boards-map-open[data-mark='working'] > i { background: var(--tone-working); }
+  .boards-map-open[data-mark='done'] > i { background: var(--tone-good); }
+  .boards-map-sheet[data-up='false'] { display: none; }
+  .boards-map-sheet[data-up='true'] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.25rem; position: fixed; inset: 0; z-index: 11;
+    padding: 1rem; background: color-mix(in srgb, var(--card) 55%, transparent); backdrop-filter: blur(2px); touch-action: none; overscroll-behavior: contain; }
+  .boards-map-sheet .boards-minimap { position: static; translate: none; justify-content: center; gap: 8px; padding: 10px; width: 100%; max-width: 26rem; background: var(--card); border: 1px solid var(--surface-edge); }
+  /* Columns share the width, so a wide map narrows its rooms and never runs off the screen. */
+  .boards-map-sheet .boards-minimap-column { gap: 8px; flex: 0 1 5.5rem; min-width: 0; }
+  .boards-map-sheet .boards-room { display: flex; align-items: center; justify-content: center; width: 100%; height: auto; min-height: 3.25rem; padding: .3rem; border-radius: 8px; }
+  /* The tick sits in a corner here, clear of the title. */
+  .boards-map-sheet .boards-room[data-mark='done'] > i { left: auto; right: 6px; top: 7px; translate: none; }
+  .boards-map-sheet .boards-room::after { content: attr(data-title); position: static; translate: none; padding: 0; border: 0; background: none; white-space: normal; text-align: center;
+    font-size: .68rem; line-height: 1.15; overflow-wrap: break-word; color: var(--foreground); }
+  .boards-map-sheet .boards-room[data-on='true']::after { color: var(--card); }
+  .boards-map-done { display: inline-flex; align-items: center; justify-content: center; min-height: 2.5rem; padding: .4rem 1.4rem; border-radius: var(--radius-field);
+    border: 1px solid var(--surface-edge); background: var(--card); font-size: .9rem; }
+  .boards-board { padding: 1rem .9rem .5rem; }
+  .boards-page[data-board='true'] .boards-talk { position: fixed; inset: auto 0 0 0; height: auto; max-height: 86dvh; z-index: 10; border-left: 0;
+    border-top: 1px solid var(--surface-edge); background: var(--card); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; box-shadow: 0 -10px 30px -12px var(--contact); }
+  .boards-page[data-board='true'] .boards-talk[data-sheet='false'] .boards-log { display: none; }
+  .boards-page[data-board='true'] .boards-talk[data-sheet='true'] .boards-log { height: 55dvh; flex: none; }
+}
+
+/* The conversation, in the same hand: the input is one rounded field, the send button the page's ink. */
+.boards-ask [data-slot='input-group'] { background: var(--popover); border: 1px solid var(--surface-edge); border-radius: var(--radius-field);
+  box-shadow: var(--shadow-field); }
+.boards-ask [data-slot='input-group'] button[type='submit'] { border-radius: var(--radius-frame); background: var(--foreground); color: var(--canvas-center); }
+.boards-ask [data-slot='input-group'] button[type='submit']:disabled { opacity: .25; }
+.boards-page[data-board='false'] .boards-ask [data-slot='input-group'] { border-radius: var(--radius-field-large); }
+
+/* The placements a session's machine looked at, one a line (bricks-session.tsx, "Why here"). */
+.board-placements { display: flex; flex-direction: column; margin-top: var(--bk-1); font-size: var(--bk-sm); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+
+@keyframes boards-room-working { 50% { opacity: .35; } }

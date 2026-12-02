@@ -1,0 +1,92 @@
+/* Prose: an agent's or a member's words wherever the page shows them (./prose.tsx) — the chat, a session's conversation,
+   a ticket, its comments and history, a project, a knowledge page, a file, an activity entry. The one stylesheet for
+   them (t-2494): built on the shadcn tokens (screen.css: --foreground, --muted, --muted-foreground, --border, --radius),
+   so a surface that redefines a token (the chat's body, the session brick's talk) is followed, and sized in em, so it
+   reads at the size of whatever holds it. A surface sets only its container (measure, size, colour); never the
+   markdown's own elements. Code blocks are SourceBlocks (./highlight.tsx) and keep the code block's own look. */
+.loom-prose {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.loom-prose > * + * { margin-block-start: .75em; }
+.loom-prose[data-compact] > * + * { margin-block-start: .5em; }
+
+/* Headings: the words' own structure said quietly, never louder than the surface's title. */
+.loom-prose :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+  text-wrap: balance;
+}
+.loom-prose > :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-block-start: 1.25em; }
+.loom-prose :is(h1, h2) { font-size: 1.15em; }
+.loom-prose h3 { font-size: 1.05em; }
+.loom-prose :is(h4, h5, h6) { font-size: 1em; }
+.loom-prose h6 { color: var(--muted-foreground); }
+.loom-prose[data-compact] :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; }
+.loom-prose[data-compact] > :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-block-start: .9em; }
+
+/* Lists with their marks; an item's paragraphs and nested lists a little apart. */
+.loom-prose :where(ol, ul) { padding-inline-start: 1.5em; }
+.loom-prose ul { list-style: disc; }
+.loom-prose ol { list-style: decimal; }
+.loom-prose ul ul { list-style: circle; }
+.loom-prose li::marker { color: var(--muted-foreground); }
+.loom-prose li + li, .loom-prose li > :is(ol, ul, p) + p, .loom-prose li > :is(ol, ul) { margin-block-start: .4em; }
+.loom-prose[data-compact] li + li { margin-block-start: .2em; }
+.loom-prose > :is(ol, ul) + :is(ol, ul) { margin-block-start: 1em; }
+
+.loom-prose a { text-decoration: underline; text-underline-offset: .18em; }
+.loom-prose strong { font-weight: 600; }
+
+/* Code inline: monospaced on the muted wash. A block is a SourceBlock (pre > code), which this leaves alone. */
+.loom-prose :not(pre) > code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: .9em;
+  padding: .05em .3em;
+  border-radius: calc(var(--radius) - 6px);
+  background: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.loom-prose blockquote {
+  padding-inline-start: .9em;
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted-foreground);
+}
+.loom-prose hr { border: 0; border-block-start: 1px solid var(--border); }
+
+/* A table (a PR / commit / verdict list): ruled, padded and headed, in a framed box as wide as the table, which
+   scrolls sideways on a narrow column instead of pushing the page wider. Same shape as the board kit's tables. */
+.loom-prose table {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  font-size: .92em;
+  font-variant-numeric: tabular-nums;
+}
+.loom-prose :is(th, td) {
+  padding: .45em .8em;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+.loom-prose :is(th, td) + :is(th, td) { border-inline-start: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.loom-prose tr:last-child > td { border-bottom: 0; }
+.loom-prose thead th {
+  font-weight: 600;
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+  white-space: nowrap;
+}
+.loom-prose tbody tr:hover > td { background: color-mix(in srgb, var(--muted) 35%, transparent); }
+.loom-prose td code { white-space: nowrap; }

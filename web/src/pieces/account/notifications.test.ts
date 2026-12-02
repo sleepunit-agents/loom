@@ -1,100 +1,96 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { notificationController, notificationBrowser, type NotificationBrowser } from './notifications';
-import { createMutationStore } from '../../data/mutation';
-import type { Call, CallState, Result } from '../../data';
-afterEach(()=>vi.unstubAllGlobals());
-function fixture(){
-  const sub={toJSON:()=>({endpoint:'https://fcm.googleapis.com/private',expirationTime:null,keys:{p256dh:'p'.repeat(87),auth:'a'.repeat(22)}}),unsubscribe:vi.fn(async()=>true)};
-  let current:typeof sub|null=null;
-  const browser:NotificationBrowser={supported:()=>true,permission:()=> 'granted',ask:vi.fn(async()=> 'granted'),current:vi.fn(async()=>current),create:vi.fn(async()=>{current=sub;return sub;})};
-  const requests:Array<{name:string;input:unknown;handle:Call;finish(r:Result):void}>=[];
-  const send=vi.fn((name:string,input:unknown)=>{
-    let state:CallState={pending:true,status:'pending'};const listeners=new Set<()=>void>();
-    const handle:Call={id:`stable-${requests.length}`,result:new Promise(()=>{}),getSnapshot:()=>state,subscribe:fn=>{listeners.add(fn);return()=>{listeners.delete(fn);};},retry:vi.fn(()=>{state={pending:true,status:'pending'};listeners.forEach(fn=>fn());})};
-    requests.push({name,input,handle,finish:r=>{state={pending:false,status:'done',result:r};listeners.forEach(fn=>fn());}});return handle;
-  });
-  const changes=createMutationStore(),controller=notificationController(browser,send as never,changes);
-  const ready=async()=>{controller.setEnabled(true);await vi.waitFor(()=>expect(controller.getSnapshot().busy).toBe(false));};
-  return {sub,browser,requests,changes,controller,ready,setCurrent:()=>{current=sub;}};
+/** Notifications on this browser, the part Account and the boards page share: what is true, this browser's device
+ * reference, and turning it on. The browser's objects are faked; nothing here asks a real browser or push service. */
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const f = vi.hoisted(() => ({ op: vi.fn() }));
+vi.mock('../../data/operation', () => ({ memberOperation: f.op }));
+import { NOTIFICATION_WORDS, deviceRef, enableNotifications, notificationState, notificationsSupported, registerWorker, removeNotificationDevice, thisDevice } from './notifications';
+import { NOTIFICATION_DEVICE_REF } from '../../../../src/ui/notification-target';
+
+const g = globalThis as Record<string, any>;
+const endpoint = 'https://fcm.googleapis.com/fictional';
+const sub = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }) };
+function browser(now: { permission?: string; answer?: string; existing?: object | null; registered?: boolean } = {}) {
+  const subscribe = vi.fn(async (_options: object) => sub), getSubscription = vi.fn(async () => now.existing ?? null);
+  const registration = { pushManager: { subscribe, getSubscription } };
+  const requestPermission = vi.fn(async () => now.answer ?? 'granted'), register = vi.fn(async () => registration);
+  vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0 Safari/537.36',
+    serviceWorker: { ready: Promise.resolve(registration), register, getRegistration: vi.fn(async () => (now.registered === false ? undefined : registration)) } });
+  vi.stubGlobal('window', { PushManager: class {}, Notification: class {} });
+  vi.stubGlobal('Notification', { permission: now.permission ?? 'default', requestPermission });
+  return { subscribe, getSubscription, requestPermission, register };
 }
-it('keeps the original uncertain request and resumes its continuation once after retry',async()=>{
-  const f=fixture();await f.ready();const work=f.controller.enable();
-  await vi.waitFor(()=>expect(f.requests).toHaveLength(1));expect(f.requests[0].name).toBe('notifications.key');
-  f.requests[0].finish({ok:false,code:'unavailable',message:'Uncertain'});expect(f.controller.getSnapshot().busy).toBe(true);
-  await f.controller.enable();expect(f.requests).toHaveLength(1);
-  f.changes.getSnapshot().request!.retry!();expect(f.changes.getSnapshot().request).toBe(f.requests[0].handle);
-  f.requests[0].finish({ok:true,value:{publicKey:'public'}});
-  await vi.waitFor(()=>expect(f.requests).toHaveLength(2));expect(f.requests[1].input).toEqual({sub:f.sub.toJSON()});
-  f.requests[1].finish({ok:true,value:{status:'added'}});await work;expect(f.controller.getSnapshot().on).toBe(true);
-  const off=f.controller.disable();await vi.waitFor(()=>expect(f.requests).toHaveLength(3));expect(f.requests[2].name).toBe('notifications.unsubscribe');
-  f.requests[2].finish({ok:false,code:'unavailable',message:'Uncertain'});expect(f.sub.unsubscribe).not.toHaveBeenCalled();
-  f.requests[2].handle.retry!();f.requests[2].finish({ok:true,value:{removed:true}});await off;expect(f.sub.unsubscribe).toHaveBeenCalledOnce();expect(f.controller.getSnapshot().on).toBe(false);
-});
-it('stops late key replies on inactive/offline/navigation and never silently enables later',async()=>{
-  const f=fixture();await f.ready();const work=f.controller.enable();await vi.waitFor(()=>expect(f.requests).toHaveLength(1));
-  f.controller.setEnabled(false);f.controller.setEnabled(true);f.requests[0].finish({ok:true,value:{publicKey:'public'}});await work;
-  expect(f.browser.create).not.toHaveBeenCalled();f.controller.setEnabled(true);expect(f.requests).toHaveLength(1);
-});
-it('quietly registers an existing subscription once and honors a remote removal',async()=>{
-  const f=fixture();f.setCurrent();f.controller.setEnabled(true);await vi.waitFor(()=>expect(f.requests).toHaveLength(1));
-  expect(f.requests[0].input).toEqual({sub:f.sub.toJSON(),again:true});expect(f.browser.ask).not.toHaveBeenCalled();f.requests[0].finish({ok:true,value:{status:'removed'}});
-  await vi.waitFor(()=>expect(f.controller.getSnapshot().busy).toBe(false));expect(f.sub.unsubscribe).toHaveBeenCalledOnce();
-  f.controller.setEnabled(false);f.controller.setEnabled(true);expect(f.requests).toHaveLength(1);
-});
-it('does not register on permission refusal or discard the browser subscription after server denial',async()=>{
-  const f=fixture();await f.ready();vi.mocked(f.browser.ask).mockResolvedValue('denied');await f.controller.enable();expect(f.requests).toHaveLength(0);
-  expect(f.controller.getSnapshot().message).toContain('blocked');f.setCurrent();const work=f.controller.disable();await vi.waitFor(()=>expect(f.requests).toHaveLength(1));f.requests[0].finish({ok:false,code:'denied',message:'No'});await work;expect(f.sub.unsubscribe).not.toHaveBeenCalled();
+beforeEach(() => { f.op.mockReset().mockResolvedValue({ saved: true }); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('what is true of notifications on this browser', () => {
+  const account = { publicKey: 'key', devices: [{ ref: 'mine' }, { ref: 'phone' }] };
+  const of = (over: object) => notificationState({ account, supported: true, permission: 'granted', ref: 'mine', ...over });
+  it('says each state, the one a person can act on first', () => {
+    expect(of({})).toBe('on');
+    expect(of({ account: undefined })).toBe('loading');
+    expect(of({ account: null })).toBe('unavailable');
+    expect(of({ account: { publicKey: null, devices: [] } })).toBe('unavailable');
+    expect(of({ supported: false })).toBe('unsupported');
+    expect(of({ permission: 'denied' })).toBe('blocked');
+    expect(of({ ref: undefined })).toBe('loading');
+    expect(of({ ref: null })).toBe('off');
+    // Another of the member's devices is enrolled; this one is not.
+    expect(of({ ref: 'other' })).toBe('off');
+    // The server lists this browser but the browser no longer allows it: nothing would be shown.
+    expect(of({ permission: 'default' })).toBe('off');
+    // Unavailable and unsupported come before blocked: there is nothing to unblock.
+    expect(of({ account: null, supported: false, permission: 'denied' })).toBe('unavailable');
+    expect(of({ supported: false, permission: 'denied' })).toBe('unsupported');
+  });
+  it('has words for every state', () => {
+    for (const state of ['loading', 'unavailable', 'unsupported', 'blocked', 'off', 'on'] as const) expect(NOTIFICATION_WORDS[state]).toBeTruthy();
+  });
 });
 
-it('waits for an existing Account request before quiet reconciliation, then permits explicit reenable after a tombstone',async()=>{
-  const f=fixture();f.setCurrent();
-  const account=f.changes;
-  // A real shared request is already uncertain when Account opens.
-  let answer:CallState={pending:false,status:'done',result:{ok:false,code:'unavailable',message:'Uncertain'}};
-  const listeners=new Set<()=>void>();
-  const handle:Call={id:'existing-account',result:new Promise(()=>{}),getSnapshot:()=>answer,subscribe:fn=>{listeners.add(fn);return()=>{listeners.delete(fn);};}};
-  account.set(handle,'account.removePasskey');f.controller.setEnabled(true);expect(f.requests).toHaveLength(0);
-  answer={pending:false,status:'done',result:{ok:true,value:{}}};listeners.forEach(fn=>fn());
-  await vi.waitFor(()=>expect(f.requests).toHaveLength(1));expect(f.requests[0].input).toEqual({sub:f.sub.toJSON(),again:true});
-  f.requests[0].finish({ok:true,value:{status:'removed'}});await vi.waitFor(()=>expect(f.controller.getSnapshot().busy).toBe(false));
-  const work=f.controller.enable();await vi.waitFor(()=>expect(f.requests).toHaveLength(2));f.requests[1].finish({ok:true,value:{publicKey:'public'}});
-  await vi.waitFor(()=>expect(f.requests).toHaveLength(3));expect(f.requests[2].input).toEqual({sub:f.sub.toJSON()});
-  f.requests[2].finish({ok:true,value:{status:'added'}});await work;expect(f.controller.getSnapshot().on).toBe(true);expect(f.browser.ask).toHaveBeenCalledOnce();
-});
-it('checks generation inside the actual browser adapter after a delayed worker lookup',async()=>{
-  const f=fixture();await f.ready();
-  let resolve!:(value:unknown)=>void;const lookup=new Promise(r=>{resolve=r;});
-  const subscribe=vi.fn(async()=>{throw Error('unexpected subscribe');});
-  vi.stubGlobal('navigator',{serviceWorker:{getRegistration:()=>lookup}});
-  f.browser.create=notificationBrowser.create;
-  const work=f.controller.enable();await vi.waitFor(()=>expect(f.requests).toHaveLength(1));
-  f.requests[0].finish({ok:true,value:{publicKey:'cHVibGlj'}});
-  await vi.waitFor(()=>expect(f.browser.current).toHaveBeenCalledTimes(2));
-  f.controller.setEnabled(false);f.controller.setEnabled(true);resolve({pushManager:{subscribe}});await work;
-  expect(subscribe).not.toHaveBeenCalled();expect(f.requests).toHaveLength(1);
-});
-
-it('does not restart a quiet reconciliation after its late browser lookup is invalidated',async()=>{
-  const f=fixture();let resolve!:(sub:typeof f.sub)=>void;
-  vi.mocked(f.browser.current).mockReturnValue(new Promise(r=>{resolve=r;}));
-  f.controller.setEnabled(true);expect(f.controller.getSnapshot().busy).toBe(true);
-  f.controller.setEnabled(false);f.controller.setEnabled(true);resolve(f.sub);
-  await vi.waitFor(()=>expect(f.controller.getSnapshot().busy).toBe(false));
-  expect(f.browser.current).toHaveBeenCalledOnce();expect(f.requests).toHaveLength(0);
-  f.controller.setEnabled(false);f.controller.setEnabled(true);expect(f.requests).toHaveLength(0);
-});
-
-it('explicitly enables through the real browser adapter from no subscription with permission requested only on the click',async()=>{
-  const f=fixture();const getSubscription=vi.fn(async()=>null),subscribe=vi.fn(async()=>f.sub);
-  const getRegistration=vi.fn(async(_scope:string)=>({pushManager:{getSubscription,subscribe}}));
-  vi.stubGlobal('navigator',{serviceWorker:{getRegistration}});
-  f.browser.current=notificationBrowser.current;f.browser.create=notificationBrowser.create;
-  await f.ready();expect(f.browser.ask).not.toHaveBeenCalled();expect(subscribe).not.toHaveBeenCalled();
-  const work=f.controller.enable();expect(f.browser.ask).toHaveBeenCalledOnce();
-  await vi.waitFor(()=>expect(f.requests).toHaveLength(1));f.requests[0].finish({ok:true,value:{publicKey:'cHVibGlj'}});
-  await vi.waitFor(()=>expect(f.requests).toHaveLength(2));
-  expect(getRegistration.mock.calls.every(args=>args[0]==='/')).toBe(true);
-  expect(subscribe).toHaveBeenCalledExactlyOnceWith({userVisibleOnly:true,applicationServerKey:Uint8Array.from([112,117,98,108,105,99])});
-  expect(f.requests[1].input).toEqual({sub:f.sub.toJSON()});
-  f.requests[1].finish({ok:true,value:{status:'added'}});await work;expect(f.controller.getSnapshot().on).toBe(true);
+describe('this browser as a notification device', () => {
+  it('works out the reference the server gives the same endpoint', async () => {
+    expect(await deviceRef(endpoint)).toBe(createHash('sha256').update(NOTIFICATION_DEVICE_REF + endpoint).digest('hex'));
+  });
+  it('is unsupported without a worker, a push manager or notifications, and then asks nothing', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'x' }); vi.stubGlobal('window', {});
+    expect(notificationsSupported()).toBe(false);
+    expect(await thisDevice()).toBeNull();
+    await expect(enableNotifications('a2V5')).rejects.toThrow('This browser does not support notifications.');
+    expect(f.op).not.toHaveBeenCalled();
+    registerWorker();
+  });
+  it('finds its own reference without asking for permission', async () => {
+    const b = browser({ existing: sub });
+    expect(await thisDevice()).toBe(await deviceRef(endpoint));
+    expect(b.requestPermission).not.toHaveBeenCalled(); expect(b.subscribe).not.toHaveBeenCalled();
+    browser({ existing: null }); expect(await thisDevice()).toBeNull();
+    browser({ registered: false }); expect(await thisDevice()).toBeNull();
+  });
+  it('registers the worker without asking for permission', () => {
+    const b = browser(); registerWorker();
+    expect(b.register).toHaveBeenCalledExactlyOnceWith('/sw.js'); expect(b.requestPermission).not.toHaveBeenCalled();
+  });
+  it('turning on asks, subscribes with the household\'s key and enrols by Account\'s operation', async () => {
+    const b = browser();
+    expect(await enableNotifications('a2V5')).toBe(endpoint);
+    expect(b.requestPermission).toHaveBeenCalledOnce();
+    expect(b.subscribe).toHaveBeenCalledExactlyOnceWith({ userVisibleOnly: true, applicationServerKey: Uint8Array.from([107, 101, 121]) });
+    expect(f.op.mock.calls).toEqual([['notifications.subscribe', { sub: { endpoint, keys: { p256dh: 'p', auth: 'a' } }, device: 'Chrome on Linux' }]]);
+  });
+  it('enrols the subscription the browser already holds rather than making another', async () => {
+    const b = browser({ existing: sub });
+    await enableNotifications('a2V5');
+    expect(b.subscribe).not.toHaveBeenCalled(); expect(f.op).toHaveBeenCalledOnce();
+  });
+  it('a refusal enrols nothing', async () => {
+    const b = browser({ answer: 'denied' });
+    await expect(enableNotifications('a2V5')).rejects.toThrow('Notifications were not allowed.');
+    expect(b.subscribe).not.toHaveBeenCalled(); expect(f.op).not.toHaveBeenCalled();
+  });
+  it('turning off is Account\'s removal of that device', async () => {
+    await removeNotificationDevice('r'.repeat(64));
+    expect(f.op.mock.calls).toEqual([['notifications.removeDevice', { ref: 'r'.repeat(64) }]]);
+  });
 });

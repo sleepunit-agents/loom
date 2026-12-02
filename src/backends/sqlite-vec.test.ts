@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SqliteVecBackend, bufToF32 } from './sqlite-vec.js';
-import { heatOf, recomputeSalience } from './salience.js';
+import { digestOnConnection, heatOf, hottestIds, memoryBandReport } from './salience.js';
 import type { EmbeddingProvider } from './types.js';
 
 /**
@@ -69,6 +69,46 @@ describe('SqliteVecBackend', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('keeps explicitly human statements hot across the three salience readers', async () => {
+    for (const sourcing of ['human', 'relayed', 'observed', 'inferred'] as const) {
+      await backend.remember({category: 'user', title: sourcing, content: 'alpha ' + sourcing, sourcing});
+    }
+    const db = backend.getDatabase();
+    db.prepare("UPDATE memories SET authored_at='2020-01-01', created='2020-01-01'").run();
+    const now = Date.parse('2026-11-20');
+    expect(memoryBandReport(db, now).bands).toEqual({Hot: 1, Warm: 0, Cool: 3});
+    expect(hottestIds(db, '1=1', [], 1, now)).toEqual([(db.prepare("SELECT id FROM memories WHERE sourcing='human'").get() as {id:number}).id]);
+    expect(digestOnConnection(db, {nowMs: now})).toContain('## Top of mind\n- **human**');
+  });
+
+  it('ranks feedback from stored confidence and its observation time', async () => {
+    for (const title of ['Confirmed', 'Contradicted']) {
+      await backend.remember({category: 'feedback', title, content: 'alpha ' + title});
+    }
+    const db = backend.getDatabase();
+    db.prepare("UPDATE memories SET authored_at='2026-01-02', created='2026-01-02', observed_at='2026-02-01', confidence=0.3").run();
+    db.prepare("UPDATE memories SET confidence=0.9 WHERE title='Confirmed'").run();
+    const now = Date.parse('2026-02-01');
+    const confirmed = db.prepare("SELECT id FROM memories WHERE title='Confirmed'").get() as {id: number};
+    expect(hottestIds(db, '1=1', [], 1, now)).toEqual([confirmed.id]);
+    expect(memoryBandReport(db, now).bands).toEqual({Hot: 1, Warm: 1, Cool: 0});
+    expect(digestOnConnection(db, {nowMs: now})).toContain('## Top of mind\n- **Confirmed**');
+  });
+
+  it('weights authored feedback smoothly around neutral and lets old evidence fade', () => {
+    const now = Date.parse('2026-02-01');
+    const row = {category:'feedback', created:'2026-01-02', updated:null, observed_at:'2026-02-01'};
+    const heat = (confidence: number, observed_at = row.observed_at) => heatOf({...row, confidence, observed_at}, now);
+    const neutral = heatOf(row, now);
+    expect(heat(0.6)).toBe(neutral);
+    expect(heat(0.3)).toBeLessThan(heat(0.599));
+    expect(heat(0.599)).toBeLessThan(neutral);
+    expect(heat(0.601)).toBeGreaterThan(neutral);
+    expect(heat(0.601) - heat(0.599)).toBeLessThan(0.003);
+    expect(heat(0.9)).toBeGreaterThan(heat(0.601));
+    expect(heat(0.9, '2020-01-01')).toBeCloseTo(neutral, 8);
+  });
+
   it('keeps metadata, observation, archive and restore cold; real edits and repeated remember reheat', async () => {
     const input = { category: 'feedback' as const, title: 'Anchor policy', content: 'alpha lesson' };
     const { ref } = await backend.remember(input);
@@ -88,8 +128,6 @@ describe('SqliteVecBackend', () => {
     await backend.restore({ ref });
     expect(row().authored_at).toBe(old);
     expect(heatOf(row(), Date.now())).toBeCloseTo(cold, 8);
-    recomputeSalience(db, Date.now());
-    expect(row().salience).toBeCloseTo(cold, 8);
     await backend.update({ ref, content: 'beta revised lesson' });
     expect(row().authored_at).not.toBe(old);
     expect(heatOf(row(), Date.now())).toBeGreaterThan(0.99);
@@ -1115,6 +1153,20 @@ describe('SqliteVecBackend', () => {
       expect(dupTitles).toContain('Loom duplicate');
     });
 
+    it('filters before nearest-neighbour selection when episode rows fill the closest ten', async () => {
+      for (let i = 0; i < 12; i++) {
+        await backend.remember({category:'episode',title:'Receipt '+i,content:'loom alpha'});
+      }
+      for (const title of ['Anchor','Reference']) {
+        await backend.remember({category:'reference',title,content:'loom alpha'});
+      }
+      const report = await backend.audit({excludeCategories:['episode'],maxDuplicates:1});
+      expect(report.totalMemories).toBe(2);
+      expect(report.duplicates).toHaveLength(1);
+      expect([report.duplicates[0].a.title,report.duplicates[0].b.title].sort()).toEqual(['Anchor','Reference']);
+      expect((await backend.audit({category:'not in the store'})).duplicates).toEqual([]);
+    });
+
     it('excludes TTL=permanent memories from the stale list', async () => {
       const { ref } = await backend.remember({
         category: 'reference',
@@ -1322,6 +1374,58 @@ describe('SqliteVecBackend', () => {
       expect(hits.map((h) => h.path)).toContain(ref);
     });
 
+    it('restores the elapsed row when the TTL sweep archives it during embedding', async () => {
+      const {ref}=await backend.remember({category:'reference',title:'Notice',content:'alpha',ttl:'1h'});
+      backend.getDatabase().prepare('UPDATE memories SET expires_at=? WHERE ref=?').run('2000-01-01T00:00:00.000Z',ref);
+      const embedder=makeKeywordEmbedder(), encode=embedder.embedBatch.bind(embedder);
+      embedder.embedBatch=async words=>{
+        expect((await backend.prune()).expired).toEqual([ref]);
+        return encode(words);
+      };
+      const second=new SqliteVecBackend({dbPath:join(tmpDir,'test.db')},embedder);
+      try{
+        expect((await second.restore({ref})).restored).toEqual([ref]);
+        expect((await backend.recall({query:'alpha'})).map(hit=>hit.path)).toContain(ref);
+      }finally{second.close();}
+    });
+
+    it('preserves a concurrent renewal while restoring an elapsed memory', async () => {
+      const input={category:'reference',title:'Brief notice',content:'alpha workshop',ttl:'1h'};
+      const {ref}=await backend.remember(input);
+      backend.getDatabase().prepare('UPDATE memories SET expires_at=? WHERE ref=?').run('2000-01-01T00:00:00.000Z',ref);
+      const embedder=makeKeywordEmbedder(), encode=embedder.embedBatch.bind(embedder);
+      embedder.embedBatch=async words=>{
+        await backend.remember({...input,ttl:'7d'});
+        return encode(words);
+      };
+      const second=new SqliteVecBackend({dbPath:join(tmpDir,'test.db')},embedder);
+      try{
+        expect((await second.restore({ref})).restored).toEqual([]);
+        const row=backend.getDatabase().prepare('SELECT ttl,expires_at FROM memories WHERE ref=?').get(ref) as {ttl:string;expires_at:string};
+        expect(row.ttl).toBe('7d');
+        expect(Date.parse(row.expires_at)).toBeGreaterThan(Date.now()+6*86400000);
+        expect((await backend.recall({query:'alpha'})).map(hit=>hit.path)).toContain(ref);
+      }finally{second.close();}
+    });
+
+    it('renews an elapsed lifetime on restoration without reheating or extending unexpired memories', async () => {
+      vi.useFakeTimers({toFake:['Date']});
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+        const expired=await backend.remember({category:'episode',title:'Expired archive',content:'alpha',ttl:'1h'});
+        const active=await backend.remember({category:'episode',title:'Active archive',content:'beta',ttl:'24h'});
+        const permanent=await backend.remember({category:'project',title:'Permanent archive',content:'gamma',ttl:'permanent'});
+        for(const row of [expired,active,permanent])await backend.archive({ref:row.ref});
+        vi.setSystemTime(new Date('2026-01-01T02:00:00.000Z'));
+        for(const row of [expired,active,permanent])expect((await backend.restore({ref:row.ref})).restored).toEqual([row.ref]);
+        expect((await backend.recall({query:'alpha'})).map(row=>row.path)).toContain(expired.ref);
+        const row=(ref:string)=>backend.getDatabase().prepare('SELECT ttl,expires_at,authored_at FROM memories WHERE ref=?').get(ref);
+        expect(row(expired.ref)).toEqual({ttl:'1h',expires_at:'2026-01-01T03:00:00.000Z',authored_at:'2026-01-01T00:00:00.000Z'});
+        expect(row(active.ref)).toEqual({ttl:'24h',expires_at:'2026-01-02T00:00:00.000Z',authored_at:'2026-01-01T00:00:00.000Z'});
+        expect(row(permanent.ref)).toEqual({ttl:'permanent',expires_at:null,authored_at:'2026-01-01T00:00:00.000Z'});
+      } finally {vi.useRealTimers();}
+    });
+
     it('restored memory clears archive_note', async () => {
       const { ref } = await backend.remember({
         category: 'project',
@@ -1459,56 +1563,6 @@ describe('SqliteVecBackend', () => {
       expect(byCat.map((r) => r.title)).toEqual(['Beta pref']);
       const byProj = await backend.recall({ query: 'loom', project: 'vigil', limit: 2 });
       expect(byProj.map((r) => r.title)).toEqual(['Beta pref']);
-    });
-  });
-
-  describe('recall observation', () => {
-    it('reports pool size, returned count, top score and MMR drops to the observer', async () => {
-      const seen: import('./types.js').RecallObservation[] = [];
-      const observed = new SqliteVecBackend(
-        { dbPath: join(tmpDir, 'observed.db'), onRecall: (o) => { seen.push(o); } },
-        makeKeywordEmbedder(),
-      );
-      try {
-        await observed.remember({ category: 'project', title: 'A', content: 'loom alpha' });
-        await observed.remember({ category: 'project', title: 'A dup', content: 'loom alpha' });
-        await observed.remember({ category: 'project', title: 'G', content: 'gamma' });
-        const results = await observed.recall({ query: 'loom alpha gamma', limit: 2, category: 'project' });
-        expect(seen).toHaveLength(1);
-        const o = seen[0];
-        expect(o.tool).toBe('recall');
-        expect(o.query).toBe('loom alpha gamma');
-        expect(o.category).toBe('project');
-        expect(o.project).toBeUndefined();
-        expect(o.limit).toBe(2);
-        expect(o.diversity).toBeCloseTo(0.3);
-        expect(o.candidates).toBe(3);
-        expect(o.returned).toBe(2);
-        expect(o.topScore).toBeCloseTo(results[0].relevance);
-        expect(o.threshold).toBeNull();
-        expect(o.diversityDrops).toBe(1);
-        expect(o.hit).toBe(true);
-        expect(o.latencyMs).toBeGreaterThanOrEqual(0);
-        expect(Date.parse(o.ts)).not.toBeNaN();
-
-        await observed.recall({ query: 'loom', category: 'nothing-here' });
-        expect(seen[1]).toMatchObject({ hit: false, returned: 0, topScore: null, candidates: 0 });
-      } finally {
-        observed.close();
-      }
-    });
-
-    it('a throwing observer never fails the search', async () => {
-      const angry = new SqliteVecBackend(
-        { dbPath: join(tmpDir, 'angry.db'), onRecall: () => { throw new Error('disk full'); } },
-        makeKeywordEmbedder(),
-      );
-      try {
-        await angry.remember({ category: 'project', title: 'A', content: 'loom alpha' });
-        await expect(angry.recall({ query: 'loom alpha' })).resolves.toHaveLength(1);
-      } finally {
-        angry.close();
-      }
     });
   });
 

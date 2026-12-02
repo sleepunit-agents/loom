@@ -4,18 +4,17 @@
  * A memory's temperature DECAYS by a per-category half-life and REHEATS when
  * it's written or edited (full heat) or recalled (heat added by rank, see
  * recallWeight) — so a frequently-used fact stays warm and an untouched one
- * cools. It's computed when read (heatOf); the stored scalar is a cache. The consolidation lane recomputes the stored field; the digest assembler
+ * cools. It's computed when read (heatOf); the `salience` column holds only what a
+ * memory was written with and is not read for ranking. The digest assembler
  * fills a token budget HOTTEST-FIRST from existing authored atoms, labeled into
  * tiers. It ASSEMBLES a view over authored memories — it never generates new
  * prose (the integrity line: loom holds the pen, unlike Anthropic's native digest
  * which is generated).
  */
-import { existsSync } from 'node:fs';
-import BetterSqlite3, { type Database } from 'better-sqlite3';
-import { resolveSqliteDbPath, type MemorySelection } from '../config.js';
-import { runMigrations } from './migrations.js';
+import { DAY_MS } from '../core/day.js';
+import type { Database } from 'better-sqlite3';
 import { EPISODE_CATEGORY } from '../categories.js';
-import { retryWrite } from './retry.js';
+import type { Observation } from './types.js';
 
 function hasColumn(db: Database, table: string, column: string): boolean {
   return (db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column);
@@ -33,7 +32,6 @@ export const HALF_LIVES: Record<string, number> = {
 };
 export const DEFAULT_HALF_LIFE_DAYS = 30;
 
-const DAY_MS = 86_400_000;
 
 /**
  * Temperature in [0, 1]: 1.0 at the moment of last touch, 0.5 after one
@@ -79,7 +77,7 @@ export function clampConfidence(value: number): number {
 }
 
 /** Apply one confirming or contradicting observation to a stored confidence value. */
-export function applyObservation(current: number, kind: 'confirm' | 'contradict'): number {
+export function applyObservation(current: number, kind: Observation): number {
   const delta = kind === 'confirm' ? FEEDBACK_CONFIRM_DELTA : FEEDBACK_CONTRADICT_DELTA;
   return clampConfidence(current + delta);
 }
@@ -132,6 +130,9 @@ export function bumpedRecallHeat(value: number | null | undefined, atIso: string
 }
 
 export interface HeatInput {
+  sourcing?: string | null;
+  confidence?: number | null;
+  observed_at?: string | null;
   category: string;
   created: string;
   updated: string | null;
@@ -148,50 +149,63 @@ export interface HeatInput {
  * turning up once at the bottom of someone's results.
  */
 export function heatOf(r: HeatInput, nowMs: number): number {
-  const written = temperature(r.authored_at ?? r.created, r.category, nowMs);
-  return Math.max(written, decayedRecallHeat(r.recall_heat, r.recall_heat_at, r.category, nowMs));
+  const authored = r.authored_at ?? r.created;
+  const written = temperature(authored, r.category, nowMs);
+  let authoredHeat = written;
+  if (r.category === 'feedback' && typeof r.confidence === 'number' && Number.isFinite(r.confidence)) {
+    // Scale the authored half-life relative to neutral. A fresh write still
+    // starts at one, and an observation only changes its evidence weight.
+    const confidence = decayedConfidence(clampConfidence(r.confidence), r.observed_at ?? r.created, r.category, nowMs);
+    authoredHeat = written ** (FEEDBACK_CONFIDENCE_DEFAULT / confidence);
+  }
+  const floor = r.sourcing === 'human' && Date.parse(authored) <= nowMs && Number.isFinite(nowMs) ? 0.6 : 0;
+  return Math.max(floor, authoredHeat, decayedRecallHeat(r.recall_heat, r.recall_heat_at, r.category, nowMs));
 }
 
 /** Legacy stores read missing heat columns as null; no writes on digest reads. */
 export function heatColumns(db: Database): string {
-  const have = hasColumn(db, 'memories', 'recall_heat');
-  const authored = hasColumn(db, 'memories', 'authored_at') ? 'authored_at' : 'NULL AS authored_at';
-  return `created, updated, ${authored}, ${have ? 'recall_heat, recall_heat_at' : 'NULL AS recall_heat, NULL AS recall_heat_at'}`;
+  const columns = new Set((db.pragma('table_info(memories)') as {name: string}[]).map(row => row.name));
+  const optional = ['authored_at', 'recall_heat', 'recall_heat_at', 'sourcing', 'confidence', 'observed_at'];
+  return ['created', 'updated', ...optional.map(name => columns.has(name) ? name : `NULL AS ${name}`)].join(', ');
+}
+
+/** Count the current temperature of each durable memory without reading its words or warming it. */
+export function memoryBandReport(db: Database, now: number) {
+  const bands = {Hot: 0, Warm: 0, Cool: 0};
+  const skipped = {archived: 0, expired: 0, episode: 0};
+  let examined = 0;
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'").get()) {
+    const expiry = hasColumn(db, 'memories', 'expires_at') ? 'expires_at' : 'NULL';
+    const archived = hasColumn(db, 'memories', 'archived') ? 'archived' : '0';
+    const rows = db.prepare(`SELECT category, ${heatColumns(db)}, ${archived} AS archived,
+      (${expiry} IS NOT NULL AND coalesce(julianday(${expiry}) > julianday(?), 0) = 0) AS expired FROM memories`);
+    for (const raw of rows.iterate(new Date(now).toISOString())) {
+      const row = raw as HeatInput & {archived: number; expired: number};
+      examined++;
+      if (row.archived) skipped.archived++;
+      else if (row.expired) skipped.expired++;
+      else if (row.category === EPISODE_CATEGORY) skipped.episode++;
+      else bands[tierOf(heatOf(row, now))]++;
+    }
+  }
+  return {examined, bands, skipped, writes: 0};
 }
 
 /**
- * Recompute and STORE the salience scalar for every non-archived memory. Called
- * by the consolidation lane. The digest no longer depends on it (it reads heat
- * live, see liveRows); the stored field is for anything that sorts in SQL.
- * Returns the number of memories recomputed.
+ * The ids of the `limit` hottest memories a WHERE clause selects, hottest first (ties: newer first).
+ * Heat is worked out now, from when each was written and how it has been recalled (heatOf). The
+ * stored `salience` column is not read: it is set when a memory is written and nothing refreshes it,
+ * so sorting by it in SQL gives the order of writing.
  */
-export interface TimestampCounts { invalidTimestamps: number; futureTimestamps: number }
-
-export function recomputeSalience(db: Database, nowMs: number, counts?: TimestampCounts): number {
+export function hottestIds(db: Database, where: string, args: readonly unknown[], limit: number, nowMs: number): number[] {
   const rows = db
-    .prepare(`SELECT id, category, ${heatColumns(db)} FROM memories WHERE archived = 0`)
-    .all() as Array<HeatInput & { id: number }>;
-  if (counts) {
-    counts.invalidTimestamps = 0;
-    counts.futureTimestamps = 0;
-    for (const r of rows) {
-      // Count timestamp fields, not rows; absent optional fields are not invalid.
-      for (const value of [r.created, r.updated, r.authored_at, r.recall_heat_at]) {
-        if (value == null) continue;
-        const ms = Date.parse(value);
-        if (!Number.isFinite(ms)) counts.invalidTimestamps++;
-        else if (ms > nowMs) counts.futureTimestamps++;
-      }
-    }
-  }
-  const upd = db.prepare('UPDATE memories SET salience = ? WHERE id = ?');
-  const tx = db.transaction(() => {
-    for (const r of rows) upd.run(heatOf(r, nowMs), r.id);
-  });
-  // The nightly full-table recompute is the heaviest write in loom; wrap it so
-  // a concurrent remember() call during the recompute retries instead of throwing.
-  retryWrite(() => tx());
-  return rows.length;
+    .prepare(`SELECT id, category, ${heatColumns(db)} FROM memories WHERE ${where}`)
+    .all(...args) as Array<HeatInput & { id: number }>;
+  return rows
+    .map((r) => ({ id: r.id, created: r.created, heat: heatOf(r, nowMs) }))
+    .sort((a, b) => b.heat - a.heat || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || b.id - a.id)
+    .slice(0, limit)
+    .map((r) => r.id);
 }
 
 export interface DigestRow {
@@ -204,8 +218,8 @@ export interface DigestRow {
 }
 
 export interface DigestOptions {
-  /** Trusted private-store selection; omitted keeps the legacy override. */
-  memorySelection?: MemorySelection;
+  /** Leave out rows whose time has run out. */
+  excludeExpired?:boolean;
   /** Approximate token budget for the whole digest. */
   tokenBudget?: number;
   /** Rough chars-per-token for the budget estimate. */
@@ -277,102 +291,32 @@ export function assembleDigest(rows: DigestRow[], opts: DigestOptions = {}): str
   return sections.join('\n\n');
 }
 
-// ── context-dir wrappers (open memories.db directly; no embedder needed) ──
-
-/** Open memories.db without the vector/embedder stack — salience is plain SQL. */
-function openMemoriesDb(contextDir: string, readonly: boolean, selection?: MemorySelection): Database | null {
-  const dbPath = resolveSqliteDbPath(contextDir, selection);
-  if (!existsSync(dbPath)) return null;
-  const db = new BetterSqlite3(dbPath, { readonly });
-  db.pragma('busy_timeout = 5000');
-  return db;
-}
-
-/** Lane entry point: recompute + store salience for a context. Returns count (or null if no store). */
-export function recomputeSalienceForContext(contextDir: string, nowMs: number, counts?: TimestampCounts, selection?: MemorySelection): number | null {
-  const db = openMemoriesDb(contextDir, false, selection);
-  if (!db) return null;
-  try {
-    // Self-heal: a store that predates the salience migration gets it here, so
-    // the lane works on any store (migrations are idempotent).
-    if (!hasColumn(db, 'memories', 'salience')) runMigrations(db, { strict: false });
-    return recomputeSalience(db, nowMs, counts);
-  } finally {
-    db.close();
-  }
-}
-
-export interface DigestAtom {
-  title: string;
-  category: string;
-  content: string;
-  salience: number;
-  tier: Tier;
-  /** Sourcing tier — null on legacy records. */
-  sourcing: string | null;
-}
-
 /**
  * Every live authored memory (not episodes) with its heat computed NOW from
  * its timestamps, hottest first. The digest reads heat this way instead of
- * trusting the stored field: the stored field only moves when the
- * consolidation lane runs, and when the lane missed days (t-1488, and once
- * before for two months) Top of Mind froze, with ties at 1.0 falling back to
- * write order. The stored field stays, refreshed by the lane, for anything
- * that sorts in SQL.
+ * trusting the stored field: nothing in this program refreshes the stored
+ * field after a memory is written, and when an earlier program's refresh
+ * missed days (t-1488, and once before for two months) Top of Mind froze,
+ * with ties at 1.0 falling back to write order. Anything that ranks by heat
+ * works it out at the read (here, and hottestIds).
  */
-function liveRows(db: Database, nowMs: number): Array<DigestRow & { stored: number }> {
+function liveRows(db: Database, nowMs: number,excludeExpired=false): Array<DigestRow & { stored: number }> {
+  const expiry=excludeExpired&&hasColumn(db,'memories','expires_at')?' AND (expires_at IS NULL OR julianday(expires_at)>julianday(?))':'';
   const rows = db
     .prepare(
-      `SELECT title, category, content, salience AS stored, sourcing, ${heatColumns(db)} FROM memories WHERE archived = 0 AND category != ?`,
+      `SELECT title, category, content, salience AS stored, ${heatColumns(db)} FROM memories WHERE archived = 0 AND category != ?${expiry}`,
     )
-    .all(EPISODE_CATEGORY) as Array<Omit<DigestRow, 'salience'> & HeatInput & { stored: number }>;
+    .all(EPISODE_CATEGORY,...(expiry?[new Date(nowMs).toISOString()]:[])) as Array<Omit<DigestRow, 'salience'> & HeatInput & { stored: number }>;
   return rows
-    .map(({ created, updated, authored_at, recall_heat, recall_heat_at, ...r }) => ({
-      ...r,
-      salience: heatOf({ category: r.category, created, updated, authored_at, recall_heat, recall_heat_at }, nowMs),
-    }))
+    .map(row => ({ ...row, salience: heatOf(row, nowMs) }))
     .sort(compareDigestRows);
 }
 
-/**
- * Structured salience digest for a UI widget: the hottest authored atoms,
- * tier-labeled, ordered hot→cold, plus the total memory count. Same
- * assemble-not-generate view as the text digest — just shaped for rendering.
- */
-export function digestData(
-  contextDir: string,
-  limit = 40,
-  nowMs = Date.now(),
-  selection?: MemorySelection,
-): { atoms: DigestAtom[]; total: number } | null {
-  const db = openMemoriesDb(contextDir, true, selection);
-  if (!db) return null;
-  try {
-    if (!hasColumn(db, 'memories', 'salience')) return { atoms: [], total: 0 };
-    const total = (db.prepare('SELECT COUNT(*) AS n FROM memories WHERE archived = 0').get() as { n: number }).n;
-    const atoms = liveRows(db, nowMs)
-      .slice(0, limit)
-      .map(({ stored: _stored, ...r }) => ({ ...r, tier: tierOf(r.salience) }));
-    return { atoms, total };
-  } finally {
-    db.close();
-  }
-}
-
-/** Assemble the boot digest for a context, with heat read live. Returns null if no store / nothing hot. */
-export function digestForContext(contextDir: string, opts: DigestOptions = {}): string | null {
-  const db = openMemoriesDb(contextDir, true, opts.memorySelection);
-  if (!db) return null;
-  try {
-    // A store not yet migrated to salience simply has no digest yet (read-only
-    // path can't migrate; the lane / normal backend connect will add the column).
-    if (!hasColumn(db, 'memories', 'salience')) return null;
-    // Episodes are the tape, not the digest: a fresh episode is always hot
-    // and would crowd Top of Mind with what just happened.
-    const rows = liveRows(db, opts.nowMs ?? Date.now()).slice(0, 100);
-    return assembleDigest(rows, opts);
-  } finally {
-    db.close();
-  }
+/** Read-only projection over an explicitly selected, already-owned connection. */
+export function digestOnConnection(db: Database, opts: DigestOptions = {}): string | null {
+  // Read-only callers leave stores predating salience untouched.
+  if (!hasColumn(db, 'memories', 'salience')) return null;
+  // Episodes belong to the tape and do not crowd the salience digest.
+  const rows = liveRows(db, opts.nowMs ?? Date.now(), opts.excludeExpired).slice(0, 100);
+  return assembleDigest(rows, opts);
 }
