@@ -568,6 +568,23 @@ const upgrades: readonly (readonly string[])[] = [
   // No row changes (t-2474).
   ['CREATE INDEX `jobs_conversation_idx` ON `jobs` (`conversation`);',
    'CREATE INDEX `inbox_job_idx` ON `inbox` (`job`);'],
+
+  // 65: the map (docs/specs/boards.md, "The map"; t-2506): a board's parent (the board it was dug from), its purpose (what
+  // ends it), the end of it loom has dealt with, and when the member last had it on screen, and `loom` as the actor of a close a finished purpose makes.
+  // Every board kept before has no parent and no purpose, so it is a line of work; no row changes. board_changes is
+  // rebuilt for its widened actor check, keeping every row.
+  ["ALTER TABLE boards ADD COLUMN parent text REFERENCES boards(id) ON UPDATE no action ON DELETE cascade",
+   "ALTER TABLE boards ADD COLUMN purpose_kind text CONSTRAINT \"boards_purpose_kind_choice\" CHECK(\"boards\".\"purpose_kind\" is null or \"boards\".\"purpose_kind\" in ('review', 'session', 'question', 'approval'))",
+   "ALTER TABLE boards ADD COLUMN purpose_ref text CONSTRAINT \"boards_purpose_whole\" CHECK((\"boards\".\"purpose_kind\" is null) = (\"boards\".\"purpose_ref\" is null))",
+   "ALTER TABLE boards ADD COLUMN visited_at text CONSTRAINT \"boards_visited_at_utc\" CHECK(\"boards\".\"visited_at\" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', \"boards\".\"visited_at\") = \"boards\".\"visited_at\" or strftime('%Y-%m-%dT%H:%M:%fZ', \"boards\".\"visited_at\") = \"boards\".\"visited_at\", 0))",
+   "ALTER TABLE boards ADD COLUMN purpose_handled_at text CONSTRAINT \"boards_purpose_handled_at_utc\" CHECK(\"boards\".\"purpose_handled_at\" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', \"boards\".\"purpose_handled_at\") = \"boards\".\"purpose_handled_at\" or strftime('%Y-%m-%dT%H:%M:%fZ', \"boards\".\"purpose_handled_at\") = \"boards\".\"purpose_handled_at\", 0))",
+   "CREATE INDEX `approval_record_approval` ON `approval_record` (`approval`,`at`);",
+   "CREATE INDEX `boards_parent` ON `boards` (`parent`);",
+   "CREATE INDEX `boards_open_purpose` ON `boards` (`purpose_kind`,`purpose_ref`) WHERE \"boards\".\"closed_at\" is null and \"boards\".\"purpose_kind\" is not null;",
+   "ALTER TABLE board_changes RENAME TO old_board_changes",
+   "CREATE TABLE `board_changes` (\n\t`board` text NOT NULL,\n\t`revision` integer NOT NULL,\n\t`seq` integer NOT NULL,\n\t`at` text NOT NULL,\n\t`actor_kind` text NOT NULL,\n\t`change` text NOT NULL,\n\t`placement` text,\n\t`from_value` text,\n\t`to_value` text,\n\t`action` text,\n\t`detail` text,\n\tPRIMARY KEY(`board`, `revision`, `seq`),\n\tFOREIGN KEY (`board`) REFERENCES `boards`(`id`) ON UPDATE no action ON DELETE cascade,\n\tCONSTRAINT \"board_changes_at_utc\" CHECK(\"board_changes\".\"at\" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', \"board_changes\".\"at\") = \"board_changes\".\"at\" or strftime('%Y-%m-%dT%H:%M:%fZ', \"board_changes\".\"at\") = \"board_changes\".\"at\", 0)),\n\tCONSTRAINT \"board_changes_actor_kind_choice\" CHECK(\"board_changes\".\"actor_kind\" in ('agent', 'member', 'loom')),\n\tCONSTRAINT \"board_changes_change_choice\" CHECK(\"board_changes\".\"change\" in ('open', 'place', 'remove', 'rank', 'title', 'close', 'reopen', 'act', 'maximize', 'flag')),\n\tCONSTRAINT \"board_changes_detail_json\" CHECK(\"board_changes\".\"detail\" is null or json_valid(\"board_changes\".\"detail\"))\n);",
+   "INSERT INTO board_changes (board, revision, seq, at, actor_kind, change, placement, from_value, to_value, action, detail) SELECT board, revision, seq, at, actor_kind, change, placement, from_value, to_value, action, detail FROM old_board_changes",
+   "DROP TABLE old_board_changes"],
 ];
 /** The schema number this program writes: the first shape plus every upgrade since. */
 export const dataSchemaNumber = upgrades.length + 1;

@@ -690,6 +690,7 @@ CREATE TABLE `approval_record` (
 	CONSTRAINT "approval_record_event_choice" CHECK("approval_record"."event" in ('request', 'allow', 'deny', 'use', 'withdraw', 'grant', 'refused-use'))
 );
 
+CREATE INDEX `approval_record_approval` ON `approval_record` (`approval`,`at`);
 CREATE TABLE `triggers` (
 	`id` text PRIMARY KEY NOT NULL,
 	`owner_kind` text NOT NULL,
@@ -1462,9 +1463,19 @@ CREATE TABLE `boards` (
 	`closed_at` text,
 	`shown_at` text,
 	`layout` text DEFAULT 'focus' NOT NULL,
+	`parent` text,
+	`purpose_kind` text,
+	`purpose_ref` text,
+	`visited_at` text,
+	`purpose_handled_at` text,
 	FOREIGN KEY (`thread`) REFERENCES `threads`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`blueprint`) REFERENCES `blueprints`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`parent`) REFERENCES `boards`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "boards_opened_at_utc" CHECK("boards"."opened_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."opened_at") = "boards"."opened_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."opened_at") = "boards"."opened_at", 0)),
+	CONSTRAINT "boards_visited_at_utc" CHECK("boards"."visited_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."visited_at") = "boards"."visited_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."visited_at") = "boards"."visited_at", 0)),
+	CONSTRAINT "boards_purpose_handled_at_utc" CHECK("boards"."purpose_handled_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."purpose_handled_at") = "boards"."purpose_handled_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."purpose_handled_at") = "boards"."purpose_handled_at", 0)),
+	CONSTRAINT "boards_purpose_kind_choice" CHECK("boards"."purpose_kind" is null or "boards"."purpose_kind" in ('review', 'session', 'question', 'approval')),
+	CONSTRAINT "boards_purpose_whole" CHECK(("boards"."purpose_kind" is null) = ("boards"."purpose_ref" is null)),
 	CONSTRAINT "boards_shown_at_utc" CHECK("boards"."shown_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."shown_at") = "boards"."shown_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."shown_at") = "boards"."shown_at", 0)),
 	CONSTRAINT "boards_trail_at_utc" CHECK("boards"."trail_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."trail_at") = "boards"."trail_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."trail_at") = "boards"."trail_at", 0)),
 	CONSTRAINT "boards_changed_at_utc" CHECK("boards"."changed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "boards"."changed_at") = "boards"."changed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "boards"."changed_at") = "boards"."changed_at", 0)),
@@ -1475,6 +1486,8 @@ CREATE TABLE `boards` (
 );
 
 CREATE INDEX `boards_thread_trail` ON `boards` (`thread`,`trail_at`);
+CREATE INDEX `boards_parent` ON `boards` (`parent`);
+CREATE INDEX `boards_open_purpose` ON `boards` (`purpose_kind`,`purpose_ref`) WHERE "boards"."closed_at" is null and "boards"."purpose_kind" is not null;
 CREATE TABLE `board_placements` (
 	`id` text PRIMARY KEY NOT NULL,
 	`board` text NOT NULL,
@@ -1510,7 +1523,7 @@ CREATE TABLE `board_changes` (
 	PRIMARY KEY(`board`, `revision`, `seq`),
 	FOREIGN KEY (`board`) REFERENCES `boards`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "board_changes_at_utc" CHECK("board_changes"."at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "board_changes"."at") = "board_changes"."at" or strftime('%Y-%m-%dT%H:%M:%fZ', "board_changes"."at") = "board_changes"."at", 0)),
-	CONSTRAINT "board_changes_actor_kind_choice" CHECK("board_changes"."actor_kind" in ('agent', 'member')),
+	CONSTRAINT "board_changes_actor_kind_choice" CHECK("board_changes"."actor_kind" in ('agent', 'member', 'loom')),
 	CONSTRAINT "board_changes_change_choice" CHECK("board_changes"."change" in ('open', 'place', 'remove', 'rank', 'title', 'close', 'reopen', 'act', 'maximize', 'flag')),
 	CONSTRAINT "board_changes_detail_json" CHECK("board_changes"."detail" is null or json_valid("board_changes"."detail"))
 );

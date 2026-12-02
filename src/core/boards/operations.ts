@@ -16,6 +16,7 @@ import { CHANGES_PER_CALL_MAX, PARAMS_JSON_MAX, PARAMS_KEY_MAX, PARAMS_KEYS_MAX,
 import { boardLayouts, layoutCatalogue, type BoardLayout } from './layouts.js';
 import { actRow, applyChanges, bigOf, live, designFrom, fill, filled, placeable, Refused, TITLE_RULE, validTitle, type Change, type Design } from './model.js';
 import { BoardStore, newPlacementId } from './store.js';
+import { boardMark, purposeKinds, purposeReadable, readableBy, type Purpose } from './map.js';
 
 type BodyScope = ReturnType<typeof conversationBodyScope>;
 const id = z.string().min(1).max(200);
@@ -42,6 +43,7 @@ const change = z.discriminatedUnion('change', [
   z.object({ change: z.literal('flag'), placement: id }).strict(),
 ]);
 const any = z.unknown();
+const purpose = z.object({ kind: z.enum(purposeKinds), ref: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._\/@#-]{0,199}$/) }).strict();
 
 export function registerBoardOperations(operations: Operations, db: DataDatabase, body: BodyScope, hash: (words: string) => string): BoardStore {
   const store = new BoardStore(db);
@@ -100,6 +102,16 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
         parameters: JSON.parse(b.parameters) as unknown, layout: b.layout, uses: b.uses })) };
     } }));
 
+  /** A board's place on the map, for whoever reads it: its parent, its purpose only while the thread's member may read
+   * that record now, and its mark for that member. */
+  const mapOf = (row: NonNullable<ReturnType<BoardStore['row']>>, viewer: Viewer) => {
+    const member = store.memberOf(row.thread), stored = store.purposeOf(row);
+    // Both the thread's member and the caller (an agent's body) must be able to read the record now.
+    const readable = !!member && !!stored && purposeReadable(db, member, stored) && readableBy(db, viewer, stored);
+    const found = store.board(row.id)!;
+    return { parent: row.parent, purpose: readable ? stored : null, visitedAt: row.visitedAt,
+      mark: member ? boardMark(db, member, { purpose: stored, changedAt: row.changedAt, visitedAt: row.visitedAt, placements: live(found), alsoViewer: viewer }) : null };
+  };
   operations.register(operation({ name: 'boards.list', write: false, doors: ['http'], input: z.object({}).strict(), output: any,
     may: (viewer) => !!working(viewer),
     run(ctx) {
@@ -107,13 +119,14 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       return { boards: store.inThread(thread).map((row) => {
         const primary = bigOf(live(store.board(row.id)!));
         return { board: row.id, title: titleSaid(row.title), layout: row.layout, closed: row.closedAt !== null, trailAt: row.trailAt,
-          big: primary ? { brick: primary.brick, params: primary.params } : null };
+          big: primary ? { brick: primary.brick, params: primary.params } : null, ...mapOf(row, ctx.viewer) };
       }) };
     } }));
 
   operations.register(operation({ ...common, name: 'boards.open',
     input: z.object({ thread: id.optional(), title: title.optional(), blueprint: id.optional(), layout: z.enum(boardLayouts).optional(),
-      arguments: params.optional(), place: z.object({ brick: z.string().min(1).max(80), params: params.optional() }).strict().optional() }).strict(),
+      arguments: params.optional(), place: z.object({ brick: z.string().min(1).max(80), params: params.optional() }).strict().optional(),
+      dig: id.optional(), purpose: purpose.optional() }).strict(),
     output: any,
     may: (viewer, input) => !!working(viewer) || (!!input.thread && owns(viewer, input.thread)),
     run(ctx, input) {
@@ -139,7 +152,27 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       } else if (input.arguments) throw new Refused('Arguments are for a blueprint.');
       else if (input.place) placed = [{ brick: input.place.brick, params: filled(input.place.brick, input.place.params).params }];
       placed.forEach((p, i) => placeable(layout, filled(p.brick, p.params).brick, i));
-      const board = store.open({ thread, title: input.title ?? '', blueprint: input.blueprint, layout, at: at(ctx) });
+      // A purpose is a record the thread's member may read now, by its own read rule; anything else is answered as a
+      // record that is not there.
+      if (input.purpose) {
+        const member = store.memberOf(thread);
+        // Both must be able to read it: the thread's member, who sees the board, and the caller, who names the record
+        // (an agent's body reaches only what the member it works for reaches, by the same rules).
+        if (!member || !purposeReadable(db, member, input.purpose as Purpose) || !readableBy(db, ctx.viewer, input.purpose as Purpose))
+          throw new OperationError('denied', 'There is no such record to open a board for.');
+      }
+      // A dig opens above the board it names, which must be open in this thread; whatever that board had dug before
+      // closes first, with everything above it (one stack a column).
+      let replaced: string[] = [];
+      if (input.dig) {
+        const under = store.row(input.dig);
+        if (!under || under.thread !== thread) throw new OperationError('denied', 'There is no such board in this thread.');
+        if (under.closedAt !== null) throw new Refused('That board is closed: reopen it, or dig from an open one.');
+        const before = store.openDig(input.dig);
+        if (before) replaced = store.closeUp(before.id, who, at(ctx));
+      }
+      const board = store.open({ thread, title: input.title ?? '', blueprint: input.blueprint, layout, at: at(ctx),
+        ...(input.dig ? { parent: input.dig } : {}), ...(input.purpose ? { purpose: input.purpose as Purpose } : {}) });
       if (input.blueprint) store.usedBlueprint(input.blueprint, at(ctx));
       const made = placed.map((p, rank) => ({ id: newPlacementId(), brick: p.brick, params: p.params, rank, placedByKind: who, removed: false } as const));
       const empty = { id: board, title: input.title ?? '', revision: 1, closed: false, layout, placements: [] };
@@ -148,7 +181,9 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
         ...made.map((p, i) => ({ revision: 1, seq: i + 1, actorKind: who, change: 'place' as const, placement: p.id, to: p.rank })),
       ], at(ctx));
       ctx.changed('boards', board);
-      return result(who, board);
+      for (const one of replaced) ctx.changed('boards', one);
+      // A page on a replaced board goes to the new dig; any other page stays where it is (the map, t-2515).
+      return { ...result(who, board), ...(input.dig ? { parent: input.dig, replaced } : {}) };
     } }));
 
   operations.register(operation({ ...common, name: 'boards.change',
@@ -183,11 +218,11 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
         const { board, who } = loaded(ctx.viewer, input.board);
         if (board.closed === (name === 'close')) throw new Refused(name === 'close' ? 'This board is already closed.' : 'This board is already open.');
         const now = at(ctx);
-        if (name === 'reopen') store.roomOnTrail(board.thread);
-        store.stamp(board, { revision: board.revision + 1, seq: 0, actorKind: who, change: name }, now,
-          name === 'close' ? { closedAt: now } : { closedAt: null, trailAt: now });
-        ctx.changed('boards', board.id);
-        return result(who, board.id);
+        // Closing closes every board above it too; reopening puts the whole stack back (the map).
+        const moved = name === 'close' ? store.closeUp(board.id, who, now) : store.reopenUp(board.id, who, now);
+        for (const one of moved) ctx.changed('boards', one);
+        return { ...result(who, board.id), [name === 'close' ? 'closedBoards' : 'reopened']: moved,
+          ...(name === 'close' ? { landing: store.landing(board.id) } : {}) };
       } }));
 
   operations.register(operation({ ...common, name: 'boards.act',
@@ -208,6 +243,17 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
       const cleared = store.seen(input.board, input.placement);
       if (cleared) ctx.changed('boards', input.board);
       return { board: input.board, cleared };
+    } }));
+
+  // The member had a board on screen (it came on screen, or left it): what "moved since you were there" compares.
+  // Quiet, as boards.seen is: no change row, no revision, nothing the agent is told.
+  operations.register(operation({ ...common, name: 'boards.visit',
+    input: z.object({ board: id }).strict(), output: any,
+    may: (viewer, input) => { const row = store.row(input.board); return !!row && owns(viewer, row.thread); },
+    run(ctx, input) {
+      const visited = store.visit(input.board, at(ctx));
+      if (visited) ctx.changed('boards', input.board);
+      return { board: input.board, visitedAt: at(ctx) };
     } }));
 
   operations.register(operation({ ...agentOnly, name: 'boards.brief', input: z.object({}).strict(), output: any,

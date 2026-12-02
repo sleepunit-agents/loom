@@ -653,6 +653,15 @@ export function sharedRoot(options: {
   registerSharedWorkAlways(operations,db,services.approvals,services.approvalRules);
   // Boards follow Comms: a board is a thread's second window, so without threads there is nothing to open one in.
   const boardStore=comms?registerBoardOperations(operations,db,bodyScope,words=>comms.service.key.hash(words)):undefined;
+  // The map closes a board whose purpose ended (a review's pull request merged or closed, a session over, a question or
+  // approval answered) once a write has committed, as loom, in a write of its own, never inside the one that ended it.
+  let boardsClosing=false,boardCloserStopped=false;
+  const unobserveBoards=boardStore?data.writes.observe(()=>{
+    if(boardsClosing||boardCloserStopped)return;boardsClosing=true;
+    setImmediate(()=>{try{if(!boardCloserStopped)data.writes.run(()=>boardStore.closeFinished(now()));}catch(error){options.reportError(error);}finally{boardsClosing=false;}});
+  }):undefined;
+  const stopBoardCloser=()=>{boardCloserStopped=true;unobserveBoards?.();};
+  startupCleanups.push(stopBoardCloser);
   if(options.changes && 'github' in options.changes) registerPullChecks(operations,db,pullCheckReader(sharedForgeSecrets(options.changes.github),options.changes.github.request));
   if (changePolling) registerWorkRefresh(operations,db,changePolling.refresh);
   if(comms)for(const row of recentReviewEnds(comms.service))deliverReview(row.id);
@@ -691,7 +700,7 @@ export function sharedRoot(options: {
       closing = new Promise<void>((done, failed) => { resolve = done; reject = failed; });
       for(const cancel of reviewRetries.values())cancel();
       reviewRetries.clear();
-      stopMemoryWrites();stopHouseholdProposals();memorySignals?.close();
+      stopMemoryWrites();stopHouseholdProposals();memorySignals?.close();stopBoardCloser();
       stopMachineReads();
       accountReports.close();
       commsLifetime?.close();workLife.close();stopNoteRetention?.();

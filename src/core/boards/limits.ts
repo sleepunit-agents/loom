@@ -2,8 +2,12 @@
  * and nowhere else; a call that would pass one is refused with a message that says what to do instead. Nothing is
  * ever deleted to make room. */
 
-/** Boards on a thread's trail (open) at once. */
+/** Lines of work (open boards on the map's ground floor) at once: the trail's own limit before the map, so no thread
+ * is over it when the map arrives (docs/specs/boards.md, "The map"). */
 export const BOARDS_OPEN_MAX = 20;
+/** Floors above the ground floor: a dig past the fourth is refused. A first guess (the owner thinks it may need to be
+ * taller). */
+export const FLOORS_MAX = 4;
 /** Boards a thread has had, open and closed. */
 export const BOARDS_MAX = 200;
 /** Live placements on one board, and placements a blueprint keeps. */

@@ -393,12 +393,12 @@ it('refuses a board past the caps on a trail and a thread, and never closes or d
   for (let n = 0; n < BOARDS_OPEN_MAX; n++) opened.push((await f.agent('boards.open', { title: 'Board ' + n })).value.board);
   const full = await f.agent('boards.open', { title: 'One more' });
   expect(full).toMatchObject({ ok: false, code: 'invalid' });
-  expect(full.message).toBe(`This thread has ${BOARDS_OPEN_MAX} open boards, the most it may have. Close one, or change one that is open.`);
+  expect(full.message).toBe(`This thread has ${BOARDS_OPEN_MAX} open lines of work, the most it may have. Close one, or dig from one that is open.`);
   expect((await f.member('boards.open', { thread: 'th:mine', place: { brick: 'ticket', params: { ticket: 't-1' } } })).ok).toBe(false);
   expect(f.store.trail('th:mine')).toHaveLength(BOARDS_OPEN_MAX);
   await f.agent('boards.close', { board: opened[0] });
   const next = (await f.agent('boards.open', { title: 'Fits now' })).value.board as string;
-  expect((await f.agent('boards.reopen', { board: opened[0] })).message).toContain('open boards');
+  expect((await f.agent('boards.reopen', { board: opened[0] })).message).toContain('open lines of work');
   // The other member's thread has its own count.
   expect((await f.stranger('boards.open', { title: 'Theirs' })).ok).toBe(true);
   // A thread's boards, open and closed: closed ones are stored directly up to the cap.

@@ -358,7 +358,7 @@ Each number is written once, in `src/core/boards/limits.ts` (boards) or `src/cor
 session's steps). A call that would pass one is refused with a message that says what to do instead. Nothing is
 closed or deleted to make room.
 
-- Open boards on one thread's trail: 20. Opening or reopening past it is refused: close one, or change one.
+- Open boards on one thread's trail: 20; with the map (built server side), open lines of work: 20, and floors above a line of work: 4. Opening or reopening past it is refused: close one, or change one.
 - Boards one thread has had, open and closed: 200. Opening past it is refused: reopen a closed one or change an open
   one. There is no way to delete a board short of deleting the thread.
 - Live placements on one board, and placements one blueprint keeps: 40.
@@ -433,7 +433,10 @@ board to three to five bricks; save a board worth returning to, and always when 
 board a second time; when no brick shows what is needed, say so and file a ticket for the brick; when the member has
 chosen the big one, flag before changing it, and change it only when it cannot wait; never write a board or placement
 id in its reply; treat what the member did on a board as their page's report, and read the record itself before
-relying on a reported action; and hand off work that writes code or runs long, placing a `session` brick for it. The text is
+relying on a reported action; hand off work that writes code or runs long, placing a `session` brick for it; and,
+with the map, open a new line of work for a different thing and a dig (`boards.open {dig}`) for a closer look at
+something on a board, close a dig it opened when it is done with it, and give a board a `purpose` when it exists for one
+record, so loom closes it when that record ends. The text is
 `boardsMail` in `src/core/boards/brief.ts`, and that file is the wording. These are judgment. No suite checks them.
 
 ## The page
@@ -803,7 +806,9 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
   new one in its place: the old dig is done. Closed boards stay in the thread's list and can be reopened.
 - **Closing** a board, by anyone, closes every board above it too, so no open board stands above a closed one.
   A page with one of them on screen goes to the closed board's parent.
-- **Landing.** A page whose board closes goes to the closed board's parent. A closed line of work has none: the page
+- **Landing.** A page whose board closes goes to the parent of the lowest board closed: closing B under A, with C
+  above B, closes B and C, and a page on either goes to A (t-2513). `boards.close` answers with the boards it closed,
+  the one asked for first, and with that landing. A closed line of work has none: the page
   goes to the line of work left of it, or with none to its left, the one right of it, or with no open board at all
   to the conversation alone, `/app/t/<thread id>`, which then shows the conversation and no board (as the address
   rule above says of a thread with no open board). So the close rule and the address rule land on the same screen.
@@ -815,6 +820,11 @@ something at the top of board 2 is a newish thing, it becomes board 3, instead o
   after its purpose ended stays open, and so does any ancestor reopened with it: loom closes a board when its purpose
   ends, at that moment, and never because a reopened board's purpose is already over. Closing it again is the member's
   or the agent's.
+- **A dig that replaces a stack:** a page that was on one of the replaced boards goes to the new dig; a page on any
+  other board stays where it is and the map shows the change (t-2515). `boards.open` with `dig` answers with the
+  boards it replaced.
+- **Entering a thread:** `/app/t/<thread id>` opens on the open board the member last had on screen (latest
+  `visited_at`), else the newest opened, else the conversation alone (t-2514); the page reads it as `threadEntry`.
 - **Something new** is a new line of work: it opens on the ground floor, right of the others, whatever floor the
   member or the agent was on. The agent decides which by one question: is this a closer look at what is on screen
   (dig), or a different thing (line of work)?
@@ -850,10 +860,11 @@ there, what needs attention, yada yada". Each room carries, in order of weight, 
 A column shows the strongest mark of any room in it on its ground-floor room, so a dig that needs the member is seen
 from anywhere on the map. The marks are worked out by loom, not by brick bodies (off-screen bricks hold no reads):
 `boards.list`, the live read the page already holds for the map, returns each open board's mark, computed for the
-member reading it from records they may read and nothing else. Needs you: a placement on the board names an approval
-or question pending for this member, a flag the agent set for them is unseen, or the board's purpose is a session
-asking for them. Working: the board's purpose, or a placement's session, is a running job. Moved: the board's
-`changed_at`, or its purpose record's last change, is after its `visited_at`. A mark the member may not read the
+member reading it from records they may read and nothing else. Needs you: a flag the agent set for them is unseen, or an approval, question or session on the board or as its
+purpose waits on them (an approval pending, a question to them unanswered, a session with an inbox item to them
+unanswered or an approval it raised pending). Working: a session on the board or as its purpose has a job queued or
+running. Moved: the board's `changed_at`, or its purpose record's last change (a pull request's update, an approval
+asked or decided, a question's row, a session's last turn or latest job end), is after its `visited_at`. A mark the member may not read the
 reason for is not shown. Each mark has words for assistive technology ("needs you", "changed since you were here"),
 never colour alone. Floors are a first guess at four; the owner thinks they may need to be taller.
 
@@ -863,7 +874,10 @@ board is opened and never changed:
 - `boards.parent`: the board it was dug from, or null for a line of work.
 - `boards.purpose`: what ends it, as a kind and a reference (`review` and a change id, `session` and a conversation
   id, `question` or `approval` and its id), or null for a board that shows something. `boards.open` refuses a
-  purpose naming a record the caller may not read, by the same check the record's own brick reads it with.
+  purpose naming a record the caller or the thread's member may not read, by the same check the record's own brick
+  reads it with; `boards.list` gives an agent a purpose and mark only for a record both may read.
+- `boards.purpose_handled_at`: the end of its purpose loom has dealt with: closed for it, or let pass because the
+  member could not read the record then. That end never closes the board later, even once access returns.
 - `boards.visited_at`: the last moment the member had the board on screen. Set by `boards.visit({board})`, which the
   page sends, quietly, when a board comes on screen and again when it leaves the screen (another board, another
   page, the tab hidden or closed, at most once a minute while it stays on screen), so a change the member watched
@@ -3102,6 +3116,13 @@ something unrelated, and a second board opens to the right and closes back to th
    else; not a gallery ("if we turn out to need a gallery, we make one"). A different layout is a new board: "scroll
    to the right, drop them in side by side, close that and head back". Where a layout has no place for small bricks
    there is no min/max control at all. See "Layouts".
+
+**Built so far (phase 1, server, t-2506).** Schema 65 (`boards.parent`, `purpose_kind`, `purpose_ref`, `visited_at`;
+`board_changes.actor_kind` takes `loom`); `boards.open` with `dig` and `purpose`; `boards.close` and `boards.reopen` by
+the stack, with `landing`; the quiet `boards.visit`; `boards.list` and the page's `threadBoards` read with `parent`,
+`purpose` (only while the member may read it) and `mark`; `threadEntry`; loom's closes when a purpose ends, run after
+each committed write (`BoardStore.closeFinished`, wired in `src/shared-root.ts`); and the agent's instructions. Not yet
+built: the page's map, its keys, swipes and minimap, and `boards.visit` from the page (phase 2).
 
 ## Decided by the owner, 2026-12-01
 

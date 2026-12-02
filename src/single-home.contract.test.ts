@@ -141,7 +141,7 @@ it('checks a Comms keep time, and works out when words stop being kept, in one p
 });
 
 it('names each cap on boards and on a session\'s steps once, and the spec states every one', () => {
-  expect({ ...boardLimits }).toEqual({ BOARDS_OPEN_MAX: 20, BOARDS_MAX: 200, PLACEMENTS_MAX: 40, CHANGES_PER_CALL_MAX: 40, BLUEPRINTS_MAX: 100,
+  expect({ ...boardLimits }).toEqual({ BOARDS_OPEN_MAX: 20, FLOORS_MAX: 4, BOARDS_MAX: 200, PLACEMENTS_MAX: 40, CHANGES_PER_CALL_MAX: 40, BLUEPRINTS_MAX: 100,
     PARAMS_KEYS_MAX: 40, PARAMS_KEY_MAX: 80, PARAMS_JSON_MAX: 8000, READ_CHANGES_DEFAULT: 100, READ_CHANGES_MAX: 500, READ_CHANGES_MIN: 50, TOLD_CHANGES_MAX: 50 });
   // A page of changes always holds a whole revision: the most rows one revision can have is an open and a full blueprint.
   expect(boardLimits.READ_CHANGES_MIN).toBeGreaterThan(Math.max(boardLimits.PLACEMENTS_MAX + 1, boardLimits.CHANGES_PER_CALL_MAX));

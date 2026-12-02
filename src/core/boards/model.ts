@@ -39,7 +39,8 @@ export interface ChangeRow {
   at?: string;
   revision: number;
   seq: number;
-  actorKind: ActorKind;
+  /** `loom` closes a board whose purpose ended (the map, schema 65). */
+  actorKind: ActorKind | 'loom';
   change: 'open' | 'place' | 'remove' | 'rank' | 'title' | 'close' | 'reopen' | 'act' | 'maximize' | 'flag';
   placement?: string;
   from?: string | number;

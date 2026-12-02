@@ -758,6 +758,8 @@ export const approvalRecord = sqliteTable('approval_record', {
 }, t => [
   check('approval_record_at_utc', utc(t.at)),
   check('approval_record_event_choice', sql`${t.event} in ('request', 'allow', 'deny', 'use', 'withdraw', 'grant', 'refused-use')`),
+  // A card's own events, for the map's closer and marks (core/boards/map.ts; schema 65): when it was withdrawn.
+  index('approval_record_approval').on(t.approval, t.at),
 ]);
 
 /** One row per trigger. Schedules, lanes, one-off wakes and parked waits are all rows here. */
@@ -2713,8 +2715,22 @@ export const boards = sqliteTable('boards', {
   shownAt: text('shown_at'),
   // Chosen when the board is made and never changed (core/boards/layouts.ts; schema 57).
   layout: text('layout').$type<'focus' | 'compare'>().notNull().default('focus'),
+  // The map (docs/specs/boards.md, "The map"; schema 65): the board it was dug from (null for a line of work), what ends
+  // it (null for a board that shows something), both set when it is opened and never changed; and when the member last
+  // had it on screen.
+  parent: text('parent').references((): AnySQLiteColumn => boards.id, { onDelete: 'cascade' }),
+  purposeKind: text('purpose_kind').$type<'review' | 'session' | 'question' | 'approval'>(),
+  purposeRef: text('purpose_ref'),
+  visitedAt: text('visited_at'),
+  // The end of its purpose loom has already dealt with: closed for it, or let pass because the member could not read
+  // the record then. That end never closes it later.
+  purposeHandledAt: text('purpose_handled_at'),
 }, t => [
   check('boards_opened_at_utc', utc(t.openedAt)),
+  check('boards_visited_at_utc', utc(t.visitedAt)),
+  check('boards_purpose_handled_at_utc', utc(t.purposeHandledAt)),
+  check('boards_purpose_kind_choice', sql`${t.purposeKind} is null or ${t.purposeKind} in ('review', 'session', 'question', 'approval')`),
+  check('boards_purpose_whole', sql`(${t.purposeKind} is null) = (${t.purposeRef} is null)`),
   check('boards_shown_at_utc', utc(t.shownAt)),
   check('boards_trail_at_utc', utc(t.trailAt)),
   check('boards_changed_at_utc', utc(t.changedAt)),
@@ -2723,6 +2739,9 @@ export const boards = sqliteTable('boards', {
   check('boards_layout_choice', sql`${t.layout} in ('focus', 'compare')`),
   check('boards_revision_range', sql`${t.revision} >= 1 and ${t.agentSeen} between 0 and ${t.revision}`),
   index('boards_thread_trail').on(t.thread, t.trailAt),
+  // A board's digs (schema 65), and the open boards loom closes when their purpose ends: few, read after writes.
+  index('boards_parent').on(t.parent),
+  index('boards_open_purpose').on(t.purposeKind, t.purposeRef).where(sql`${t.closedAt} is null and ${t.purposeKind} is not null`),
 ]);
 
 export const boardPlacements = sqliteTable('board_placements', {
@@ -2751,7 +2770,8 @@ export const boardChanges = sqliteTable('board_changes', {
   revision: integer('revision').notNull(),
   seq: integer('seq').notNull(),
   at: text('at').notNull(),
-  actorKind: text('actor_kind', { enum: ['agent', 'member'] }).notNull(),
+  // `loom` closes a board whose purpose ended (schema 65).
+  actorKind: text('actor_kind', { enum: ['agent', 'member', 'loom'] }).notNull(),
   change: text('change', { enum: ['open', 'place', 'remove', 'rank', 'title', 'close', 'reopen', 'act', 'maximize', 'flag'] }).notNull(),
   placement: text('placement'),
   from: text('from_value'),
@@ -2761,7 +2781,7 @@ export const boardChanges = sqliteTable('board_changes', {
 }, t => [
   primaryKey({ columns: [t.board, t.revision, t.seq] }),
   check('board_changes_at_utc', utc(t.at)),
-  check('board_changes_actor_kind_choice', sql`${t.actorKind} in ('agent', 'member')`),
+  check('board_changes_actor_kind_choice', sql`${t.actorKind} in ('agent', 'member', 'loom')`),
   check('board_changes_change_choice', sql`${t.change} in ('open', 'place', 'remove', 'rank', 'title', 'close', 'reopen', 'act', 'maximize', 'flag')`),
   check('board_changes_detail_json', sql`${t.detail} is null or json_valid(${t.detail})`),
 ]);
