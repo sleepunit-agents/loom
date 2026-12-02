@@ -9,6 +9,6 @@ it('project: whether it can be big, what it flags itself for, how it is named, a
     flags: [],
     linkKey: 'project',
     references: { project: 'project' },
-    actions: {},
+    actions: { discuss: 'work.discuss' },
   });
 });

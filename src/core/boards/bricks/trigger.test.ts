@@ -8,7 +8,7 @@ import definition from './trigger.js';
 it('trigger: whether it can be big, what it flags itself for, how it is named, and each action with its operation', () => {
   expect(pins(definition)).toEqual({
     big: true, flags: ['failed'], linkKey: 'trigger', references: { trigger: 'trigger' },
-    actions: { runNow: 'tempo.runNow', stop: 'tempo.stop', start: 'tempo.start', pause: 'tempo.pause', resume: 'tempo.resume' },
+    actions: { runNow: 'tempo.runNow', stop: 'tempo.stop', start: 'tempo.start', pause: 'tempo.pause', resume: 'tempo.resume', edit: 'tempo.edit' },
   });
 });
 
@@ -20,12 +20,12 @@ it('takes a trigger id shaped like an id and refuses a sentence, blank space, a 
     expect(place(params), JSON.stringify(params)).toThrow(Refused);
 });
 
-it('tells each action with nothing in its detail: not the trigger, not the agent, no words', () => {
+it('tells each action, an edit among them, with nothing in its detail: not the trigger, not the agent, no words, no times', () => {
   const board = agent(empty(), [{ change: 'place', brick: 'trigger', params: { trigger: 'tr-1' } }], () => 'g1').board;
-  for (const action of ['runNow', 'stop', 'start', 'pause', 'resume']) {
+  for (const action of ['runNow', 'stop', 'start', 'pause', 'resume', 'edit']) {
     expect(actRow(board, 'g1', action, {}).detail).toEqual({});
     for (const detail of [{ id: 'tr-1' }, { agent: 'art' }, { instructions: 'typed words' }, { times: '08:00' }]) expect(() => actRow(board, 'g1', action, detail), action + JSON.stringify(detail)).toThrow(Refused);
   }
   expect(changeSentences(board, [actRow(board, 'g1', 'runNow', {})])).toEqual(["The member's page reported: used runNow on trigger(trigger=tr-1) on board b1."]);
-  for (const action of ['edit', 'set', 'create']) expect(() => actRow(board, 'g1', action, {})).toThrow(Refused);
+  for (const action of ['set', 'create', 'delete']) expect(() => actRow(board, 'g1', action, {})).toThrow(Refused);
 });

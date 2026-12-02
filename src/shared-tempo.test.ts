@@ -457,7 +457,7 @@ it('takes each Tempo brick action at its declared operation from exactly the mem
  f.db.insert(tokens).values({fingerprint:hash(lee),label:'Lee',kind:'owner',member:'lee',createdAt:f.now()}).run();
  const declared=(brick:string)=>Object.fromEntries(Object.entries(brickNamed(brick)!.actions).map(([name,action])=>[name,action.operation]));
  expect(declared('tempo')).toEqual({create:'tempo.set'});
- expect(declared('trigger')).toEqual({runNow:'tempo.runNow',stop:'tempo.stop',start:'tempo.start',pause:'tempo.pause',resume:'tempo.resume'});
+ expect(declared('trigger')).toEqual({runNow:'tempo.runNow',stop:'tempo.stop',start:'tempo.start',pause:'tempo.pause',resume:'tempo.resume',edit:'tempo.edit'});
  const later=()=>new Date(f.clock.now()+3600000).toISOString(), stored=(id:string)=>f.db.select().from(triggers).where(eq(triggers.id,id)).get();
  // The form as the tempo brick opens it: set by this agent, waking this agent, with words.
  const form=(id:string,fields:object={})=>({id,ownerKind:'agent',owner:'art',sourceKind:'time',lifespan:'once',targetKind:'inbox',note:'Pond',project:null,times:later(),days:null,toKind:'agent',to:'art',instructions:'Look at the pond',...fields});
@@ -473,10 +473,16 @@ it('takes each Tempo brick action at its declared operation from exactly the mem
  const sweep=form('sweep',{ownerKind:'household',owner:null,targetKind:'operation',target:'tempo.sweep',toKind:undefined,to:undefined,instructions:undefined});
  expect((await create(f.raw.sam,sweep,'sweep-sam')).status).toBe(403);
  expect((await create(credential,sweep,'sweep-owner')).status).toBe(200);
- // The trigger brick's five, by the same rule: a member who neither sees the trigger nor has its agent is refused each.
+ // The trigger brick's six, by the same rule: a member who neither sees the trigger nor has its agent is refused each.
  const act=(who:string,action:string,input:object)=>f.as(who)(declared('trigger')[action],input,who.slice(0,4)+action);
  for(const action of ['runNow','stop','start'])expect((await act(lee,action,{id:'by-owner'})).status,action).toBe(403);
  for(const action of ['pause','resume'])expect((await act(lee,action,{agent:'art'})).status,action).toBe(403);
+ // An edit, by the same rule: refused to that member and nothing changed; taken from the owner.
+ const words=stored('by-owner')?.instructions;
+ expect((await act(lee,'edit',{id:'by-owner',instructions:'Drain the pond'})).status).toBe(403);
+ expect(stored('by-owner')?.instructions).toBe(words);
+ expect((await act(credential,'edit',{id:'by-owner',instructions:'Look at the pond again'})).status).toBe(200);
+ expect(stored('by-owner')?.instructions).toBe('Look at the pond again');
  expect(stored('by-owner')?.enabled).toBe(true);
  expect((await act(credential,'pause',{agent:'art'})).status).toBe(200);
  expect((await act(credential,'resume',{agent:'art'})).status).toBe(200);

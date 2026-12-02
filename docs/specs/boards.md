@@ -965,10 +965,10 @@ The first demo is "everything about a project", and the set is what that pulls i
 
 | Brick | Parameters | Actions | Link key |
 | --- | --- | --- | --- |
-| `project` | `project`: project id | none | the project id |
+| `project` | `project`: project id | `discuss {}`, by `work.discuss`: opens the member's conversation about the project with the agent loom names for it (`workDiscussionAgent`); no agent named, no button | the project id |
 | `lanes` | `project`: project id | none | none |
 | `trend` | `project`: project id; `days`: 7, 30 or 90, default 30 | none | none |
-| `ticket` | `ticket`: ticket id | `claim {}`, `unclaim {}`, `close {}`, `reopen {}`, each the `tasks.command` action of that name | the ticket id |
+| `ticket` | `ticket`: ticket id | `claim {}`, `unclaim {}`, `close {}`, `reopen {}`, each the `tasks.command` action of that name; `split {}`, by `tasks.split` (two drafts, which go to the tickets and never to the board); `discuss {}`, by `work.discuss`, as on `project` | the ticket id |
 | `comments` | `ticket`: ticket id | `comment {}`, by `tasks.command` | none |
 | `pull` | `change`: change id, `github:owner/repo#number` | `refresh {}`, after `changes.refresh` (`/api/changes/refresh`, the desktop's Refresh of Changes) read GitHub again; a household owner's, as on the desktop. A merge is answered through its approval (the `approval` brick) | the change id |
 | `repository` | `repository`: `owner/repo`, in any spelling `project_repositories` holds (a leading `github:`, capitals and a trailing `.git` are dropped); `project`: project id, optional | none | the repository id |
@@ -984,7 +984,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `new-ticket` | `project`: project id | `create {}`, by `tasks.command` `create` | none |
 | `backlog` | `project`: project id | `priority {priority}`, by `tasks.command` `edit` with the priority alone; `priority` is one of `0` to `4` | none |
 | `unfiled` | none | `project {}`, by `tasks.command` `edit` with the project alone | none |
-| `knowledge-page` | `page`: a knowledge page's slug: a letter or digit, then up to 199 of letters, digits and `. _ / -` | `verify {}` by `mind.knowledgeVerify`, `recheck {}` by `mind.knowledgeRecheck`, `annotate {kind}` by `mind.knowledgeAnnotate`; `kind` is one of `note`, `outdated`, `intent`, `no-longer-owned`, `in-use`; the words go to the operation and never to the board | the page slug |
+| `knowledge-page` | `page`: a knowledge page's slug: a letter or digit, then up to 199 of letters, digits and `. _ / -` | `verify {}` by `mind.knowledgeVerify`, `recheck {}` by `mind.knowledgeRecheck`, `annotate {kind}` by `mind.knowledgeAnnotate`; `kind` is one of `note`, `outdated`, `intent`, `no-longer-owned`, `in-use`; the words go to the operation and never to the board; `edit {}` by `mind.knowledgeEdit`, its words and source going to the operation and never to the board; `supersede {}` by `mind.knowledgeSupersede`, for a page another author wrote, its words, why and evidence going to the operation and never to the board | the page slug |
 | `knowledge` | `show`: `all`, `recent` or `due`, default `all`; `domain`: a topic, optional: a lowercase letter or digit, then up to 119 of lowercase letters, digits and `. _ / -`. No parameter holds words to search for | `add {}`, by `mind.knowledgeAdd` | none |
 | `people` | `folder`: `all`, `person` or `agent`, default `all`. No parameter holds words to search for | `add {}`, by `mind.personAdd` | none |
 | `activity` | `days`: 1, 7 or 30, default 1 | none | none |
@@ -993,12 +993,12 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `question`, added 2026-11-27 | as above | also `discuss {}`, after `inbox.discuss`; `taskAnswer {answer}`, after `tasks.command` `answer`, `answer` one of `yes`, `no`, `words`; `join {decision}`, after `runtime.workerJoinDecide`, `decision` one of `allow`, `block` | as above |
 | `ticket`, added later on 2026-11-27 | as above | also `ask {}`, by `tasks.command` `ask`, and `promote {}`, by `tasks.command` `edit` with the type alone, after asking | as above |
 | `tempo` | `agent`: agent id | `create {}`, after `tempo.set` took the desktop's Create trigger form as the member filled it (big form only); the board is told nothing typed. A trigger that exists is acted on in its `trigger` brick | none |
-| `trigger` | `trigger`: a Tempo trigger's id: a letter or digit, then up to 119 of letters, digits and `: . _ / @ -` | `runNow {}`, `stop {}`, `start {}`, `pause {}`, `resume {}`, each after the `tempo.` operation of that name took it; running it now and stopping it ask first; `pause` and `resume` are of the trigger's agent, as on the desktop | the trigger id |
+| `trigger` | `trigger`: a Tempo trigger's id: a letter or digit, then up to 119 of letters, digits and `: . _ / @ -` | `runNow {}`, `stop {}`, `start {}`, `pause {}`, `resume {}`, `edit {}`, each after the `tempo.` operation of that name took it; running it now and stopping it ask first; `pause` and `resume` are of the trigger's agent, as on the desktop; `edit` is told when an edit was saved or waits on an owner, never what was typed | the trigger id |
 | `account` | none: it is the signed-in member's own | `removePasskey {}`, by `account.removePasskey`; `revokeSession {}`, by `account.revokeSession`; `removeDevice {}`, by `notifications.removeDevice`; `enableNotifications {}`, by `notifications.subscribe`. Each removal asks first. Adding a passkey, making a sign-in link and signing this device out go to the sign-in door, which is no operation, and the board is not told | none |
 | `appearance` | none: it is the signed-in member's own | `set {}`, by `household.setPreferences` with the one choice pressed; the board is not told which | none |
 | `secrets` | none: it is the household's, for an owner | `allow {}`, `deny {}`, `cancel {}`, `revoke {}`, each by `secrets.command`; `setValue {secret, outcome}`, by `secrets.set`, `outcome` `added` or `replaced`; `remove {secret, outcome}`, by `secrets.remove`, after asking, `outcome` `removed`. `secret` is the secret's name in the secrets store's own shape (`secretName`: a letter or digit, then up to 63 of letters, digits and `. _ -`). No detail holds a description or a value | none |
-| `machines` | none: the machine opened is picked inside the brick | `proposeReader {allow}`, by `machine.proposeReader`; `allow` is `yes` or `no`. `answerReader {answer}`, by `machine.answerReader`; `answer` is `allow` or `deny`. `setAlertLines {}`, by `machine.setAlertLines` (a household owner). Enrolling or revoking a machine is not offered | none |
-| `subscriptions` | none: the account opened and what is searched for are picked inside the brick | `signIn {}`, by `runtime.accountSignIn`; `create {}`, by `runtime.accountCreate`. The label typed goes to the operation and never to the board | none |
+| `machines` | none: the machine opened is picked inside the brick | `proposeReader {allow}`, by `machine.proposeReader`; `allow` is `yes` or `no`. `answerReader {answer}`, by `machine.answerReader`; `answer` is `allow` or `deny`. `setAlertLines {}`, by `machine.setAlertLines` (a household owner). `register {}`, by `runtime.boxCreate`: a machine of the member's own, a record only (report-only, no credential); the name goes to loom and never to the board. Enrolling its worker (Sign-in on that machine) or revoking a machine is not offered | none |
+| `subscriptions` | none: the account opened and what is searched for are picked inside the brick | `signIn {}`, by `runtime.accountSignIn`; `create {}`, by `runtime.accountCreate`; `rename {}`, by `runtime.accountRename`, on an account the member may read in full. The label typed goes to the operation and never to the board | none |
 | `usage` | `days`: 1, 7 or 30, default 7. The conversation whose jobs are listed is picked inside the brick | none | none |
 | `bridges` | none | `release {}` and `dismiss {}`, each after `/api/bridges/command` (`bridges.command`) took the review, and each asked first. A reply's words never reach the board. A connection, a channel rule and a person link are changed by asking the agent | none |
 | `household` | none | `revokeToken {}`, by `token.revoke`, and `revokeSession {}`, by `sessions.revoke`, each asked first; `setGrants {}`, by `program.setGrants`; `token {label, kind}`, after the sign-in door (`signin.token`: `POST /api/signin/token`, or `/api/signin/program` for an outside program) made one, `label` the token's label in the shape of a reference and `kind` `member`, `agent`, `machine` or `program`; never its value; `setPortrait {agent, outcome}`, after `household.setPortrait` changed an agent's animated portrait, `agent` the agent's id (a `ref`) and `outcome` `uploaded` or `restored`; never a file's name, size or contents. A member, an agent's appearance and accounts and a restore are changed by asking the agent | none |
@@ -1270,10 +1270,12 @@ neither.
   only), and its recent history. Its buttons are the desktop's, by the desktop's calls to `/api/tempo/…`
   (`web/src/pieces/tempo/commands.ts`): Run now and Stop (Cancel for one that is not standing) ask first; Start for
   a stopped standing trigger whose schedule was not removed; Pause agent and Resume agent. Whether the member may
-  is loom's answer to the call. **It cannot edit or delete a trigger.** The desktop's Tempo app has no editor and no
-  delete (`tempo.edit` is called by agents and the command line only, and loom has no operation that deletes a
-  trigger: Stop is the end of one), so the brick says "To change its times or words, ask its agent". A new trigger
-  is created from the `tempo` brick, as the desktop's Create trigger sits above its list.
+  is loom's answer to the call. Its big form edits a clock trigger in place (2026-12-01), and no other kind (one
+  waiting on an answer, a job or a pull request is changed by asking its agent): its times and days, and its words
+  where it says them itself (not a repository file, not a program), by `tempo.edit` with only what changed since
+  the editor opened, so a change someone else made meanwhile is not undone. Whether the member may, and whether an owner must allow it first, is loom's answer: an edit that
+  waits says what it waits on. It cannot delete a trigger: loom has no operation that does (Stop is the end of
+  one). A new trigger is created from the `tempo` brick, as the desktop's Create trigger sits above its list.
 
 **What the five bricks drawn on 2026-11-27 show.** Each reads what the desktop reads for the same record, and says
 it in the desktop's words.
@@ -1512,7 +1514,13 @@ No read, operation or table was added.
   (`mind.knowledgeVerify {slug}`) and "Check again" (`mind.knowledgeRecheck {slug}`) are on the big and the side
   form, each enabled only where `memoryKnowledgeAccess` says the member may; until that read answers there is no
   control. Big, a member who may add has the annotation form: one of the five kinds, as buttons, and words
-  (`mind.knowledgeAnnotate {slug, kind, words}`). Side: the title, the state and the first three lines. The
+  (`mind.knowledgeAnnotate {slug, kind, words}`), and Edit: the page's own words (links as written) in a text box
+  with an optional source to add, saved by `mind.knowledgeEdit {slug, expectedBody, body?, source?}` (only what
+  changed is sent; Knowledge keeps the earlier version). `expectedBody` is the words the edit started from, which
+  Knowledge checks in the write's own transaction: words that changed meanwhile, on this page or by anyone, are not
+  saved over; the brick says so and keeps the draft open. Knowledge edits words in place only for their author (or a
+  page with none), which the page read says as `editsInPlace`; on anyone else's page the form asks why and on what
+  evidence instead of a source, and saves by `mind.knowledgeSupersede {slug, expectedBody, body, reason, evidence}`. Side: the title, the state and the first three lines. The
   desktop's reader does not show a page's earlier versions, and neither does the brick. Times are in the device's
   zone, not the household's.
 - `knowledge`: `memoryKnowledge`, filtered and ordered as Knowledge's lists are (all and recently verified newest
@@ -2793,7 +2801,10 @@ What loom knows, each brick in its own file with a fake data hook and a fake `fe
 (all three forms, unavailable and loading, the heading rule, the chips, verify and recheck reaching
 `/api/mind/knowledgeVerify` and `knowledgeRecheck` with the slug and then `boards.act` with an empty detail, an
 annotation reaching `/api/mind/knowledgeAnnotate` with its kind and trimmed words while the board is told the kind
-alone, a failed call reporting nothing, and no control beyond what loom says the member may do),
+alone, an edit reaching `/api/mind/knowledgeEdit` with the new words and source while the board is told only that
+it was edited, another author's page replaced through `/api/mind/knowledgeSupersede` only with why and evidence,
+an edit over changed words sending nothing, a failed call reporting nothing, and no control beyond
+what loom says the member may do),
 `bricks-knowledge.test.tsx` (the lists and their order, one topic, the forms, the search asking
 `memoryKnowledgeSearch` only on Search and reaching no act, the add reaching `/api/mind/knowledgeAdd` with what
 Knowledge sends, who is offered it), `bricks-person.test.tsx` (a contact big and small, the empty lines, a member

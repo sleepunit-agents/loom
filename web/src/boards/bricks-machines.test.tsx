@@ -72,9 +72,29 @@ it('lists every machine the member may read with its facts, readings and open al
   await draw('primary');
   expect(shown()).toContain('2 machines · 1 open alert');
   for (const words of ['Den', 'The loom machine', 'last seen', 'A sign-in needs attention', '/ is running out of room: 91% full, 8.7 GB free.', 'Disk 91% · 8.7 GB free · Memory 2 GB available',
-    'More than 24 things reported; 2 were left out.', 'Attic', 'never seen', 'Old', 'Revoked', 'Enrolling or revoking a machine is not done from a board.']) expect(shown(), words).toContain(words);
+    'More than 24 things reported; 2 were left out.', 'Attic', 'never seen', 'Old', 'Revoked', 'A machine\'s worker is enrolled by signing in on that machine; revoking one is not done from a board.']) expect(shown(), words).toContain(words);
   expect(buttons().map(said).slice(0, 3)).toEqual(['Den', 'Attic', 'Old']);
   expect(sent).not.toHaveBeenCalled();
+});
+
+it('registers a machine of the member\'s own with runtime.boxCreate, a record and no credential, and tells the board nothing typed', async () => {
+  answer();
+  await draw('primary');
+  await press('Register a machine…');
+  const form = () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Register a machine')[0];
+  expect(buttons().find((b) => said(b) === 'Register')!.props.disabled).toBe(true);
+  await act(async () => form().findAllByType('input')[0].props.onChange({ target: { value: ' Workshop ' } }));
+  await press('loom runs on this machine');
+  await act(async () => form().props.onSubmit({ preventDefault() {} }));
+  expect(sent.mock.calls).toEqual([['/api/runtime/boxCreate', { name: 'Workshop', sameMachineAsLoom: true }]]);
+  expect(reported.mock.calls).toEqual([['register', {}]]);
+  expect(shown()).toContain('Registered. It reports once its worker signs in on that machine.');
+  sent.mockReset(); reported.mockReset(); ok = false;
+  await press('Register a machine…');
+  await act(async () => form().findAllByType('input')[0].props.onChange({ target: { value: 'Den' } }));
+  await act(async () => form().props.onSubmit({ preventDefault() {} }));
+  expect(reported).not.toHaveBeenCalled();
+  expect(shown()).toContain('That machine was not registered.');
 });
 
 it('opens one machine: hosting, slots, the jobs on it now as session chips, its read grants, pending requests and read history', async () => {

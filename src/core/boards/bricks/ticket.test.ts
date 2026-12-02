@@ -9,13 +9,13 @@ it('ticket: whether it can be big, what it flags itself for, how it is named, an
     flags: ['closed', 'reopened'],
     linkKey: 'ticket',
     references: { ticket: 'ticket' },
-    actions: { claim: 'tasks.command', unclaim: 'tasks.command', close: 'tasks.command', reopen: 'tasks.command', edit: 'tasks.command', link: 'tasks.command', unlink: 'tasks.command', ask: 'tasks.command', promote: 'tasks.command' },
+    actions: { claim: 'tasks.command', unclaim: 'tasks.command', close: 'tasks.command', reopen: 'tasks.command', edit: 'tasks.command', link: 'tasks.command', unlink: 'tasks.command', ask: 'tasks.command', promote: 'tasks.command', split: 'tasks.split', discuss: 'work.discuss' },
   });
 });
 
-it('tells an ask and a promotion with nothing: not who was asked, not the question', () => {
-  for (const action of ['ask', 'promote'] as const) {
+it('tells an ask, a promotion and a split with nothing: not who was asked, not the question, not the drafts', () => {
+  for (const action of ['ask', 'promote', 'split'] as const) {
     expect(definition.actions[action].detail.safeParse({}).success).toBe(true);
-    for (const detail of [{ to: 'sam' }, { ask: 'Which hinge?' }, { type: 'epic' }]) expect(definition.actions[action].detail.safeParse(detail).success, action + JSON.stringify(detail)).toBe(false);
+    for (const detail of [{ to: 'sam' }, { ask: 'Which hinge?' }, { type: 'epic' }, { title: 'First half' }, { children: ['t-1', 't-2'] }]) expect(definition.actions[action].detail.safeParse(detail).success, action + JSON.stringify(detail)).toBe(false);
   }
 });

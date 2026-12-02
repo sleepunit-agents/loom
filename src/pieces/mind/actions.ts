@@ -213,10 +213,15 @@ export function installMindKnowledgeActions(operations: Operations, options: { p
     if (page.body !== value.expectedBody) throw new OperationError('conflict', 'The page changed. Read it again before replacing it');
     return value.body;
   });
-  // Edit: new words, a source to add, or both.
-  replace('mind.knowledgeEdit', 'edit', z.object({ slug, body: z.string().trim().min(1).max(MAX_PAGE_BODY_LENGTH).optional(), source: z.string().trim().max(4000).default('') }).strict()
+  // Edit: new words, a source to add, or both. A caller that read the page first may name the words it read
+  // (expectedBody): checked in the write's own transaction, so an edit made meanwhile is never overwritten.
+  replace('mind.knowledgeEdit', 'edit', z.object({ slug, body: z.string().trim().min(1).max(MAX_PAGE_BODY_LENGTH).optional(), source: z.string().trim().max(4000).default(''),
+    expectedBody: z.string().max(MAX_PAGE_BODY_LENGTH).optional() }).strict()
     .refine(value => value.body !== undefined || value.source !== '', 'Give new words, a source, or both'),
-    (page, value) => value.body ?? page.body, (value) => value.source);
+    (page, value) => {
+      if (value.expectedBody !== undefined && page.body !== value.expectedBody) throw new OperationError('conflict', 'The page changed. Read it again before replacing it');
+      return value.body ?? page.body;
+    }, (value) => value.source);
   replace('mind.knowledgeRestore', 'restore', z.object({ slug, revision: z.number().int().positive() }).strict(),
     (page, value) => {
       const kept = db!.prepare('SELECT body FROM page_revisions WHERE id = ? AND page_id = ?').get(value.revision, page.id) as { body: string } | undefined;
