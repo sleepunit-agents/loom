@@ -11,6 +11,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DataDatabase } from './core/data/database.js';
 import { projectRefusal } from './core/data/project-in-use.js';
+import { stillKnown } from './shared-place-mail.js';
 import { bridgeConnections, bridgePeople, members, projectMembers, projectOutsidePeople, serviceConnections, serviceGrants, serviceVerbs,
   type ServiceFixed } from './core/data/schema.js';
 
@@ -32,7 +33,7 @@ const outside = z.tuple([z.enum(bridgeConnections.platform.enumValues), z.string
 export const fixedKey = (fixed: ServiceFixed) => JSON.stringify(Object.keys(fixed).sort().map(key => [key, fixed[key]]));
 
 type Grant = typeof serviceGrants.$inferSelect;
-function within(db: DataDatabase, asker: ServiceAskerRef, grants: Grant[]): Grant[] {
+function within(db: DataDatabase, agent: string, asker: ServiceAskerRef, grants: Grant[]): Grant[] {
   // A job loom started for itself (a review, a sweep) has no person behind it and no reach through a grant.
   if (asker.kind === 'loom') return [];
   const liveProject = (project: string | null) => !!project && !projectRefusal(db, project);
@@ -50,6 +51,9 @@ function within(db: DataDatabase, asker: ServiceAskerRef, grants: Grant[]): Gran
   const parsed = outside.safeParse(identity);
   if (!parsed.success) return [];
   const [platform, workspace, user] = parsed.data;
+  // The agent must know this account itself (an owner placed it with this agent), as for kits: a guest placed
+  // with one agent has no reach through another's grants, and none once this agent's placement is removed.
+  if (!stillKnown(db, agent, { kind: 'outside', id: asker.id })) return [];
   // An account since linked to a member no longer speaks on the outside identity's grants (as for kits).
   if (db.select({ member: bridgePeople.member }).from(bridgePeople).where(and(eq(bridgePeople.platform, platform),
     eq(bridgePeople.workspace, workspace), eq(bridgePeople.user, user))).get()?.member) return [];
@@ -74,7 +78,7 @@ export function serviceReach(db: DataDatabase, input: { agent: string; connectio
   // Each asker's reach as the fixed parts they may act on; the call's is what every asker shares.
   let shared: Map<string, Grant> | undefined;
   for (const asker of input.askers) {
-    const own = new Map(within(db, asker, held).map(grant => [fixedKey(grant.fixed), grant] as const));
+    const own = new Map(within(db, input.agent, asker, held).map(grant => [fixedKey(grant.fixed), grant] as const));
     if (!own.size) return { allowed: false, reason: 'asker', asker };
     shared = shared ? new Map([...shared].filter(([key]) => own.has(key))) : own;
   }

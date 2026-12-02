@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 import { createDataSchema } from './core/data/database.js';
-import { agents, bridgePeople, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs } from './core/data/schema.js';
+import { agentPeople, agents, bridgePeople, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs } from './core/data/schema.js';
 import { serviceReach, type ServiceAskerRef } from './shared-service-reach.js';
 
 const clean: (() => void)[] = [];
@@ -20,6 +20,8 @@ function fixture() {
     { project: 'et-livonia', platform: 'slack', workspace: 'T1', user: 'loren' },
     { project: 'boyle', platform: 'slack', workspace: 'T1', user: 'dana' },
     { project: 'et-livonia', platform: 'slack', workspace: 'T1', user: 'both' }, { project: 'boyle', platform: 'slack', workspace: 'T1', user: 'both' }]).run();
+  // Each guest is placed with art. Nobody is placed with mark.
+  for (const user of ['loren', 'dana', 'both']) db.insert(agentPeople).values({ agent: 'art', person: slack(user).id, tier: 2 }).run();
   db.insert(serviceConnections).values({ id: 'pond-read', kind: 'http', baseUrl: 'https://pond.example', secrets: { TOKEN: 'pond-read' }, approvedBy: 'jonathan', approvedAt: at }).run();
   const verb = { connection: 'pond-read', description: '', shape: { kind: 'http' as const, method: 'GET' as const, path: '/api/status' }, approvedBy: 'jonathan', approvedAt: at };
   db.insert(serviceVerbs).values([{ ...verb, name: 'status' }, { ...verb, name: 'alerts' }]).run();
@@ -72,6 +74,31 @@ it('binds a call to every asker: two guests of different deployments share no re
   // An owner in the room widens nothing for the guest, and the guest's presence narrows the owner.
   expect(ask([owner, slack('loren')])).toEqual({ allowed: true, grant: 'g-livonia', fixed: { deployment: 'et-livonia' } });
   expect(ask([owner, slack('stranger')])).toEqual({ allowed: false, reason: 'asker', asker: slack('stranger') });
+});
+
+it('gives a guest no reach through an agent that does not know them, and none once that agent\'s placement is removed', () => {
+  const { db, ask, grant } = fixture();
+  // mark holds the same grant to the same project; loren is on its roster and was placed with art alone.
+  db.insert(serviceGrants).values({ ...grant, id: 'g-mark', agent: 'mark', verb: 'status', toKind: 'project', project: 'et-livonia', fixed: { deployment: 'et-livonia' } }).run();
+  expect(ask([slack('loren')], { agent: 'mark' })).toEqual({ allowed: false, reason: 'asker', asker: slack('loren') });
+  // A direct grant does not stand in for the placement either.
+  db.insert(serviceGrants).values({ ...grant, id: 'g-direct', agent: 'mark', verb: 'status', toKind: 'outside', platform: 'slack', workspace: 'T1', user: 'loren', fixed: { deployment: 'et-livonia' } }).run();
+  expect(ask([slack('loren')], { agent: 'mark' })).toEqual({ allowed: false, reason: 'asker', asker: slack('loren') });
+  expect(ask([slack('loren')])).toMatchObject({ allowed: true });
+  db.delete(agentPeople).where(eq(agentPeople.person, slack('loren').id)).run();
+  expect(ask([slack('loren')])).toEqual({ allowed: false, reason: 'asker', asker: slack('loren') });
+});
+
+it('holds a member who started the work to their own reach: a guest\'s grant does not serve them, nor one member\'s another', () => {
+  const { db, ask, grant } = fixture();
+  // The guest holds the deployment and the member who started the job does not.
+  expect(ask([amelia, slack('loren')])).toEqual({ allowed: false, reason: 'asker', asker: amelia });
+  expect(ask([slack('loren'), amelia])).toEqual({ allowed: false, reason: 'asker', asker: amelia });
+  // Two members: each needs the grant. Lee has it directly and amelia has nothing.
+  db.insert(members).values({ id: 'lee', role: 'member', joinedAt: at }).run();
+  db.insert(serviceGrants).values({ ...grant, id: 'g-lee', verb: 'status', toKind: 'member', member: 'lee', fixed: { deployment: 'et-livonia' } }).run();
+  expect(ask([{ kind: 'member', id: 'lee' }])).toMatchObject({ allowed: true, grant: 'g-lee' });
+  expect(ask([{ kind: 'member', id: 'lee' }, amelia])).toEqual({ allowed: false, reason: 'asker', asker: amelia });
 });
 
 it('asks which deployment when the askers share more than one, and takes only one within their reach', () => {
