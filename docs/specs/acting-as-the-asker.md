@@ -62,7 +62,9 @@ Two things go wrong today:
    to a connection is an owner card that shows the verb's exact shape. So is any change to an existing verb: its
    method, path template, base URL, program entry point, argument template, fixed parts or allowed inputs. Until
    that card is allowed, the verb's old shape is the only one callable under its grants. Changing a secret's value
-   is a secret rotation and needs no card. Adding or removing an alias is a card.
+   is a secret rotation and needs no card. The approval covers each alias's mapping to its key in loom's secret
+   holder: adding or removing an alias, or pointing an alias at a different key, is a card. Rotating the value
+   stored at the approved key is not.
 3. **No pin to the weekly house image.** An HTTP verb runs inside loom's broker, which is part of loom and upgraded
    with it, so it has no image at all. Most services need only HTTP verbs. A program verb runs in a **kept image**:
    loom builds it once from the approved repository and commit, records its digest, and keeps it. The owner approves
@@ -95,7 +97,13 @@ Two things go wrong today:
      granted the same pond verb for different deployments share no reach, and the call is refused.
    - A linked account is used only when the call has exactly one asker and the account is theirs. With two or more
      askers, only shared connections serve, within the intersection.
+   - Every call must fall within the reach of **every** asker bound to it: the author of the message that started
+     the job, and each outside account bound as above. Nobody's grant authorizes anyone else's request, so joining
+     a room never confers access in either direction.
    - Only a job in a conversation of household members alone acts with a member's reach.
+   - When an outside account is first bound to a running job whose body started owner-only, loom stops that body
+     before it receives the guest's message. The work continues in a fresh body started under rule 8, so nothing an
+     owner-only shell already read is available to guest work.
 8. **No other way around.** A job bound to an outside asker gets no credential path except the broker. Its body
    starts without the owner's terminal credentials, harness logins, cloud sign-ins or a wrapper that picks an org
    token. The existing rule that a body on another person's word starts without a stored harness session extends
@@ -134,7 +142,7 @@ either the kit or the connection, never both and never neither.
      an input: the grant of these verbs to the et-livonia project names et-livonia's deployment, and a project
      entitled to two deployments has two grants. A roster member asking about another deployment's station is
      refused by loom before any call.
-   - `my-account` returns the asker's own role, data-manager flag, recent QC refusals and last MotherBase sync
+   - `my-account` requires exactly one asker and is refused otherwise. It returns the asker's own role, data-manager flag, recent QC refusals and last MotherBase sync
      change. The asker's identity (their email from their Slack link) is a fixed part of the call, added by loom,
      and pond's own endpoint returns only that account.
 
@@ -171,7 +179,9 @@ either the kit or the connection, never both and never neither.
 
 ## Checks
 
-- A kit approved before the migration still runs after the weekly house rebuild, on both machines, with no re-pin.
+- A kit whose conversion card was allowed still runs after the weekly house rebuild, on both machines, with no
+  re-pin.
+- A kit whose card is pending or refused keeps its original pin and grants, unchanged.
 - An outside asker on pond's roster gets `my-account` for themselves only. Asking for someone else's account is
   refused, and so is the same request from an account off the roster.
 - An owner's body answering a held guest request cannot call a verb outside the guest's reach.
@@ -190,6 +200,12 @@ either the kit or the connection, never both and never neither.
 - Two guests with grants for different deployments and their own linked tokens: a call for either deployment is
   refused, and neither token is used.
 - A job bound to a guest cannot reach GitHub or Azure through the terminal, a wrapper or a harness login.
+- A guest joins while an owner-only body runs: that body is stopped before the guest's message reaches it, and the
+  fresh body has no credential the old shell read.
+- A member without a grant asks in a room with a guest who holds it: the call is refused.
+- Pointing an approved alias at a different secret-holder key is not used until its card is allowed. Rotating the
+  value at the approved key takes effect with no card.
+- Two pond roster members with the same deployment grant in one conversation: `my-account` is refused.
 - An edit to an existing verb's fixed deployment, under an existing grant, is not callable until its card is
   allowed. Until then the old shape is used.
 - A linked token is never used for a request from anyone but its owner, including in a shared room.
