@@ -895,6 +895,68 @@ describe('the map (docs/specs/boards.md, "The map")', () => {
     await keyed('ArrowRight');
     expect(called('boards.visit')).toEqual([{ board: 'b-1' }, { board: 'b-1' }, { board: 'b-2' }]);
   });
+  it('opens a thread on the board loom names as its entry, once loom says: the address and the visit go to that board alone', async () => {
+    f.answers.ThreadEntry = { status: 'loading' };
+    await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })])]);
+    expect([location.pathname, called('boards.visit')]).toEqual(['/app/boards', []]);
+    await feed({ answers: { ...f.answers, ThreadEntry: { status: 'live', data: { threadEntry: 'b-1' } } } });
+    expect([location.pathname, called('boards.visit')]).toEqual(['/app/b/b-1', [{ board: 'b-1' }]]);
+  });
+  it('visits nothing while the tab is hidden: a line of work that opens then is not marked seen, nor is the board left', async () => {
+    const g = globalThis as any, a = board('b-1', [lanes({ big: true })]);
+    await draw([a], { path: '/app/b/b-1' });
+    expect(called('boards.visit')).toEqual([{ board: 'b-1' }]);
+    g.document.visibilityState = 'hidden';
+    try {
+      f.op.mockClear();
+      await feed({ boards: [a, board('b-2', [ticket({ big: true })])] });
+      expect(shownId()).toBe('b-2');
+      // b-1 was seen until now, so leaving it is a visit; b-2 has not been seen.
+      expect(called('boards.visit')).toEqual([{ board: 'b-1' }]);
+    } finally { delete g.document.visibilityState; }
+  });
+  it('on a phone the map is behind a button: a swipe moves only while the map is up, and it stays up until dismissed', async () => {
+    await draw([board('b-1', [lanes({ big: true })]), dig('b-2', 'b-1', [ticket({ big: true })], { mark: 'needs-you' })], { path: '/app/b/b-1' });
+    const one = (name: string) => tree!.root.findAll((n) => n.props.className === name)[0];
+    const swipe = async (dx: number, dy: number) => act(async () => {
+      one('boards-map-sheet').props.onTouchStart({ touches: [{ clientX: 100, clientY: 300 }] });
+      one('boards-map-sheet').props.onTouchEnd({ changedTouches: [{ clientX: 100 + dx, clientY: 300 + dy }] });
+    });
+    // The board takes no touches of its own: scrolling a brick to its end can never move the map.
+    expect([one('boards-stage').props.onTouchStart, one('boards-stage').props.onTouchEnd]).toEqual([undefined, undefined]);
+    // The button says what waits elsewhere; with the map down a swipe is nothing.
+    expect([one('boards-map-open').props['aria-label'], one('boards-map-open').props['data-mark'], one('boards-map-sheet').props['data-up']]).toEqual(['Map, a board needs you', 'needs-you', false]);
+    await swipe(0, 120);
+    expect(shownId()).toBe('b-1');
+    await act(async () => one('boards-map-open').props.onClick());
+    expect(one('boards-map-sheet').props['data-up']).toBe(true);
+    // Up: a swipe down brings the board above, a swipe up the one below, and the map stays up through both.
+    await swipe(0, 120);
+    expect([shownId(), one('boards-map-sheet').props['data-up']]).toEqual(['b-2', true]);
+    await swipe(0, -120);
+    expect([shownId(), one('boards-map-sheet').props['data-up']]).toEqual(['b-1', true]);
+    // A short drag, or a slanted one, is not a swipe.
+    await swipe(0, 40);
+    await swipe(100, 90);
+    expect(shownId()).toBe('b-1');
+    // Dismissed by its Done, by a tap beside the map (not one on it), or by choosing a room, which also goes there.
+    await act(async () => one('boards-map-done').props.onClick());
+    expect(one('boards-map-sheet').props['data-up']).toBe(false);
+    await act(async () => one('boards-map-open').props.onClick());
+    const sheet = {};
+    await act(async () => one('boards-map-sheet').props.onClick({ target: {}, currentTarget: sheet }));
+    expect(one('boards-map-sheet').props['data-up']).toBe(true);
+    await act(async () => one('boards-map-sheet').props.onClick({ target: sheet, currentTarget: sheet }));
+    expect(one('boards-map-sheet').props['data-up']).toBe(false);
+    await act(async () => one('boards-map-open').props.onClick());
+    const room = tree!.root.findAll((n) => n.props.className === 'boards-room').find((r) => r.props.href === '/app/b/b-2')!;
+    await act(async () => room.props.onClick({ button: 0, preventDefault() {} }));
+    expect([shownId(), one('boards-map-sheet').props['data-up']]).toEqual(['b-2', false]);
+  });
+  it('a thread with one open board shows it as one room with its mark', async () => {
+    await draw([board('b-1', [lanes({ big: true })], { mark: 'working' })], { path: '/app/b/b-1' });
+    expect(tree!.root.findAll((n) => n.props.className === 'boards-room').map((r) => [r.props['aria-label'], r.props['data-mark']])).toEqual([['Lanes, working', 'working']]);
+  });
   it('the minimap carries each board\'s mark, and its room goes to the board', async () => {
     await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })], { mark: 'needs-you' })], { path: '/app/b/b-1' });
     const rooms = tree!.root.findAll((n) => n.props.className === 'boards-room');

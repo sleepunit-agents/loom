@@ -17,7 +17,7 @@ import { brickView, type Params, type Place } from './bricks';
 import { Fetching, Here, Loading, Lost } from './brick-kit';
 import { BoardHead, type Attention } from './board-head';
 import { hasSmallPlace, layout, type Form, type Slot } from './layout';
-import { columnsOf, landingFor, markOf, moveFrom, placeOf, type Direction } from './map';
+import { columnsOf, landingFor, markOf, markWords, moveFrom, placeOf, strongest, type Direction } from './map';
 import { Minimap, type Room } from './minimap';
 import { PlacementFrame } from './placement';
 import { Badge } from './ui/badge';
@@ -63,20 +63,8 @@ function boardName(b: Board): string {
   if (!lead) return '';
   try { return brickView(lead.brick).title(JSON.parse(lead.params) as Params); } catch { return lead.brick; }
 }
-/** The keys that move on the map (Alt and an arrow), and the swipe that does on a phone. */
+/** The keys that move on the map (Alt and an arrow), and the swipe that does on a phone's open map. */
 const ARROWS: Record<string, Direction> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
-/** Whether something under the finger would scroll for this swipe itself: then the swipe is that scroll, not a move. */
-function scrolls(from: EventTarget | null, stop: Element | null, horizontal: boolean, delta: number): boolean {
-  for (let el = from instanceof Element ? from : null; el && el !== stop; el = el.parentElement) {
-    const style = getComputedStyle(el), overflow = horizontal ? style.overflowX : style.overflowY;
-    if (overflow !== 'auto' && overflow !== 'scroll') continue;
-    const at = horizontal ? el.scrollLeft : el.scrollTop, room = horizontal ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
-    // A finger moving down (delta > 0) scrolls toward the start; moving up, toward the end.
-    if (room > 1 && (delta > 0 ? at > 0 : at < room - 1)) return true;
-  }
-  return false;
-}
-
 /** The one id the address holds: a board's, a thread's, or none. */
 function address(): { board?: string; thread?: string } {
   const [, , kind, id] = location.pathname.split('/');
@@ -298,15 +286,21 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
   // stays, and when it leaves (another board, the tab hidden or closed, the page gone). What "moved since you were
   // there" compares with.
   const visiting = read.status === 'live' && !entering && shown && !shown.closed ? shown.id : undefined;
+  // A board is visited only while the member can see it: one that became the board on screen in a hidden tab is not, so
+  // its mark stays until they look. Going hidden, or leaving, is a visit only for a board that was really seen.
   useEffect(() => {
     if (!visiting) return;
+    const visible = () => document.visibilityState !== 'hidden';
+    let seen = false;
     const visit = () => void memberOperation('boards.visit', { board: visiting }).catch(() => {});
-    const looked = () => { if (document.visibilityState !== 'hidden') visit(); };
-    visit();
-    const minute = setInterval(looked, 60_000);
-    document.addEventListener?.('visibilitychange', visit);
-    addEventListener('pagehide', visit);
-    return () => { clearInterval(minute); document.removeEventListener?.('visibilitychange', visit); removeEventListener('pagehide', visit); visit(); };
+    const look = () => { if (visible()) { seen = true; visit(); } };
+    const left = () => { if (seen) { seen = false; visit(); } };
+    const changed = () => (visible() ? look() : left());
+    look();
+    const minute = setInterval(look, 60_000);
+    document.addEventListener?.('visibilitychange', changed);
+    addEventListener('pagehide', left);
+    return () => { clearInterval(minute); document.removeEventListener?.('visibilitychange', changed); removeEventListener('pagehide', left); left(); };
   }, [visiting]);
   // Alt and an arrow move on the map; a move with nowhere to go does nothing. A field with words in it keeps its own
   // Alt+arrows (moving by word or line there).
@@ -324,9 +318,12 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
   }, []);
-  // A swipe on a phone moves as the finger drags the map: a swipe to the left brings the column on the right, a swipe
-  // down the board above. One the board's own scrolling would take is left to it.
-  const touch = useRef<{ x: number; y: number; at: number; target: EventTarget | null } | null>(null);
+  // On a phone the map is behind a button (the owner, 2026-12-02): a swipe on the board is the board's own scrolling and
+  // never a move. The button pulls the map up over the page; while it is up a swipe moves as the finger drags the map (a
+  // swipe to the left brings the column on the right, a swipe down the board above), and it stays up until it is
+  // dismissed: its Done, a tap beside it, Escape, or a room chosen.
+  const [mapUp, setMapUp] = useState(false);
+  const touch = useRef<{ x: number; y: number; at: number } | null>(null);
   const swiped = (e: TouchEvent<HTMLElement>) => {
     const start = touch.current, end = e.changedTouches[0];
     touch.current = null;
@@ -334,10 +331,17 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
     const dx = end.clientX - start.x, dy = end.clientY - start.y, ax = Math.abs(dx), ay = Math.abs(dy);
     if (Math.max(ax, ay) < 60 || Math.max(ax, ay) < 1.5 * Math.min(ax, ay)) return;
     const horizontal = ax > ay;
-    if (scrolls(start.target, e.currentTarget, horizontal, horizontal ? dx : dy)) return;
     moving.current(horizontal ? (dx < 0 ? 'right' : 'left') : (dy > 0 ? 'up' : 'down'));
   };
+  useEffect(() => {
+    if (!mapUp) return;
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setMapUp(false); };
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, [mapUp]);
   const rooms: Room[][] = columns.map((stack) => stack.map((b) => ({ id: b.id, title: boardName(all.find((x) => x.id === b.id)!), mark: b.mark })));
+  // What the map's button says while the map is down: the strongest mark on a board that is not the one on screen.
+  const elsewhere = strongest(rooms.flat().filter((r) => r.id !== shown?.id).map((r) => r.mark));
   // Everything not on screen is paused (the owner, 2026-11-27): only the board shown draws its bricks, so only it
   // holds live reads. The board the page is sliding away from keeps its bricks until the slide ends, so it does not
   // empty while it is still in view; where nothing moves it lets go at once.
@@ -435,8 +439,7 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
         if (ticket && !e.metaKey && !e.ctrlKey) { e.preventDefault(); place({ brick: 'ticket', params: { ticket: ticket[1].toLowerCase() } }); }
       }}>
       {drawn.length > 0 && (
-        <section className="boards-stage" aria-label="Board" onTouchStart={(e) => { const p = e.touches[0]; touch.current = e.touches.length === 1 && p ? { x: p.clientX, y: p.clientY, at: Date.now(), target: e.target } : null; }}
-          onTouchEnd={swiped} onTouchCancel={() => { touch.current = null; }}>
+        <section className="boards-stage" aria-label="Board">
           {/* The map's plane: each board in its room, a column to the right, a floor up; the plane slides to the one on screen. */}
           <div className="boards-map" style={{ transform: `translate(${-100 * (where?.column ?? 0)}%, ${100 * (where?.floor ?? 0)}%)` }} onTransitionEnd={(e) => { if (e.target === e.currentTarget) arrived(); }}>
             <Remembered.Provider value={answers}><Here.Provider value={here}>
@@ -449,7 +452,19 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
             ))}
             </Here.Provider></Remembered.Provider>
           </div>
-          {(open.length > 1 || (shown?.closed && open.length > 0)) && <Minimap columns={rooms} on={shown?.closed ? undefined : shown?.id} go={(id) => want(id)} />}
+          {open.length > 0 && (
+            <>
+              {/* A phone's way to the map; where there is room the map stands on the page and this is not drawn. */}
+              <button type="button" className="boards-map-open" aria-expanded={mapUp} aria-label={['Map', elsewhere && `a board ${markWords[elsewhere]}`].filter(Boolean).join(', ')}
+                data-mark={elsewhere ?? undefined} onClick={() => setMapUp(true)}>Map{elsewhere && <i aria-hidden="true" />}</button>
+              <div className="boards-map-sheet" data-up={mapUp} onClick={(e) => { if (e.target === e.currentTarget) setMapUp(false); }}
+                onTouchStart={(e) => { const p = e.touches[0]; touch.current = mapUp && e.touches.length === 1 && p ? { x: p.clientX, y: p.clientY, at: Date.now() } : null; }}
+                onTouchEnd={swiped} onTouchCancel={() => { touch.current = null; }}>
+                <Minimap columns={rooms} on={shown?.closed ? undefined : shown?.id} go={(id) => { want(id); setMapUp(false); }} />
+                <button type="button" className="boards-map-done" onClick={() => setMapUp(false)}>Done</button>
+              </div>
+            </>
+          )}
         </section>
       )}
       <section className="boards-talk" aria-label="Conversation" data-sheet={sheet} data-empty={!tail.last}>

@@ -843,10 +843,17 @@ screen; their page goes to the closed board's parent (see **Landing**, below). A
 it files a ticket. A brick for one item already folds away when the item is done where its brick says so (the
 `approvals` brick with none waiting); a closed board takes its bricks with it.
 
-**Getting around.** Alt+arrows move up, down, left and right; on a phone a swipe in the same direction does. The
-page (t-2506, phase 2): a swipe moves as the finger drags the map (a swipe to the left brings the column on the right,
-a swipe down the board above), and a swipe that a scrolling part of the board would take is left to it; a text field
-with words in it keeps its own Alt+arrows. A new line of work is shown when it opens; a new dig is shown when it was
+**Getting around.** Alt+arrows move up, down, left and right; a text field with words in it keeps its own
+Alt+arrows. On a phone the map is behind a button (the owner, 2026-12-02: "definitely have to fix the unintended swipe
+thing. maybe we make the map a button and they have to click to pull it up and then swipe to move around it and then
+dismiss it on mobile?"). A swipe on the board is only ever the board's own scrolling: in review a swipe that scrolled a
+brick to its end also moved the map, and no rule about what scrolls can tell the two apart for certain. The page
+(t-2506, phase 2): a **Map** button stands just above the closed conversation sheet and carries the strongest mark of
+the boards not on screen. Pressed, the map comes up over the page with rooms large enough to read and press. While it
+is up a swipe moves as the finger drags the map (a swipe to the left brings the column on the right, a swipe down the
+board above), the board behind moving with it, and the map stays up until it is dismissed: Done, a tap beside the map,
+Escape, or a room chosen (which also goes there). Where there is room for it the minimap stands on the page, there is
+no button, and a swipe moves nothing. A new line of work is shown when it opens; a new dig is shown when it was
 dug from the board on screen (with any dug above it in the same change), and a dig elsewhere leaves the page where it
 is. The
 **minimap** replaces the trail's dashes: a small grid of rooms, the board on screen lit, its column and floor plain,
