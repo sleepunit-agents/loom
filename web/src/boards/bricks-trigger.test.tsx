@@ -46,7 +46,6 @@ it('shows one trigger in full from the desktop\'s reads: when it fires, its word
   // A run is a row whose words place its session, with when it ran at the row's end.
   expect(all).toContain(`Agent wake · done · 1 min 5 s${at('2026-11-27T07:17:00.000Z')}`);
   expect(all).toContain(`set${at('2026-11-14T00:00:00.000Z')}`);
-  expect(all).toContain('To change its times or words, ask its agent');
   expect(b.placed()).toEqual(expect.arrayContaining([{ brick: 'agent', params: { agent: 'art' } }, { brick: 'tempo', params: { agent: 'art' } },
     { brick: 'project', params: { project: 'garden' } }, { brick: 'session', params: { session: 'cv-water-1' } }]));
   expect(b.fields()).toEqual([]);
@@ -71,7 +70,7 @@ it('draws the small form without the program, the journal and the history, and f
 it('runs it now and stops it only after asking, with the desktop\'s input, and tells the board nothing typed', async () => {
   b.answer(data());
   await draw('primary');
-  expect(b.labels()).toEqual(['Run now…', 'Stop…', 'Pause agent']);
+  expect(b.labels()).toEqual(['Run now…', 'Stop…', 'Pause agent', 'Edit…']);
   await b.press('Run now…');
   expect(b.sent).not.toHaveBeenCalled();
   expect(b.labels()).toEqual(['Run it now', 'Not now']);
@@ -117,7 +116,38 @@ it('pauses and resumes the trigger\'s agent, and starts a stopped standing trigg
   expect(b.labels()).toEqual(['Pause agent']);
   b.answer(data({ lifespan: 'once' }));
   await draw('primary');
-  expect(b.labels()).toEqual(['Run now…', 'Cancel…', 'Pause agent']);
+  expect(b.labels()).toEqual(['Run now…', 'Cancel…', 'Pause agent', 'Edit…']);
+});
+
+it('edits a clock trigger\'s times, days and words in place by tempo.edit, sending only what changed, and tells the board `edit` and nothing typed', async () => {
+  b.answer(data());
+  await draw('primary');
+  await b.press('Edit…');
+  expect(b.field('Time (UTC)')!.props.value).toBe('07:17');
+  expect(b.field('Days')!.props.value).toBe('weekdays');
+  expect(b.field('Words')!.props.value).toBe('Water the beds');
+  // Nothing changed: nothing to save.
+  expect(b.button('Save changes')!.props.disabled).toBe(true);
+  await b.type('Time (UTC)', ' 06:45 ');
+  await b.type('Days', '');
+  await b.submit('Edit trigger');
+  expect(b.sent.mock.calls).toEqual([['/api/tempo/edit', { id: 'tr-water', times: '06:45', days: null }]]);
+  expect(b.reported.mock.calls).toEqual([['edit', {}]]);
+  expect(b.all()).toContain('Saved.');
+  // An edit that waits on an owner says so, and is told to the board as an edit asked for.
+  b.sent.mockReset(); b.reported.mockReset(); b.reply.value = { saved: false, waits: 'Waiting for an owner to allow this change.' };
+  await b.press('Edit…');
+  await b.type('Words', 'Water the beds and the pots');
+  await b.submit('Edit trigger');
+  expect(b.sent.mock.calls).toEqual([['/api/tempo/edit', { id: 'tr-water', instructions: 'Water the beds and the pots' }]]);
+  expect(b.all()).toContain('Waiting for an owner to allow this change.');
+  // A refusal changes nothing on the board and says so in place.
+  b.sent.mockReset(); b.reported.mockReset(); b.reply.ok = false;
+  await b.press('Edit…');
+  await b.type('Time (UTC)', '09:00');
+  await b.submit('Edit trigger');
+  expect(b.reported).not.toHaveBeenCalled();
+  expect(b.all()).toContain('Tempo could not save that change. Try again.');
 });
 
 it('tells the board nothing when Tempo refuses, and says so', async () => {

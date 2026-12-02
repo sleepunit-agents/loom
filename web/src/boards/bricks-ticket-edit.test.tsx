@@ -62,7 +62,7 @@ it('shows why a closed ticket was closed', async () => {
 it('edits a ticket through tasks.command as the desktop form does, and tells the board only that it was edited', async () => {
   b.answer(data());
   await b.draw('ticket', { ticket: 't-7' }, 'primary');
-  expect(b.labels()).toEqual(['Claim', 'Close…', 'Edit…', 'Links…', 'Ask a person…', 'Promote to epic…', 'Story']);
+  expect(b.labels()).toEqual(['Claim', 'Close…', 'Edit…', 'Links…', 'Ask a person…', 'Promote to epic…', 'Split…', 'Story']);
   await b.press('Edit…');
   expect(Object.fromEntries(b.fields().map((f) => [f.props['aria-label'], f.props.value]))).toEqual(
     { Title: 'Mend the gate', Goal: 'A gate that shuts.', Why: 'It swings.', 'Done when': 'It latches.', Description: 'The top hinge is loose.' });
@@ -149,6 +149,37 @@ it('links and unlinks a parent and a blocker as the desktop forms do, telling th
   expect(b.reported.mock.calls).toEqual([['link', { type: 'parent-child' }]]);
   await b.press('Done');
   expect(b.labels()).toContain('Links…');
+});
+
+it('splits a ticket into two children by tasks.split, and tells the board only that it was split', async () => {
+  b.answer(data());
+  await b.draw('ticket', { ticket: 't-7' }, 'primary');
+  await b.press('Split…');
+  expect(b.all()).toContain('Both become children of this ticket, in garden.');
+  const typeNth = (label: string, n: number, value: string) => b.fields().filter((f) => f.props['aria-label'] === label)[n].props.onChange({ target: { value } });
+  const { act } = await import('react');
+  for (const [n, title] of [[0, 'Buy a hinge'], [1, 'Fit the hinge']] as const) await act(async () => {
+    typeNth('Title', n, ` ${title} `); typeNth('Goal', n, 'G' + n); typeNth('Why', n, 'W' + n);
+  });
+  // Every draft needs its done when before it can be sent.
+  expect(b.button('Split into two')!.props.disabled).toBe(true);
+  await act(async () => { typeNth('Done when', 0, 'D0'); typeNth('Done when', 1, 'D1'); });
+  b.reply.ok = false;
+  await b.submit('Split ticket');
+  expect(b.reported).not.toHaveBeenCalled();
+  expect(b.all()).toContain('That did not save.');
+  b.reply.ok = true; b.reply.value = { children: ['t-20', 't-21'] };
+  await b.submit('Split ticket');
+  const drafts = [{ title: 'Buy a hinge', goal: 'G0', why: 'W0', doneWhen: 'D0' }, { title: 'Fit the hinge', goal: 'G1', why: 'W1', doneWhen: 'D1' }];
+  expect(b.sent.mock.calls.map((c) => c[0])).toEqual(['/api/tasks/split', '/api/tasks/split']);
+  expect(b.sent.mock.calls[1][1]).toEqual({ parent: 't-7', project: 'garden', drafts });
+  expect(b.reported.mock.calls).toEqual([['split', {}]]);
+});
+
+it('offers no split on a closed ticket', async () => {
+  b.answer(data({ status: 'closed', closedAt: '2026-11-02T10:00:00Z', closeReason: 'Done.' }, { status: 'closed' }));
+  await b.draw('ticket', { ticket: 't-7' }, 'primary');
+  expect(b.labels()).not.toContain('Split…');
 });
 
 it('draws the ticket as before when its further facts cannot be read', async () => {

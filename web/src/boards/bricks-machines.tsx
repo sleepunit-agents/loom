@@ -3,9 +3,11 @@
  * facts that app does not show (the loom machine, last seen, slots) beside the household's alert lines. A
  * machine's readings and open conditions are said in the desktop's words (pieces/runtime/machine-readings.ts).
  * Read grants are requested and answered by the desktop's own operations; the alert lines are saved by
- * `machine.setAlertLines`, which only a household owner may call. Enrolling a machine ends in a credential for its
- * worker, and the desktop's Machines app offers neither that nor revoking one: neither is offered here. */
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+ * `machine.setAlertLines`, which only a household owner may call. A member registers a machine of their own by
+ * `runtime.boxCreate`: a record only, report-only until its owner changes that, with no credential (its worker's comes
+ * from Sign-in on that machine). Enrolling a worker, which ends in a credential, and revoking one are not offered here. */
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { newId } from '../data/id';
 import { useDataQuery } from '../data/graphql';
 import { liveAgents } from '../data/live-agents';
 import { memberOperation } from '../data/operation';
@@ -159,6 +161,40 @@ function AlertLinesForm({ lines, owner, act }: { lines: AlertLines; owner: boole
   );
 }
 
+/** "Register a machine": its name, and whether loom itself runs on it. The same request id for the same input, so a
+ * retry cannot register it twice. The board is told `register`; the name goes to loom alone. */
+function Register({ act }: { act: Act }) {
+  const [open, setOpen] = useState(false), [name, setName] = useState(''), [loom, setLoom] = useState(false);
+  const [busy, setBusy] = useState(false), [message, setMessage] = useState('');
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { name: name.trim(), sameMachineAsLoom: loom };
+    if (busy || !input.name) return;
+    const key = JSON.stringify(input);
+    if (attempt.current?.key !== key) attempt.current = { key, id: newId() };
+    setBusy(true); setMessage('');
+    try {
+      await memberOperation('runtime.boxCreate', input, attempt.current.id);
+      attempt.current = null; act('register', {}); setOpen(false); setName(''); setLoom(false);
+      setMessage('Registered. It reports once its worker signs in on that machine.');
+    } catch { setMessage('That machine was not registered. The name may already be in use.'); }
+    finally { setBusy(false); }
+  }
+  if (!open) return <Actions><Action onClick={() => { setMessage(''); setOpen(true); }}>Register a machine…</Action>{message && <span role="status" className="board-note">{message}</span>}</Actions>;
+  return (
+    <form className="board-form" aria-label="Register a machine" onSubmit={(event) => void submit(event)}>
+      <label className="board-field"><span>Name</span><Input required maxLength={80} value={name} disabled={busy} autoFocus onChange={(e) => setName(e.target.value)} /></label>
+      <Actions><Action pressed={loom} disabled={busy} onClick={() => setLoom(!loom)}>loom runs on this machine</Action></Actions>
+      <Actions>
+        <Action submit kind="primary" disabled={busy || !name.trim()}>Register</Action>
+        <Action kind="quiet" disabled={busy} onClick={() => setOpen(false)}>Cancel</Action>
+      </Actions>
+      {message && <p role="status" className="board-problem">{message}</p>}
+    </form>
+  );
+}
+
 export function Machines({ form, act }: BodyProps) {
   const primary = form === 'primary';
   const inventory = useDataQuery<MachinesInventory>(machinesInventoryQuery, undefined, { keep: true });
@@ -228,7 +264,8 @@ export function Machines({ form, act }: BodyProps) {
       <More n={hidden} />
       </>}</Few>
       {primary && lines && <Section title="Machine alerts"><AlertLinesForm lines={lines} owner={owner} act={act} /></Section>}
-      {primary && <Note>Enrolling or revoking a machine is not done from a board.</Note>}
+      {primary && <Register act={act} />}
+      {primary && <Note>A machine's worker is enrolled by signing in on that machine; revoking one is not done from a board.</Note>}
     </>
   );
 }
