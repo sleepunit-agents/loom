@@ -300,3 +300,42 @@ describe('round 2 of #2441', () => {
     expect(f.isOpen(c)).toBe(false);
   });
 });
+
+describe('round 3 of #2441', () => {
+  it('ends an answered card at its answer: using or expiring the allowance later never closes a reopened board again', async () => {
+    const f = await household();
+    card(f, 'a-1');
+    const a = await f.line('A');
+    const c = (await f.dig(a, 'Card', { purpose: { kind: 'approval', ref: 'a-1' } })).value.board;
+    const d = (await f.dig(c, 'Above')).value.board;
+    f.clock.advance(5000);
+    f.db.update(approvals).set({ state: 'allowed', decidedAt: f.now(), decidedBy: 'sam' }).where(eq(approvals.id, 'a-1')).run();
+    expect(f.store.closeFinished(f.now())).toEqual(expect.arrayContaining([c]));
+    expect(f.isOpen(d)).toBe(false);
+    expect((await f.agent('boards.reopen', { board: d })).ok).toBe(true);
+    expect([f.isOpen(c), f.isOpen(d)]).toEqual([true, true]);
+    f.clock.advance(5000);
+    f.db.update(approvals).set({ state: 'used', usedAt: f.now() }).where(eq(approvals.id, 'a-1')).run();
+    expect(f.store.closeFinished(f.now())).toEqual([]);
+    f.clock.advance(5000);
+    f.db.update(approvals).set({ state: 'expired', expiresAt: f.now() }).where(eq(approvals.id, 'a-1')).run();
+    expect(f.store.closeFinished(f.now())).toEqual([]);
+    expect([f.isOpen(c), f.isOpen(d)]).toEqual([true, true]);
+  });
+  it('says needs you for the approvals queue while a request waits that the member may answer, and not otherwise', async () => {
+    const f = await household();
+    const a = await f.line('A');
+    await f.agent('boards.change', { board: a, changes: [{ change: 'place', brick: 'approvals', params: {} }] });
+    expect((await listed(f, a)).mark).not.toBe('needs-you');
+    card(f, 'a-2');
+    expect((await listed(f, a)).mark).toBe('needs-you');
+    const b = await f.line('B');
+    await f.agent('boards.change', { board: b, changes: [{ change: 'place', brick: 'approvals', params: { state: 'answered' } }] });
+    expect((await listed(f, b)).mark).not.toBe('needs-you');
+    const m = await household('member');
+    const q = await m.line('Q');
+    await m.agent('boards.change', { board: q, changes: [{ change: 'place', brick: 'approvals', params: {} }] });
+    card(m, 'a-3');
+    expect((await listed(m, q)).mark).not.toBe('needs-you');
+  });
+});

@@ -7,6 +7,7 @@ import type { DataDatabase } from '../data/database.js';
 import { approvalRecord, approvals, changeReviewRounds, changes, conversations, inbox, jobs } from '../data/schema.js';
 import { conversationVisibility, talkVisibility } from '../data/conversation-visibility.js';
 import { workVisibility } from '../data/work-visibility.js';
+import { workAnswersAllowed } from '../../shared-work-access.js';
 
 export const purposeKinds = ['review', 'session', 'question', 'approval'] as const;
 export type PurposeKind = (typeof purposeKinds)[number];
@@ -46,10 +47,13 @@ export function purposeEnd(db: DataDatabase, purpose: Purpose): string | null {
       const row = db.select({ state: approvals.state, decidedAt: approvals.decidedAt, usedAt: approvals.usedAt, expiresAt: approvals.expiresAt, askedAt: approvals.askedAt })
         .from(approvals).where(eq(approvals.id, purpose.ref)).get();
       if (!row || row.state === 'pending') return null;
+      // An answered card ended when it was answered: using the allowance or letting it expire later is not a second
+      // end, or a board the member reopened after the answer would close again (with every dig above it).
+      if (row.decidedAt) return row.decidedAt;
       // A withdrawal (a stale merge card among them) leaves no decision: its time is its own event's.
       if (row.state === 'withdrawn') return lastEvent(db, purpose.ref, 'withdraw') ?? row.askedAt;
       if (row.state === 'expired') return row.expiresAt ?? lastEvent(db, purpose.ref) ?? row.askedAt;
-      return (row.state === 'used' ? row.usedAt : null) ?? row.decidedAt ?? lastEvent(db, purpose.ref) ?? row.askedAt;
+      return (row.state === 'used' ? row.usedAt : null) ?? lastEvent(db, purpose.ref) ?? row.askedAt;
     }
     case 'question': {
       const row = db.select({ state: inbox.state, answeredAt: inbox.answeredAt, doneAt: inbox.doneAt, changedAt: inbox.changedAt }).from(inbox).where(eq(inbox.id, purpose.ref)).get();
@@ -107,6 +111,14 @@ function sessionWaits(db: DataDatabase, member: string, conversation: string): b
   return !!db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.conversation, conversation), eq(approvals.state, 'pending'),
     workVisibility(viewer).approvals!(getTableColumns(approvals)))).limit(1).get();
 }
+/** Whether the approvals queue (its default, pending view) has a request waiting that this member may answer: one
+ * pending that they (and the agent reading, where one is) may read, for a household owner, who alone answers cards. */
+function queueWaits(db: DataDatabase, member: string, also?: Viewer): boolean {
+  if (!workAnswersAllowed(db, { kind: 'member', id: member })) return false;
+  const viewers: Viewer[] = [{ kind: 'member', id: member }, ...(also ? [also] : [])];
+  return !!db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.state, 'pending'),
+    ...viewers.map((v) => workVisibility(v).approvals!(getTableColumns(approvals))))).limit(1).get();
+}
 
 /** Whether a record waits on the member: an approval pending, a question to them not yet answered. Read only where
  * the member may read the record. */
@@ -147,7 +159,8 @@ export function boardMark(db: DataDatabase, member: string, board: MarkInput): M
   ];
   const waits = (r: Purpose) => r.kind === 'session' ? sessionWaits(db, member, r.ref)
     : r.kind === 'approval' || r.kind === 'question' ? waitsOnMember(db, member, r.kind, r.ref) : false;
-  if (board.placements.some((p) => p.flagged) || records.some(waits)) return 'needs-you';
+  const queue = board.placements.some((p) => p.brick === 'approvals' && (p.params.state ?? 'pending') === 'pending');
+  if (board.placements.some((p) => p.flagged) || records.some(waits) || (queue && queueWaits(db, member, board.alsoViewer))) return 'needs-you';
   const purposeMoved = purpose && board.visitedAt ? (purposeChangedAt(db, purpose) ?? '') > board.visitedAt : false;
   if (board.visitedAt && (board.changedAt > board.visitedAt || purposeMoved)) return 'moved';
   if (records.some((r) => r.kind === 'session' && sessionWorking(db, r.ref))) return 'working';
