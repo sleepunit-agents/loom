@@ -1,6 +1,7 @@
 # Acting as the asker
 
-*Proposed 2026-12-01 (t-2520). Not built. Folds in t-2516 (kits orphaned by house rebuilds) and t-2517 (pond
+*Proposed 2026-12-01 (t-2520). Built so far: the records (schema 66) and the reach rule of rules 1 and 7
+(`src/shared-service-reach.ts`); no broker, no card and no body tool yet. Folds in t-2516 (kits orphaned by house rebuilds) and t-2517 (pond
 account reads for Slack askers). Builds on [kits](../runtime/kits.md), whose ideas about who may ask stay as they are.*
 
 ## Why

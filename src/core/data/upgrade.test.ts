@@ -313,6 +313,41 @@ describe('upgrading a household database', () => {
     expect(old.pragma('foreign_key_check')).toEqual([]);
   });
 
+  it('adds schema 66\'s service connections empty, leaves every kit and its grants as they were, and holds each record to its kind', () => {
+    const old = household(65);
+    old.function('loom_now', () => at);
+    old.exec(`INSERT INTO members(id,role,joined_at) VALUES ('sam','owner','${at}');
+      INSERT INTO agents(id,about,mark_bg,mark_fg,face_shape,face_eyes) VALUES ('art','','','','pebble','dot');
+      INSERT INTO projects(id,name) VALUES ('pond','Pond');
+      INSERT INTO agent_kits(agent,kit,tools) VALUES ('art','pond-read','[]');
+      INSERT INTO agent_kit_projects(agent,kit,project) VALUES ('art','pond-read','pond');`);
+    const kits = old.prepare('SELECT * FROM agent_kits').all(), grants = old.prepare('SELECT * FROM agent_kit_projects').all();
+    applyUpgrades(old, 65, () => at, 66);
+    expect(old.prepare('SELECT * FROM agent_kits').all()).toEqual(kits);
+    expect(old.prepare('SELECT * FROM agent_kit_projects').all()).toEqual(grants);
+    for (const table of ['service_connections', 'service_verbs', 'service_grants', 'service_links', 'service_uses'])
+      expect(old.prepare(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+    old.pragma('foreign_keys = ON');
+    old.exec(`INSERT INTO service_connections(id,kind,base_url,secrets,approved_by,approved_at) VALUES ('pond-read','http','https://pond.example','{"TOKEN":"pond-read"}','sam','${at}');
+      INSERT INTO service_verbs(connection,name,description,shape,approved_by,approved_at) VALUES ('pond-read','status','Read a deployment','{"kind":"http","method":"GET","path":"/api/status"}','sam','${at}');
+      INSERT INTO service_grants(id,connection,verb,agent,to_kind,project,fixed,approved_by,approved_at) VALUES ('g1','pond-read','status','art','project','pond','{"deployment":"et-livonia"}','sam','${at}');
+      INSERT INTO service_grants(id,connection,agent,to_kind,member,fixed,approved_by,approved_at) VALUES ('g2','pond-read','art','member','sam','{}','sam','${at}')`);
+    // An HTTP connection has no image and a program connection no URL; a grant names exactly the grantee of its kind.
+    expect(() => old.exec(`INSERT INTO service_connections(id,kind,base_url,image,secrets,approved_by,approved_at) VALUES ('x','http','https://x.example','sha256:1','{}','sam','${at}')`)).toThrow();
+    expect(() => old.exec(`INSERT INTO service_connections(id,kind,secrets,approved_by,approved_at) VALUES ('y','program','{}','sam','${at}')`)).toThrow();
+    expect(() => old.exec(`INSERT INTO service_grants(id,connection,verb,agent,to_kind,project,member,fixed,approved_by,approved_at) VALUES ('g3','pond-read','status','art','project','pond','sam','{}','sam','${at}')`)).toThrow();
+    expect(() => old.exec(`INSERT INTO service_grants(id,connection,verb,agent,to_kind,project,fixed,approved_by,approved_at) VALUES ('g4','pond-read','alerts','art','project','pond','{}','sam','${at}')`)).toThrow();
+    // A person links one account to a connection, and removing the connection removes what hangs from it.
+    old.exec(`INSERT INTO service_links(id,connection,person_kind,person,secret,scopes,linked_at) VALUES ('l1','pond-read','member','sam','link-1','[]','${at}')`);
+    expect(() => old.exec(`INSERT INTO service_links(id,connection,person_kind,person,secret,scopes,linked_at) VALUES ('l2','pond-read','member','sam','link-2','[]','${at}')`)).toThrow();
+    old.exec(`DELETE FROM service_connections WHERE id = 'pond-read'`);
+    for (const table of ['service_verbs', 'service_grants', 'service_links'])
+      expect(old.prepare(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+    const pinned = open(); pinned.exec(shipped(66));
+    expect(dataSchemaShape(old)).toEqual(dataSchemaShape(pinned));
+    expect(old.pragma('foreign_key_check')).toEqual([]);
+  });
+
   it('gives every job that ended before schema 54 no reason for its failure, and keeps the rest of its row', () => {
     const old = household(53);
     old.function('loom_now', () => at);
