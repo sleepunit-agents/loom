@@ -71,7 +71,7 @@ export function kitBroker(options: {db:DataDatabase;credentials:Credentials;sour
     if (operation==='availability') {
       const parsed=kitAvailabilityReport.safeParse(raw);
       if(!parsed.success)return c.json({message:'Invalid kit availability report'},400);
-      const {pin,transport,offered:listed}=parsed.data;
+      const {pin,transport,offered:listed,overflow=[]}=parsed.data;
       const unavailable:KitUnavailable[]=[],offered:string[]=[];
       for(const {kit,tools} of target.kits){
         const allowed=target.tools.filter(row=>row.kit===kit);
@@ -83,7 +83,7 @@ export function kitBroker(options: {db:DataDatabase;credentials:Credentials;sour
           else if(!matchesPin(tool,pin))reasons.add('house');
           else if(!credentialReady(tool))reasons.add('credential');
           else if(transport!=='ready')reasons.add(transport);
-          else if(!listed.some(entry=>entry.kit===kit && entry.tool===tool.name))reasons.add('catalog');
+          else if(!listed.some(entry=>entry.kit===kit && entry.tool===tool.name))reasons.add(overflow.includes(kit)?'capacity':'catalog');
         }
         const partial=transport==='ready' && listed.some(entry=>entry.kit===kit && allowed.some(row=>row.tool.name===entry.tool));
         if(reasons.size)for(const reason of reasons)unavailable.push({kit,reason,...(partial && {partial:true as const})});

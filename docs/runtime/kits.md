@@ -50,7 +50,7 @@ Each proposal needs an owner's answer. The existing quoted-word path can carry t
 
 ## Inspecting access
 
-A running body calls `kits.available` with an empty input. A person can ask the agent to explain the membership or direct grant behind its answer. Owners can inspect the definition and history through GraphQL. `uses` accepts optional kit, person and personKind filters, plus limit and offset. The history includes the job and conversation identifiers and the outcome. A worker that lost contact after authorization can leave an authorized use with no confirmed execution outcome.
+A harness has room for a fixed number of tools. When a job is granted more kit tools than fit beside loom's own, the worker offers whole kits in the catalogue's order while they fit and leaves the rest out whole. The job and its owner are told which kits did not fit; the others work as usual (t-2534). A running body calls `kits.available` with an empty input. A person can ask the agent to explain the membership or direct grant behind its answer. Owners can inspect the definition and history through GraphQL. `uses` accepts optional kit, person and personKind filters, plus limit and offset. The history includes the job and conversation identifiers and the outcome. A worker that lost contact after authorization can leave an authorized use with no confirmed execution outcome.
 
 ```graphql
 {
