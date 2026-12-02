@@ -80,9 +80,9 @@ Two things go wrong today:
 5. **Asking for more is a card, not a dead end.** A call outside the asker's reach can become a card to the owner:
    "Loren asked Art to read her pond QC permissions; she is not on pond's roster. Allow once / add her / no." A
    member's own request that only needs their own linked account becomes a prompt to link it.
-6. **Audit says who, what and why.** Every call records the asker, agent, job, conversation, connection, verb, time,
-   outcome, and the words of the request that led to it, as a link to the conversation message (not a copy, so
-   conversation retention still holds). "Why did you do X?" is answered by "Loren asked, here; her reach included
+6. **Audit says who, what and why.** Every call records every asker bound to it (rule 7), the agent, job,
+   conversation, connection, verb, time, outcome, and a link to each bound asker's request in the conversation
+   (not a copy, so conversation retention still holds). "Why did you do X?" is answered by "Loren asked, here; her reach included
    it."
 7. **Owners' sessions are not a loophole.** The asker of a call is not read from whoever started the job. It is
    bound by loom:
@@ -97,6 +97,9 @@ Two things go wrong today:
      granted the same pond verb for different deployments share no reach, and the call is refused.
    - A linked account is used only when the call has exactly one asker and the account is theirs. With two or more
      askers, only shared connections serve, within the intersection.
+   - A message from a second household member, delivered to a running job, binds that member too: the job's
+     calls from then on are bound to both, as for outside accounts. A linked account is used only when the call
+     has exactly one bound asker, so neither member's token serves the other's request.
    - Every call must fall within the reach of **every** asker bound to it: the author of the message that started
      the job, and each outside account bound as above. Nobody's grant authorizes anyone else's request, so joining
      a room never confers access in either direction.
@@ -125,7 +128,9 @@ Two things go wrong today:
   scopes the service reported and when it expires.
 - `service_uses`: the audit rows of rule 6.
 
-Kits keep working unchanged until each is converted. For each kit tool, loom proposes a connection, holding the
+Kits keep working unchanged until each is converted, except for who may call them: from the start of the migration,
+rule 7's binding and per-call intersection also decide every call to an unconverted kit tool. An owner-started job
+answering a guest cannot reach a kit on the owner's grant either. For each kit tool, loom proposes a connection, holding the
 same secrets under the same aliases, and a program verb whose kept image is the tool's approved image if a worker
 still has it (else a fresh build from the pinned commit, shown as new). Each kit is its own card, and an owner's
 Allow converts that kit's convertible tools, copies the kit's grants to them, and retires only those tools' old
@@ -206,6 +211,11 @@ either the kit or the connection, never both and never neither.
 - Pointing an approved alias at a different secret-holder key is not used until its card is allowed. Rotating the
   value at the approved key takes effect with no card.
 - Two pond roster members with the same deployment grant in one conversation: `my-account` is refused.
+- A second member's message reaches a running job in a members-only conversation: the job's next call is bound to
+  both, and neither member's linked token is used.
+- An owner-started job answering a guest calls an unconverted kit tool, with the kit's conversion card pending or
+  refused: the call is refused unless the guest's reach includes it.
+- A call bound to two askers writes one `service_uses` row naming both and linking both requests.
 - An edit to an existing verb's fixed deployment, under an existing grant, is not callable until its card is
   allowed. Until then the old shape is used.
 - A linked token is never used for a request from anyone but its owner, including in a shared room.
