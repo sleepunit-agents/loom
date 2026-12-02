@@ -1886,6 +1886,25 @@ user can write them, so that needs someone already able to write loom's files. H
 GraphQL document of aliases hash about 10 MiB an alias on the event loop (round 3 of the t-2442 review). Jonathan's
 ruling 3, 2026-11-28: compute it once per file, remembered by size and mtime.
 
+### A service grant follows the person, not every card that moves them
+
+A service grant is made to a project, a member or an outside account by its own card, which seals the request it
+covers and the roster it reaches (docs/specs/acting-as-the-asker.md, rule 2; src/shared-service-cards.ts). Who is
+within a grant afterwards also depends on things other cards change. Loom keeps that small instead of sealing
+every card against every other:
+
+- A grant is for one verb, and a connection has at most ten. A verb that is changed or left out, a new address or
+  credential, and a retirement each withdraw the grants they touch, and the connection's card names them.
+- A merge is refused while either project holds a live service grant.
+- A card that adds someone to a project, places an outside account with an agent, changes whom an agent knows,
+  or brings a removed member or agent back seals the grants that would follow and shows them in its exact
+  details. No standing rule answers a project roster change, a body policy or a restore while a grant would follow.
+
+What is left is accepted: linking an outside account to a member, and making a member an owner, give that person
+the member's or the owner's reach with no grant shown on the card. A linked account is the member and an owner
+reaches every grant; both are rules a household owner sets on purpose. Jonathan's ruling, 2026-12-02: shrink what
+a grant can mean before sealing more cards.
+
 ## Machine diagnostic output
 
 Machine owners choose which diagnostics their local worker offers. The machine's owner may grant an agent inspection separately from hosting. Jobs on anybody else's word cannot use either route. The worker's operating-system user and supplementary groups determine which local data is accessible. In particular, Docker socket membership conveys broad authority to the worker process. The diagnostic uses only the fixed container list operation. Configure only reads available to the existing unprivileged account.

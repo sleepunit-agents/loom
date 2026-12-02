@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { GraphQLObjectType, GraphQLString, GraphQLList, type GraphQLFieldConfigMap } from 'graphql/index.js';
 import type { Viewer } from './policy.js';
 import type { DataDatabase } from './core/data/database.js';
-import { tasks, conversations, inbox, approvals, triggers, jobs, changes, agentKitProjects, projects, projectMembers, projectAgents, projectRepositories, members, agents, serviceGrants } from './core/data/schema.js';
+import { tasks, conversations, inbox, approvals, triggers, jobs, changes, agentKitProjects, projects, projectMembers, projectAgents, projectRepositories, members, agents } from './core/data/schema.js';
+import { moveProjectGrants, projectServiceGrants } from './shared-service-cards.js';
 import { OperationError, type Operations } from './core/operations/index.js';
 import { householdOwner } from './shared-sharing.js';
 import { householdId, projectId } from './slug.js';
@@ -41,7 +42,7 @@ export const projectLabelled:Readonly<Record<string,(db:DataDatabase,from:string
  // approves the surviving project's people for it, and is not asked for each grant again. Outside identities
  // do not move, so a guest of the removed project is placed on the other before the grant reaches them.
  service_grants(db,from,into){
-  db.update(serviceGrants).set({project:into}).where(and(eq(serviceGrants.toKind,'project'),eq(serviceGrants.project,from))).run();
+  moveProjectGrants(db,from,into);
  },
  // A direction applies only to the project named by the member.
  // The move itself writes a checkpoint. Earlier checkpoints keep their project.
@@ -157,6 +158,8 @@ export function sharedProjects(db:DataDatabase,now:()=>string=()=>new Date().toI
    const bound=db.select().from(projectRepositories).all(),merged=[value.from,value.into];
    if(db.select({kit:agentKitProjects.kit}).from(agentKitProjects).where(inArray(agentKitProjects.project,merged)).get())
     return new OperationError('conflict','Withdraw the kit grants on both projects before merging them');
+   // A service grant is for the roster its owner read. A merge would hand it to another roster, so it is withdrawn first.
+   if(merged.some(project=>projectServiceGrants(db,project).length))return new OperationError('conflict','Withdraw the service grants on both projects before merging them');
    const theirs=new Set(bound.filter(row=>merged.includes(row.project)).map(row=>repoId(row.repository)));
    if(bound.some(row=>!merged.includes(row.project)&&theirs.has(repoId(row.repository))))return new OperationError('conflict','A repository would belong to two projects');
    return undefined;

@@ -121,6 +121,11 @@ it('sends nothing when the job, the grant or the verb changed while the credenti
 it('builds no request that leaves its connection or leaves a fixed part unused', () => {
   const shape = { kind: 'http' as const, method: 'GET' as const, path: '/status' };
   expect(serviceRequest('https://pond.example', shape, { deployment: 'et-livonia' }, {})).toEqual({ invalid: 'the grant fixes "deployment", which this verb does not use', code: 'unused-fixed' });
+  // A service that takes the fixed part as a query field gets it from the grant, never from the caller.
+  const asked = { ...shape, path: '/api/stations', query: { project: { type: 'string' as const, description: '' } } };
+  expect(serviceRequest('https://pond.example', asked, { project: 'et-livonia' }, {})).toEqual({ url: new URL('https://pond.example/api/stations?project=et-livonia') });
+  expect(serviceRequest('https://pond.example', asked, { project: 'et-livonia' }, { project: 'boyle' })).toMatchObject({ code: 'fixed-input' });
+  expect(serviceRequest('https://pond.example', asked, {}, {})).toMatchObject({ code: 'missing-input' });
   expect(serviceRequest('http://pond.example', shape, {}, {})).toEqual({ invalid: 'the connection address is not https', code: 'address' });
   expect(serviceRequest('https://pond.example', { ...shape, path: '//evil.example/x' }, {}, {})).toMatchObject({ code: 'leaves-connection' });
   // Text beside a part cannot finish a dot segment, which the address would normalize into dropping the fixed part before it.

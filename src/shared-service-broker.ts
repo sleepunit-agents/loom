@@ -75,7 +75,9 @@ export function serviceRequest(baseUrl: string, shape: Extract<ServiceVerbShape,
   // normalized to would then drop the segment before it, which can be the part the grant fixes.
   const dotted = (segment: string) => { try { return /^\.{1,2}$/.test(decodeURIComponent(segment)); } catch { return true; } };
   if (!path.startsWith('/') || path.split('/').some(dotted)) return { invalid: 'the path is not usable with those parts', code: 'path' };
-  // Every part the grant fixes must bind this request. One the verb never uses would bound nothing.
+  // A fixed part binds the path, or a query field of its name where the service takes it there. It never
+  // binds a body, and every part the grant fixes must bind this request: one the verb never uses would bound nothing.
+  for (const key of Object.keys(fixed)) if (Object.hasOwn(groups.query, key)) used.add(key);
   const loose = Object.keys(fixed).find(key => !used.has(key));
   if (loose) return { invalid: `the grant fixes "${loose}", which this verb does not use`, code: 'unused-fixed' };
   let base: URL, url: URL;
@@ -84,7 +86,10 @@ export function serviceRequest(baseUrl: string, shape: Extract<ServiceVerbShape,
   if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) return { invalid: 'the connection address is not https', code: 'address' };
   // The address asked for is exactly the one written: nothing was normalized away, and it is still this connection's.
   if (url.origin !== base.origin || base.username || base.password || url.pathname !== base.pathname.replace(/\/$/, '') + path) return { invalid: 'the verb leaves its connection', code: 'leaves-connection' };
-  for (const key of Object.keys(groups.query)) if (Object.hasOwn(input, key)) url.searchParams.set(key, String(input[key]));
+  for (const key of Object.keys(groups.query)) {
+    if (Object.hasOwn(fixed, key)) url.searchParams.set(key, fixed[key]);
+    else if (Object.hasOwn(input, key)) url.searchParams.set(key, String(input[key]));
+  }
   const sent = Object.fromEntries(Object.keys(groups.body).filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
   return { url, ...(Object.keys(sent).length && { body: JSON.stringify(sent) }) };
 }
