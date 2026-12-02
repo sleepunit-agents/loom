@@ -205,11 +205,11 @@
   .boards-map-sheet .boards-minimap { position: static; translate: none; justify-content: center; gap: 8px; padding: 10px; width: 100%; max-width: 26rem; background: var(--card); border: 1px solid var(--surface-edge); }
   /* Columns share the width, so a wide map narrows its rooms and never runs off the screen. */
   .boards-map-sheet .boards-minimap-column { gap: 8px; flex: 0 1 5.5rem; min-width: 0; }
-  .boards-map-sheet .boards-room { display: flex; align-items: center; justify-content: center; width: 100%; height: 3.25rem; padding: 0 .3rem; border-radius: 8px; }
+  .boards-map-sheet .boards-room { display: flex; align-items: center; justify-content: center; width: 100%; height: auto; min-height: 3.25rem; padding: .3rem; border-radius: 8px; }
   /* The tick sits in a corner here, clear of the title. */
   .boards-map-sheet .boards-room[data-mark='done'] > i { left: auto; right: 6px; top: 7px; translate: none; }
   .boards-map-sheet .boards-room::after { content: attr(data-title); position: static; translate: none; padding: 0; border: 0; background: none; white-space: normal; text-align: center;
-    font-size: .68rem; line-height: 1.15; overflow-wrap: break-word; color: var(--foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    font-size: .68rem; line-height: 1.15; overflow-wrap: break-word; color: var(--foreground); }
   .boards-map-sheet .boards-room[data-on='true']::after { color: var(--card); }
   .boards-map-done { display: inline-flex; align-items: center; justify-content: center; min-height: 2.5rem; padding: .4rem 1.4rem; border-radius: var(--radius-field);
     border: 1px solid var(--surface-edge); background: var(--card); font-size: .9rem; }
