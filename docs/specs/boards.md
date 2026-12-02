@@ -946,10 +946,10 @@ The first demo is "everything about a project", and the set is what that pulls i
 
 | Brick | Parameters | Actions | Link key |
 | --- | --- | --- | --- |
-| `project` | `project`: project id | none | the project id |
+| `project` | `project`: project id | `discuss {}`, by `work.discuss`: opens the member's conversation about the project with the agent loom names for it (`workDiscussionAgent`); no agent named, no button | the project id |
 | `lanes` | `project`: project id | none | none |
 | `trend` | `project`: project id; `days`: 7, 30 or 90, default 30 | none | none |
-| `ticket` | `ticket`: ticket id | `claim {}`, `unclaim {}`, `close {}`, `reopen {}`, each the `tasks.command` action of that name; `split {}`, by `tasks.split` (two drafts, which go to the tickets and never to the board) | the ticket id |
+| `ticket` | `ticket`: ticket id | `claim {}`, `unclaim {}`, `close {}`, `reopen {}`, each the `tasks.command` action of that name; `split {}`, by `tasks.split` (two drafts, which go to the tickets and never to the board); `discuss {}`, by `work.discuss`, as on `project` | the ticket id |
 | `comments` | `ticket`: ticket id | `comment {}`, by `tasks.command` | none |
 | `pull` | `change`: change id, `github:owner/repo#number` | `refresh {}`, after `changes.refresh` (`/api/changes/refresh`, the desktop's Refresh of Changes) read GitHub again; a household owner's, as on the desktop. A merge is answered through its approval (the `approval` brick) | the change id |
 | `repository` | `repository`: `owner/repo`, in any spelling `project_repositories` holds (a leading `github:`, capitals and a trailing `.git` are dropped); `project`: project id, optional | none | the repository id |
