@@ -121,3 +121,14 @@ it('gives a member reach through their own grant or their project, and a grant o
   db.update(members).set({ removedAt: at }).where(eq(members.id, 'amelia')).run();
   expect(ask([amelia], { verb: 'alerts' })).toEqual({ allowed: false, reason: 'asker', asker: amelia });
 });
+
+it('carries a project grant to the project it is merged into: that roster reaches it, and the removed project\'s guests do not', async () => {
+  const { db, ask } = fixture();
+  const { sharedProjects } = await import('./shared-projects.js');
+  expect(ask([slack('dana')], { fixed: { deployment: 'et-livonia' } })).toEqual({ allowed: false, reason: 'intersection' });
+  sharedProjects(db).merge({ from: 'et-livonia', into: 'boyle' });
+  expect(db.select({ project: serviceGrants.project }).from(serviceGrants).where(eq(serviceGrants.id, 'g-livonia')).get()).toEqual({ project: 'boyle' });
+  // dana is on boyle and now shares both deployments; loren was a guest of the removed project alone.
+  expect(ask([slack('dana')], { fixed: { deployment: 'et-livonia' } })).toEqual({ allowed: true, grant: 'g-livonia', fixed: { deployment: 'et-livonia' } });
+  expect(ask([slack('loren')])).toEqual({ allowed: false, reason: 'asker', asker: slack('loren') });
+});

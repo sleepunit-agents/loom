@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { GraphQLObjectType, GraphQLString, GraphQLList, type GraphQLFieldConfigMap } from 'graphql/index.js';
 import type { Viewer } from './policy.js';
 import type { DataDatabase } from './core/data/database.js';
-import { tasks, conversations, inbox, approvals, triggers, jobs, changes, agentKitProjects, projects, projectMembers, projectAgents, projectRepositories, members, agents } from './core/data/schema.js';
+import { tasks, conversations, inbox, approvals, triggers, jobs, changes, agentKitProjects, projects, projectMembers, projectAgents, projectRepositories, members, agents, serviceGrants } from './core/data/schema.js';
 import { OperationError, type Operations } from './core/operations/index.js';
 import { householdOwner } from './shared-sharing.js';
 import { householdId, projectId } from './slug.js';
@@ -37,9 +37,12 @@ export const projectMergeInput=z.object({from:id,into:id}).strict();
 export const projectLabelled:Readonly<Record<string,(db:DataDatabase,from:string,into:string)=>void>>={
  // A merge never copies owner grants or outside identities onto a different project.
  agent_kit_projects(){},project_outside_people(){},
- // A service grant names the exact project an owner approved it for (docs/specs/acting-as-the-asker.md), so it
- // stays with the removed project, where it is out of every asker's reach, and is never copied to another.
- service_grants(){},
+ // A service grant follows its project (docs/specs/acting-as-the-asker.md): the owner who approves the merge
+ // approves the surviving project's people for it, and is not asked for each grant again. Outside identities
+ // do not move, so a guest of the removed project is placed on the other before the grant reaches them.
+ service_grants(db,from,into){
+  db.update(serviceGrants).set({project:into}).where(and(eq(serviceGrants.toKind,'project'),eq(serviceGrants.project,from))).run();
+ },
  // A direction applies only to the project named by the member.
  // The move itself writes a checkpoint. Earlier checkpoints keep their project.
  task_backlog_events(){},
