@@ -84,7 +84,7 @@
     "pngjs": "7.0.0",
     "preact": "^11.0.1",
     "sqlite-vec": "^0.1.9",
-    "tar": "^7.5.22",
+    "tar": "^8.0.5",
     "web-push": "^3.6.7",
     "ws": "^8.23.0",
     "zod": "^4.4.3"
@@ -109,5 +109,10 @@
     "better-sqlite3": true,
     "esbuild": true,
     "onnxruntime-node": true
+  },
+  "overrides": {
+    "onnxruntime-node": {
+      "tar": "$tar"
+    }
   }
 }
