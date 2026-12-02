@@ -22,7 +22,7 @@ const clean:(()=>void|Promise<void>)[]=[];
 afterEach(async()=>{for(const close of clean.splice(0).reverse())await close();});
 /** The most the named tools' definitions may add to a body's tool list, in bytes of JSON. A tool or a
  * description that takes the list past this is a decision about how lean a body's start is, not a slip. */
-const NAMED_TOOLS_BYTES=20_000;
+const NAMED_TOOLS_BYTES=21_000;
 const ORIGIN='https://loom.invalid',GENERIC=['loom_commands','loom_command','loom_query'],SECRET=['request_secret','use_secret'];
 type Sent={path:string;bearer:string|null;input:unknown;answer:{ok?:boolean;code?:string;message?:string;errors?:{message:string}[];data?:unknown}};
 type Called={error:boolean;text:string;sent:Sent[]};
@@ -78,7 +78,7 @@ function asTheDoorAnswered(name:string,called:Called){
  expect(called.sent.length,name).toBeGreaterThan(0);
  for(const sent of called.sent){
   expect(sent.bearer,name).toBe('Bearer '+bodyCredentials.body);
-  expect(sent.path,name).toMatch(/^\/graphql$|^\/api\/(?:runtime\/commandCatalog|memory\/[A-Za-z]+|mind\/[A-Za-z]+|tasks\/command|machine\/read|household\/propose)$/);
+  expect(sent.path,name).toMatch(/^\/graphql$|^\/api\/(?:runtime\/commandCatalog|memory\/[A-Za-z]+|mind\/[A-Za-z]+|tasks\/command|machine\/read|service\/(?:call|verbs)|household\/propose)$/);
  }
  // A command goes out only after the catalogue was asked about it, as the generic tool does.
  called.sent.forEach((sent,index)=>{if(sent.path.startsWith('/api/')&&sent.path!=='/api/runtime/commandCatalog')expect(called.sent[index-1]?.path,name).toBe('/api/runtime/commandCatalog');});
@@ -99,6 +99,8 @@ it('lets a body call every named tool it is offered, each answered as the door a
  writeFileSync(join(roles,'review.md'),['```loom-contract','{"inputs":[],"outputs":[]}','```','Review the plan.'].join('\n'));
  expect(JSON.parse(await use('dossier',{role:'review',format:'json'}))).toEqual({role:'review',brief:'Review the plan.',contract:{inputs:[],outputs:[]}});
  expect(await use('machine_read',{machine:'fictional',read:'memory',args:{}})).toContain('Machine read refused');
+ // No owner has granted this agent a service verb, so there is nothing to call.
+ expect(await use('service_call')).toBe('[]');
  const memory=/\((art:[a-f0-9-]{36})\)/.exec(await use('remember',{category:'reference',title:'Fictional pump lesson',content:'FICTIONAL_PUMP_WORDS'}))![1];
  expect(await use('recall',{query:'pump'})).toContain('FICTIONAL_PUMP_WORDS');
  await use('update',{id:memory,content:'FICTIONAL_PUMP_REVISED'});
@@ -183,6 +185,7 @@ it('adds to a body\'s start only the tools\' own definitions, within a stated si
  const b=await body(),offered=(await b.model.listTools()).tools;
  const size=(tools:typeof offered)=>Buffer.byteLength(JSON.stringify(tools.map(tool=>({name:tool.name,description:tool.description,input_schema:tool.inputSchema}))));
  const named=size(offered.filter(tool=>bodyNamedToolNames().includes(tool.name))),before=size(offered.filter(tool=>!bodyNamedToolNames().includes(tool.name)));
+ // Measured 2026-12-02 with service_call added: the named tools 20,578 bytes.
  // Measured 2026-11-17: the named tools 18,766 bytes, the five a body had 3,714. No harness was run to count
  // tokens; at 3.5 to 4 bytes a token for this kind of JSON that is about 4,700 to 5,400 tokens more.
  expect(named).toBeLessThanOrEqual(NAMED_TOOLS_BYTES);expect(named).toBeGreaterThan(before);
@@ -210,6 +213,7 @@ it('gives a body told another agent\'s name nothing of that agent\'s: the door a
   memory_propose:[{category:'reference',title:'Fictional draft',content:'words'}],memory_ratify:[{id:'mark:proposal:00000000-0000-4000-8000-000000000000'}],memory_archive:[{id}],memory_restore:[{id}],memory_history:[{id}],
   task_ready:[{}],task:[{id:'t-1'}],task_edit:[{id:'t-1',priority:1}],task_move_to_project:[{ids:['t-1'],project:null}],task_claim:[{id:'t-1'}],task_close:[{id:'t-1',reason:'done'}],task_comment:[{id:'t-1',text:'words'}],
   machine_read:[{machine:'fictional',read:'memory',args:{}}],
+  service_call:[{},{connection:'fictional',verb:'status'}],
   propose:[{change:'settings',input:{commsDays:7},why:'Fictional'}],approvals:[{}],inbox:[{}],
  };
  expect(Object.keys(every).sort()).toEqual([...bodyNamedToolNames()].sort());

@@ -30,6 +30,7 @@ import { applyAgentModels } from './shared-agent-models.js';
 
 import { registerModelAccountAdmin, subscriptionSetupField } from './shared-model-account-admin.js';
 import { registerMachineReads } from './shared-machine-reads.js';
+import { registerServiceCalls } from './shared-service-broker.js';
 import { registerSharedAccountSignIn } from './shared-account-signin.js';
 import { effectiveModelCatalog, modelRankingQueries } from './shared-model-rankings.js';
 import { modelCatalog } from './runtime/model-catalog.js';
@@ -328,6 +329,7 @@ export function sharedRoot(options: {
   startupCleanups.push(()=>accountReports.close());
   registerSharedMachineReadings(operations, db, now, credentials.runner);
   const stopMachineReads=registerMachineReads(operations,db,now,bodyScope,credentials.runner);
+  registerServiceCalls(operations,db,now,bodyScope,{source:options.secretInputs?.source});
   const accountSignIns = registerSharedAccountSignIn(operations, db, now, credentials.runner, credentials.body);
   registerModelAccountAdmin(operations, db, roles, now, accountSignIns.ask);
   let tempo!: ReturnType<typeof installSharedTempo>;
