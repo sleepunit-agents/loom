@@ -59,8 +59,10 @@ Two things go wrong today:
    what the agent already holds. An asker with no reach hears what they asked for and why it is refused, not "can't".
 2. **One connection, many verbs.** A connection holds one credential set: one or more secrets, each under the alias
    the service or program expects. A verb names the connection it uses. It never names a raw secret. Adding a verb
-   to a connection is an owner card that shows the verb's exact shape. Changing a secret's value is a secret
-   rotation and needs no card. Adding or removing an alias is a card.
+   to a connection is an owner card that shows the verb's exact shape. So is any change to an existing verb: its
+   method, path template, base URL, program entry point, argument template, fixed parts or allowed inputs. Until
+   that card is allowed, the verb's old shape is the only one callable under its grants. Changing a secret's value
+   is a secret rotation and needs no card. Adding or removing an alias is a card.
 3. **No pin to the weekly house image.** An HTTP verb runs inside loom's broker, which is part of loom and upgraded
    with it, so it has no image at all. Most services need only HTTP verbs. A program verb runs in a **kept image**:
    loom builds it once from the approved repository and commit, records its digest, and keeps it. The owner approves
@@ -84,10 +86,21 @@ Two things go wrong today:
    bound by loom:
    - A job started by an admitted message is bound to that message. Its asker is the message's author.
    - A job of any kind, including one an owner starts or holds, that answers into a conversation or room where an
-     outside account takes part is bound to the outside requests it answers. Every call it makes is bounded by the
-     narrowest reach among those askers, and it may use no linked account but theirs. Loom sets the binding when
-     the job is started or held for that conversation. The model cannot set or clear it.
+     outside account takes part is bound to those outside accounts.
+   - Loom works out the binding **at every call**, not once when the job starts. It counts every outside account
+     whose message the job has been given, and every outside account taking part in the conversation at the time
+     of the call. A guest who joins mid-job binds the job's next call. The model cannot set or clear a binding.
+   - With more than one outside asker, the call's reach is the **intersection** of their grants, down to the
+     resource: the same connection, the same verb and the same fixed parts (a deployment, a tenant). Two guests
+     granted the same pond verb for different deployments share no reach, and the call is refused.
+   - A linked account is used only when the call has exactly one asker and the account is theirs. With two or more
+     askers, only shared connections serve, within the intersection.
    - Only a job in a conversation of household members alone acts with a member's reach.
+8. **No other way around.** A job bound to an outside asker gets no credential path except the broker. Its body
+   starts without the owner's terminal credentials, harness logins, cloud sign-ins or a wrapper that picks an org
+   token. The existing rule that a body on another person's word starts without a stored harness session extends
+   to every credential the body could reach. Owner-only jobs keep their terminal. A service that moves to a
+   connection has its terminal credential retired, or kept for owner-only jobs only.
 
    The existing kit rule ("a kit must never elevate a held job to an owners' session") becomes this general one.
 
@@ -107,9 +120,11 @@ Two things go wrong today:
 Kits keep working unchanged until each is converted. For each kit tool, loom proposes a connection, holding the
 same secrets under the same aliases, and a program verb whose kept image is the tool's approved image if a worker
 still has it (else a fresh build from the pinned commit, shown as new). Each kit is its own card, and an owner's
-Allow converts that kit's tools and grants together and retires that kit's old definition and grants. A No, or no
-answer, leaves the kit exactly as it is. A tool that cannot be converted stays a kit and its card says why. No old
-definition or grant is retired without its own Allow.
+Allow converts that kit's convertible tools, copies the kit's grants to them, and retires only those tools' old
+definitions. A tool that cannot be converted stays in the kit, with the kit's grants unchanged, and the card names it
+and says why. A No, or no answer, leaves the kit exactly as it is. No old definition or grant is retired without its
+own Allow. After a conversion, exactly the same people may call exactly the same tools as before, each through
+either the kit or the connection, never both and never neither.
 
 ## The first users
 
@@ -127,7 +142,8 @@ definition or grant is retired without its own Allow.
    loop.
 2. **GitHub.** Today the terminal uses one token per org and a wrapper picks it. Under this spec, a member links
    their GitHub account, and the agent acts as them on that member's requests. Outside accounts get a shared token
-   connection. The `onterris` rule ("Jonathan in the loop") stays an owner rule about which verbs need a card.
+   connection. The terminal wrapper stays for owner-only jobs and is never available to a job bound to an outside
+   asker (rule 8). The `onterris` rule ("Jonathan in the loop") stays an owner rule about which verbs need a card.
 3. **Azure (pond infrastructure).** A shared connection holding a service principal with Reader on pond's dev
    resource group only, with read verbs for metrics and log queries. Reach: pond's operators. They can then answer
    "is the database overloaded" without a terminal. PIM activation changes privileges, so it is a write and not in
@@ -168,6 +184,14 @@ definition or grant is retired without its own Allow.
 - A worker whose kept image does not have the approved digest does not run the verb. A rebuild with a changed
   interpreter produces a new digest, which needs its own card.
 - A kit with two secrets converts to a connection with both aliases. A kit whose card is refused keeps working.
+- A two-tool kit where one tool converts: after the Allow, who may call each tool is the same as before.
+- A guest joins an owner-only conversation while a job runs. The job's next call is bound to the guest, and the
+  owner's token is never chosen.
+- Two guests with grants for different deployments and their own linked tokens: a call for either deployment is
+  refused, and neither token is used.
+- A job bound to a guest cannot reach GitHub or Azure through the terminal, a wrapper or a harness login.
+- An edit to an existing verb's fixed deployment, under an existing grant, is not callable until its card is
+  allowed. Until then the old shape is used.
 - A linked token is never used for a request from anyone but its owner, including in a shared room.
 - Every call writes one `service_uses` row naming the asker and linking the request, with no arguments or output
   stored.
