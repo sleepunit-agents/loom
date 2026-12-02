@@ -2480,7 +2480,11 @@ export type ServiceFixed = Record<string, string>;
  * template over typed parameters. Changing any of it is an owner's card (docs/specs/acting-as-the-asker.md, rule 2). */
 export type ServiceVerbShape =
   | { kind: 'http'; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string;
-      query?: Record<string, ServiceInput>; body?: Record<string, ServiceInput>; askerEmail?: string }
+      /** Inputs that fill `{name}` in the path. A name the grant fixes is filled from the grant and is never an input. */
+      params?: Record<string, ServiceInput>;
+      query?: Record<string, ServiceInput>; body?: Record<string, ServiceInput>;
+      /** Request headers. `{ALIAS}` is replaced by the connection's secret under that alias, inside loom's broker. */
+      headers?: Record<string, string>; askerEmail?: string }
   | { kind: 'program'; program: string; args: (string | { parameter: string })[]; parameters: Record<string, ServiceInput> };
 export type ServiceInput = { type: 'string' | 'integer' | 'boolean'; description: string; optional?: true };
 /** One asker a call was bound to, and what bound them: their own request, their joining, or a schedule. */
