@@ -1,7 +1,7 @@
 /** The map's record side (docs/specs/boards.md, "The map"): a board's purpose (the record whose end ends it), whether
  * a member may read it now, when it ended, and the one mark a board carries on the map. Every read is through the
  * same visibility rules the record's own brick reads it with (policy.ts), for the member the board is shown to. */
-import { and, eq, getTableColumns, inArray, max, notInArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, max, notInArray } from 'drizzle-orm';
 import type { Viewer } from '../../policy.js';
 import type { DataDatabase } from '../data/database.js';
 import { approvalRecord, approvals, changeReviewRounds, changes, conversations, inbox, jobs } from '../data/schema.js';
@@ -106,8 +106,10 @@ function sessionWorking(db: DataDatabase, conversation: string): boolean {
 function sessionWaits(db: DataDatabase, member: string, conversation: string): boolean {
   const viewer: Viewer = { kind: 'member', id: member };
   const asked = db.select({ id: inbox.id }).from(inbox).where(and(eq(inbox.conversation, conversation), eq(inbox.toKind, 'person'), eq(inbox.to, member),
-    inArray(inbox.state, ['waiting', 'taken']), talkVisibility(viewer).inbox!(getTableColumns(inbox)))).limit(1).get();
+    inArray(inbox.state, ['waiting', 'taken']), isNotNull(inbox.answers), talkVisibility(viewer).inbox!(getTableColumns(inbox)))).limit(1).get();
   if (asked) return true;
+  // Only a household owner answers a card: a pending card waits on nobody else.
+  if (!workAnswersAllowed(db, viewer)) return false;
   return !!db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.conversation, conversation), eq(approvals.state, 'pending'),
     workVisibility(viewer).approvals!(getTableColumns(approvals)))).limit(1).get();
 }
@@ -124,9 +126,10 @@ function queueWaits(db: DataDatabase, member: string, also?: Viewer): boolean {
  * the member may read the record. */
 function waitsOnMember(db: DataDatabase, member: string, kind: 'approval' | 'question', ref: string): boolean {
   if (!purposeReadable(db, member, { kind, ref })) return false;
-  if (kind === 'approval') return db.select({ state: approvals.state }).from(approvals).where(eq(approvals.id, ref)).get()?.state === 'pending';
-  const row = db.select({ state: inbox.state, toKind: inbox.toKind, to: inbox.to }).from(inbox).where(eq(inbox.id, ref)).get();
-  return !!row && row.toKind === 'person' && row.to === member && (row.state === 'waiting' || row.state === 'taken');
+  if (kind === 'approval') return workAnswersAllowed(db, { kind: 'member', id: member }) && db.select({ state: approvals.state }).from(approvals).where(eq(approvals.id, ref)).get()?.state === 'pending';
+  // An item with no answers is FYI: there is nothing for the member to answer.
+  const row = db.select({ state: inbox.state, toKind: inbox.toKind, to: inbox.to, answers: inbox.answers }).from(inbox).where(eq(inbox.id, ref)).get();
+  return !!row && row.toKind === 'person' && row.to === member && row.answers !== null && (row.state === 'waiting' || row.state === 'taken');
 }
 
 export interface MarkInput {

@@ -197,7 +197,7 @@ const change = (f: F, id: string, over: object = {}) => f.db.insert(changes).val
 const card = (f: F, id: string) => f.db.insert(approvals).values({ id, kind: 'command', target: id, what: 'w', why: 'w', agent: 'art', askedFrom: 'test',
   actingFor: 'sam', member: 'sam', project: null, conversation: f.conversation, state: 'pending', minutes: 5, ask: 'a', ifYes: 'y', ifNo: 'n', details: '', askedAt: f.now() }).run();
 const asks = (f: F, id: string) => f.db.insert(inbox).values({ id, toKind: 'person', to: 'sam', conversation: f.conversation, source: 'handoff', sourceId: id,
-  fromKind: 'agent', fromId: 'art', at: f.now(), changedAt: f.now(), state: 'waiting' }).run();
+  fromKind: 'agent', fromId: 'art', at: f.now(), changedAt: f.now(), state: 'waiting', answers: 'words' }).run();
 const listed = async (f: F, board: string) => (await f.agent('boards.list', {})).value.boards.find((x: { board: string }) => x.board === board);
 const runJob = (f: F, id: string, state: 'running' | 'done') => f.db.insert(jobs).values({ id, agent: 'art', title: 'Session', state, brief: '', model: 'm',
   startedByKind: 'agent', startedBy: 'art', houseRepository: 'r', houseFile: 'Housefile', houseBranch: 'next', queuedAt: f.now(), conversation: f.conversation,
@@ -337,5 +337,28 @@ describe('round 3 of #2441', () => {
     await m.agent('boards.change', { board: q, changes: [{ change: 'place', brick: 'approvals', params: {} }] });
     card(m, 'a-3');
     expect((await listed(m, q)).mark).not.toBe('needs-you');
+  });
+});
+
+describe('round 4 of #2441', () => {
+  it('says needs you for a pending card only to a member who may answer it, alone or through a session', async () => {
+    const f = await household('member');
+    card(f, 'a-9');
+    const a = await f.line('A');
+    await f.agent('boards.change', { board: a, changes: [{ change: 'place', brick: 'approval', params: { approval: 'a-9' } }, { change: 'place', brick: 'session', params: { session: f.conversation } }] });
+    expect((await listed(f, a)).mark).not.toBe('needs-you');
+    const o = await household();
+    card(o, 'a-9');
+    const b = await o.line('B');
+    await o.agent('boards.change', { board: b, changes: [{ change: 'place', brick: 'approval', params: { approval: 'a-9' } }] });
+    expect((await listed(o, b)).mark).toBe('needs-you');
+  });
+  it('does not say needs you for an FYI item (no answers) in a session', async () => {
+    const f = await household();
+    const a = await f.line('A');
+    await f.agent('boards.change', { board: a, changes: [{ change: 'place', brick: 'session', params: { session: f.conversation } }] });
+    f.db.insert(inbox).values({ id: 'in-fyi', toKind: 'person', to: 'sam', conversation: f.conversation, source: 'handoff', sourceId: 'in-fyi',
+      fromKind: 'agent', fromId: 'art', at: f.now(), changedAt: f.now(), state: 'waiting' }).run();
+    expect((await listed(f, a)).mark).not.toBe('needs-you');
   });
 });
