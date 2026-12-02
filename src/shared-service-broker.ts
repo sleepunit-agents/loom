@@ -5,20 +5,20 @@
  * holder here, added to the outgoing request here, and never reaches the job, its body or the model. Every call
  * writes one `service_uses` row naming every asker, with no argument and no answer kept.
  *
- * HTTP verbs on a shared credential only. A program verb, a linked account and a verb that names the asker's
- * own email are refused until they are built. */
+ * Reading HTTP verbs on a shared credential only. A verb that writes, a program verb, a call whose one asker has
+ * linked their own account, and a verb that names the asker's own email are refused until they are built. */
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { conversationBodyScope } from './core/conversations/body-scope.js';
 import type { DataDatabase } from './core/data/database.js';
-import { serviceConnections, serviceGrants, serviceUses, serviceVerbs, type ServiceAsker, type ServiceFixed, type ServiceInput, type ServiceVerbShape } from './core/data/schema.js';
+import { serviceConnections, serviceGrants, serviceLinks, serviceUses, serviceVerbs, type ServiceAsker, type ServiceFixed, type ServiceInput, type ServiceVerbShape } from './core/data/schema.js';
 import { OperationError, type Operations } from './core/operations/index.js';
 import { secretValueSize } from './pieces/secrets/input.js';
 import type { SecretValueSource } from './pieces/secrets/role.js';
 import { looksLikeCredential } from './runtime/fixed-program.js';
 import { serviceAskers } from './shared-service-askers.js';
-import { serviceReach, type ServiceRefusal } from './shared-service-reach.js';
+import { fixedKey, serviceReach, type ServiceRefusal } from './shared-service-reach.js';
 
 /** One answer is read whole or not at all. */
 export const SERVICE_ANSWER_BYTES = 256 * 1024, SERVICE_CALL_MS = 15_000;
@@ -45,36 +45,45 @@ function refusalWords(call: Call, refusal: ServiceRefusal | { reason: 'unbound' 
 }
 
 const typed = (kind: ServiceInput['type'], given: unknown) => kind === 'string' ? typeof given === 'string' : kind === 'integer' ? typeof given === 'number' : typeof given === 'boolean';
+/** No unpaired surrogate: such text cannot be put in an address. */
+const wellFormed = (text: string) => { try { encodeURIComponent(text); return true; } catch { return false; } };
+/** Why a verb's shape makes no request of these inputs. `code` is what the audit keeps: never the caller's own text. */
+type Unbuilt = { invalid: string; code: 'fixed-input' | 'unknown-input' | 'input-type' | 'missing-input' | 'path' | 'unused-fixed' | 'address' | 'leaves-connection' };
 /** The request a verb's approved shape makes of these inputs and the grant's fixed parts, or why it makes none. */
 export function serviceRequest(baseUrl: string, shape: Extract<ServiceVerbShape, { kind: 'http' }>, fixed: ServiceFixed, input: Record<string, string | number | boolean>):
-  { url: URL; body?: string } | { invalid: string } {
+  { url: URL; body?: string } | Unbuilt {
   const groups = { params: shape.params ?? {}, query: shape.query ?? {}, body: shape.body ?? {} };
   const declared = new Map(Object.entries(groups).flatMap(([group, fields]) => Object.entries(fields).map(([key, field]) => [key, { group, field }] as const)));
   for (const [key, given] of Object.entries(input)) {
     const known = declared.get(key);
     // A part the grant fixes is the owner's, and is never taken from the caller.
-    if (Object.hasOwn(fixed, key)) return { invalid: `"${key}" is fixed by the grant and cannot be given` };
-    if (!known) return { invalid: `"${key}" is not an input of this verb` };
-    if (!typed(known.field.type, given)) return { invalid: `"${key}" must be a ${known.field.type}` };
+    if (Object.hasOwn(fixed, key)) return { invalid: `"${key}" is fixed by the grant and cannot be given`, code: 'fixed-input' };
+    if (!known) return { invalid: `"${key}" is not an input of this verb`, code: 'unknown-input' };
+    if (!typed(known.field.type, given) || (typeof given === 'string' && !wellFormed(given))) return { invalid: `"${key}" must be a ${known.field.type}`, code: 'input-type' };
   }
-  for (const [key, { field }] of declared) if (!field.optional && !Object.hasOwn(input, key) && !Object.hasOwn(fixed, key)) return { invalid: `"${key}" is required` };
+  for (const [key, { field }] of declared) if (!field.optional && !Object.hasOwn(input, key) && !Object.hasOwn(fixed, key)) return { invalid: `"${key}" is required`, code: 'missing-input' };
   const used = new Set<string>();
   let missing: string | undefined;
   const path = shape.path.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_whole, key: string) => {
     const part = Object.hasOwn(fixed, key) ? fixed[key] : groups.params[key] && Object.hasOwn(input, key) ? String(input[key]) : undefined;
-    if (part === undefined || part === '' || part === '.' || part === '..') { missing ??= key; return ''; }
+    if (part === undefined || part === '' || !wellFormed(part) || /[\\\u0000-\u001f]/.test(part)) { missing ??= key; return ''; }
     used.add(key);
     return encodeURIComponent(part);
   });
-  if (missing) return { invalid: `the path needs "${missing}"` };
+  if (missing) return { invalid: `the path needs a usable "${missing}"`, code: 'path' };
+  // No finished segment may be a dot segment, however a template joins text to a part: the address a URL is
+  // normalized to would then drop the segment before it, which can be the part the grant fixes.
+  const dotted = (segment: string) => { try { return /^\.{1,2}$/.test(decodeURIComponent(segment)); } catch { return true; } };
+  if (!path.startsWith('/') || path.split('/').some(dotted)) return { invalid: 'the path is not usable with those parts', code: 'path' };
   // Every part the grant fixes must bind this request. One the verb never uses would bound nothing.
   const loose = Object.keys(fixed).find(key => !used.has(key));
-  if (loose) return { invalid: `the grant fixes "${loose}", which this verb does not use` };
+  if (loose) return { invalid: `the grant fixes "${loose}", which this verb does not use`, code: 'unused-fixed' };
   let base: URL, url: URL;
-  try { base = new URL(baseUrl); url = new URL(base.pathname.replace(/\/$/, '') + path, base.origin); } catch { return { invalid: 'the connection address is not usable' }; }
+  try { base = new URL(baseUrl); url = new URL(base.pathname.replace(/\/$/, '') + path, base.origin); } catch { return { invalid: 'the connection address is not usable', code: 'address' }; }
   const local = base.hostname === 'localhost' || base.hostname === '127.0.0.1';
-  if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) return { invalid: 'the connection address is not https' };
-  if (url.origin !== base.origin || base.username || base.password || !path.startsWith('/')) return { invalid: 'the verb leaves its connection' };
+  if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) return { invalid: 'the connection address is not https', code: 'address' };
+  // The address asked for is exactly the one written: nothing was normalized away, and it is still this connection's.
+  if (url.origin !== base.origin || base.username || base.password || url.pathname !== base.pathname.replace(/\/$/, '') + path) return { invalid: 'the verb leaves its connection', code: 'leaves-connection' };
   for (const key of Object.keys(groups.query)) if (Object.hasOwn(input, key)) url.searchParams.set(key, String(input[key]));
   const sent = Object.fromEntries(Object.keys(groups.body).filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
   return { url, ...(Object.keys(sent).length && { body: JSON.stringify(sent) }) };
@@ -94,9 +103,9 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
   };
   const decide = (work: NonNullable<ReturnType<typeof body>>, call: Call) => {
     const binding = serviceAskers(db, work.job);
-    if (!binding.bound) return { askers: [] as ServiceAsker[], refusal: refusalWords(call, { reason: 'unbound' }) };
+    if (!binding.bound) return { askers: [] as ServiceAsker[], reason: 'unbound', refusal: refusalWords(call, { reason: 'unbound' }) };
     const reach = serviceReach(db, { agent: work.job.agent, connection: call.connection, verb: call.verb, askers: binding.askers, fixed: call.fixed });
-    return reach.allowed ? { askers: binding.askers, reach } : { askers: binding.askers, refusal: refusalWords(call, reach) };
+    return reach.allowed ? { askers: binding.askers, reach } : { askers: binding.askers, reason: reach.reason, refusal: refusalWords(call, reach) };
   };
   /** What this job may call now: each verb the agent holds that lies within the reach of everyone it acts for,
    * with the fixed parts it may be called for. Asked again whenever the job wants to know; nothing is promised. */
@@ -124,20 +133,29 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
       const work = body(viewer);
       if (!work) throw new OperationError('denied', 'Current conversation body required');
       const use = randomUUID(), decided = decide(work, call);
-      const record = (outcome: typeof serviceUses.$inferInsert.outcome, refusal?: string, grantId?: string) => db.insert(serviceUses).values({ id: use, at: now(),
-        agent: work.job.agent, job: work.job.id, conversation: work.job.conversation, connection: call.connection, verb: call.verb, grantId, askers: decided.askers, outcome, refusal }).run();
-      const refuse = (words: string, reason: string, grantId?: string): Prepared => { record('refused', reason, grantId); return { result: { refusal: words } }; };
-      if (!decided.reach) return refuse(decided.refusal, decided.refusal);
+      const record = (outcome: typeof serviceUses.$inferInsert.outcome, refusal?: string, grantId?: string, askers = decided.askers) => db.insert(serviceUses).values({ id: use, at: now(),
+        agent: work.job.agent, job: work.job.id, conversation: work.job.conversation, connection: call.connection, verb: call.verb, grantId, askers, outcome, refusal }).run();
+      /** `reason` is kept in the audit, so it is one of loom's own words and never the caller's. */
+      const refuse = (words: string, reason: string, grantId?: string, askers = decided.askers): Prepared => { record('refused', reason, grantId, askers); return { result: { refusal: words } }; };
+      if (!decided.reach) return refuse(decided.refusal, decided.reason);
       const { grant, fixed } = decided.reach;
-      const connection = db.select().from(serviceConnections).where(eq(serviceConnections.id, call.connection)).get()!;
-      const shape = db.select({ shape: serviceVerbs.shape, writes: serviceVerbs.writes }).from(serviceVerbs)
-        .where(and(eq(serviceVerbs.connection, call.connection), eq(serviceVerbs.name, call.verb))).get()!;
+      const approved = () => ({ connection: db.select().from(serviceConnections).where(eq(serviceConnections.id, call.connection)).get(),
+        verb: db.select({ shape: serviceVerbs.shape, writes: serviceVerbs.writes }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, call.connection), eq(serviceVerbs.name, call.verb))).get() });
+      const read = approved(), connection = read.connection!, shape = read.verb!;
       const what = `${call.verb} on ${call.connection}`;
       if (connection.kind !== 'http' || shape.shape.kind !== 'http' || !connection.baseUrl) return refuse(`Refused ${what}: loom runs HTTP verbs only so far.`, 'not http', grant);
       if (shape.shape.askerEmail) return refuse(`Refused ${what}: verbs about the asker's own account are not built yet.`, 'asker email', grant);
-      if (!shape.writes && shape.shape.method !== 'GET') return refuse(`Refused ${what}: the verb is approved as a read and does not use GET.`, 'read that writes', grant);
+      // Loom cannot yet name a guest who is present and has written nothing to the job (shared-service-askers.ts).
+      // The owner accepted that for reads (2026-12-02). Nothing is written on a binding that may be short a person.
+      if (shape.writes || shape.shape.method !== 'GET') return refuse(`Refused ${what}: loom makes reading calls only so far.`, 'writes', grant);
+      // Where the one asker has linked their own account, the service must judge them by it (rule 1). Until loom
+      // can call with a linked account, such a call is refused: the shared credential must not stand in for it.
+      const [only, ...others] = decided.askers;
+      if (!others.length && only.kind !== 'loom' && db.select({ connection: serviceLinks.connection }).from(serviceLinks).where(and(eq(serviceLinks.connection, call.connection),
+        eq(serviceLinks.personKind, only.kind), eq(serviceLinks.person, only.id))).get())
+        return refuse(`Refused ${what}: the asker has linked their own account, and loom cannot call with a linked account yet.`, 'linked account', grant);
       const request = serviceRequest(connection.baseUrl, shape.shape, fixed, call.input ?? {});
-      if ('invalid' in request) return refuse(`Refused ${what}: ${request.invalid}.`, request.invalid, grant);
+      if ('invalid' in request) return refuse(`Refused ${what}: ${request.invalid}.`, request.code, grant);
       const secrets: Record<string, string> = Object.create(null);
       try { for (const [alias, key] of Object.entries(connection.secrets)) secrets[alias] = await secret(key); }
       catch { return refuse(`Refused ${what}: its credential is unavailable. An owner can set it.`, 'credential unavailable', grant); }
@@ -147,9 +165,12 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
         headers[header] = template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_whole, alias: string) => { if (!Object.hasOwn(secrets, alias)) unknown = true; return secrets[alias] ?? ''; });
         if (unknown) return refuse(`Refused ${what}: the verb names a credential its connection does not hold.`, 'unknown alias', grant);
       }
-      // The people and the grant are read again after the credential: either may have changed while it was fetched.
-      const again = decide(work, call);
-      if (!again.reach || again.reach.grant !== grant || JSON.stringify(again.askers) !== JSON.stringify(decided.askers)) return refuse(again.refusal ?? `Refused ${what}: who this job acts for changed. Ask again.`, 'changed', grant);
+      // Everything is read again after the credential, which was awaited: the job may have ended or lost its body,
+      // the people may have changed, and the grant or the verb may now say something else under the same name.
+      const still = body(viewer), again = still && still.job.id === work.job.id ? decide(still, call) : undefined;
+      if (!again?.reach || again.reach.grant !== grant || fixedKey(again.reach.fixed) !== fixedKey(fixed) || JSON.stringify(again.askers) !== JSON.stringify(decided.askers)
+        || JSON.stringify(approved()) !== JSON.stringify(read))
+        return refuse(again && !again.reach ? again.refusal : `Refused ${what}: the job, the people it acts for or the approval changed while loom was preparing the call. Ask again.`, 'changed', grant, again?.askers ?? decided.askers);
       record('authorized', undefined, grant);
       const finish = (outcome: 'ran' | 'failed', result: z.infer<typeof answer>): Prepared => {
         db.update(serviceUses).set({ outcome }).where(and(eq(serviceUses.id, use), eq(serviceUses.outcome, 'authorized'))).run();

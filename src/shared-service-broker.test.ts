@@ -26,11 +26,11 @@ async function fixture(answer: () => Response = () => Response.json({ stations: 
   ]).run();
   db.insert(s.serviceGrants).values({ id: 'g-alice', connection: 'pond-read', verb: null, agent: 'art', toKind: 'member', member: 'alice', fixed: { deployment: 'et-livonia' }, ...approved }).run();
   const job = db.select().from(s.jobs).get()!;
-  let held: string | undefined = token;
+  let held: string | undefined = token, bound = true, reading = () => {};
   const registered = new Map<string, Parameters<Operations['register']>[0]>();
   registerServiceCalls({ register: (operation: Parameters<Operations['register']>[0]) => { registered.set(operation.name, operation); } } as unknown as Operations,
-    db, () => at, (() => ({ job, cv: { id: job.conversation } })) as never, {
-      source: { read: async () => { if (!held) throw Error('gone'); return new TextEncoder().encode(held); } },
+    db, () => at, (() => bound ? { job, cv: { id: job.conversation } } : undefined) as never, {
+      source: { read: async () => { reading(); if (!held) throw Error('gone'); return new TextEncoder().encode(held); } },
       request: (async (url: URL, init: RequestInit) => { sent.push({ url: String(url), method: init.method, headers: init.headers as Record<string, string>, body: init.body }); return answer(); }) as never,
     });
   const operation = registered.get('service.call')!;
@@ -39,7 +39,7 @@ async function fixture(answer: () => Response = () => Response.json({ stations: 
     return operation.run({} as never, input as never, prepared) as { refusal?: string; status?: number; body?: string };
   };
   const uses = () => db.select().from(s.serviceUses).all().map(({ id: _id, ...row }) => row);
-  return { db, job, sent, call, uses, drop: () => { held = undefined; } };
+  return { db, job, sent, call, uses, drop: () => { held = undefined; }, whileReading: (fn: () => void) => { reading = fn; }, unbind: () => { bound = false; } };
 }
 
 it('makes the approved request itself, with the grant\'s fixed part and the credential, and keeps one audit row with no argument or answer', async () => {
@@ -62,14 +62,21 @@ it('refuses before any request, in words that say what was asked and why, and re
   expect(await said({ input: { station: 'S1', token: 'x' } })).toMatch(/"token" is not an input/);
   expect(await said({ input: { station: 7 } })).toMatch(/"station" must be a string/);
   expect(await said({ input: {} })).toMatch(/"station" is required/);
-  expect(await said({ input: { station: '..' } })).toMatch(/the path needs "station"/);
-  // A verb approved as a read is never sent with another method.
-  expect(await said({ verb: 'purge' })).toMatch(/approved as a read/);
+  expect(await said({ input: { station: '..' } })).toMatch(/the path is not usable/);
+  expect(await said({ input: { station: '\ud800' } })).toMatch(/"station" must be a string/);
+  // Nothing is written yet, whatever the verb's card says.
+  expect(await said({ verb: 'purge' })).toMatch(/reading calls only/);
+  // Where the one asker has linked their own account, the shared credential does not stand in for it.
+  f.db.insert(s.serviceLinks).values({ id: 'l1', connection: 'pond-read', personKind: 'member', person: 'alice', secret: 'alice-pond', scopes: [], linkedAt: at }).run();
+  expect(await said({ input: { station: 'S1' } })).toMatch(/linked their own account/);
+  f.db.delete(s.serviceLinks).run();
   f.db.update(s.serviceGrants).set({ revokedAt: at }).run();
   expect(await said({ input: { station: 'S1' } })).toMatch(/no owner has granted this agent that verb/);
   expect(f.sent).toEqual([]);
-  expect(f.uses().map(row => row.outcome)).toEqual(Array(8).fill('refused'));
+  expect(f.uses().map(row => row.outcome)).toEqual(Array(10).fill('refused'));
   expect(f.uses().every(row => row.refusal && row.askers.length === 1)).toBe(true);
+  // The audit keeps loom's own word for the reason, never the caller's text.
+  expect(f.uses().map(row => row.refusal)).toEqual(['verb', 'fixed-input', 'unknown-input', 'input-type', 'missing-input', 'path', 'input-type', 'writes', 'linked account', 'agent']);
 });
 
 it('withholds a call it cannot credential, an answer that carries the credential, and one too long to read', async () => {
@@ -86,11 +93,31 @@ it('withholds a call it cannot credential, an answer that carries the credential
   expect(down.sent).toHaveLength(1);
 });
 
+it('sends nothing when the job, the grant or the verb changed while the credential was read', async () => {
+  const call = { connection: 'pond-read', verb: 'station', input: { station: 'S1' } };
+  // The same grant now fixes another deployment: the request built for the old one is not sent.
+  const moved = await fixture();
+  moved.whileReading(() => { moved.db.update(s.serviceGrants).set({ fixed: { deployment: 'boyle' } }).run(); });
+  expect((await moved.call(call)).refusal).toMatch(/changed while loom was preparing/);
+  const ended = await fixture();
+  ended.whileReading(() => ended.unbind());
+  expect((await ended.call(call)).refusal).toMatch(/changed while loom was preparing/);
+  const reshaped = await fixture();
+  reshaped.whileReading(() => { reshaped.db.update(s.serviceVerbs).set({ shape: { kind: 'http', method: 'GET', path: '/elsewhere/{deployment}/{station}', params: { station: { type: 'string', description: '' } } } }).where(eq(s.serviceVerbs.name, 'station')).run(); });
+  expect((await reshaped.call(call)).refusal).toMatch(/changed while loom was preparing/);
+  for (const f of [moved, ended, reshaped]) { expect(f.sent).toEqual([]); expect(f.uses().map(row => [row.outcome, row.refusal])).toEqual([['refused', 'changed']]); }
+});
+
 it('builds no request that leaves its connection or leaves a fixed part unused', () => {
   const shape = { kind: 'http' as const, method: 'GET' as const, path: '/status' };
-  expect(serviceRequest('https://pond.example', shape, { deployment: 'et-livonia' }, {})).toEqual({ invalid: 'the grant fixes "deployment", which this verb does not use' });
-  expect(serviceRequest('http://pond.example', shape, {}, {})).toEqual({ invalid: 'the connection address is not https' });
-  expect(serviceRequest('https://pond.example', { ...shape, path: '//evil.example/x' }, {}, {})).toEqual({ invalid: 'the verb leaves its connection' });
+  expect(serviceRequest('https://pond.example', shape, { deployment: 'et-livonia' }, {})).toEqual({ invalid: 'the grant fixes "deployment", which this verb does not use', code: 'unused-fixed' });
+  expect(serviceRequest('http://pond.example', shape, {}, {})).toEqual({ invalid: 'the connection address is not https', code: 'address' });
+  expect(serviceRequest('https://pond.example', { ...shape, path: '//evil.example/x' }, {}, {})).toMatchObject({ code: 'leaves-connection' });
+  // Text beside a part cannot finish a dot segment, which the address would normalize into dropping the fixed part before it.
+  const beside = { ...shape, path: '/deployments/{deployment}/.{part}/status', params: { part: { type: 'string' as const, description: '' } } };
+  expect(serviceRequest('https://pond.example', beside, { deployment: 'et-livonia' }, { part: '.' })).toMatchObject({ code: 'path' });
+  expect(serviceRequest('https://pond.example', beside, { deployment: 'et-livonia' }, { part: 'x' })).toMatchObject({ url: new URL('https://pond.example/deployments/et-livonia/.x/status') });
+  expect(serviceRequest('https://pond.example', { ...shape, path: '/deployments/{deployment}/%2e%2e/status' }, { deployment: 'et-livonia' }, {})).toMatchObject({ code: 'path' });
   expect(serviceRequest('https://pond.example/base/', { ...shape, method: 'POST', body: { note: { type: 'string', description: '' } } }, {}, { note: 'hi' }))
     .toEqual({ url: new URL('https://pond.example/base/status'), body: '{"note":"hi"}' });
 });
