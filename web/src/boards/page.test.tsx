@@ -883,6 +883,12 @@ describe('the map (docs/specs/boards.md, "The map")', () => {
     await feed({ boards: [a, { ...old, closed: true }, dig('b-3', 'b-1', [question()])] });
     expect(shownId()).toBe('b-3');
   });
+  it('a stack of two that replaces the dig the page is on takes the page to its top, not its first floor', async () => {
+    const a = board('b-1', [lanes({ big: true })]), old = dig('b-2', 'b-1', [ticket({ big: true })]);
+    await draw([a, old], { path: '/app/b/b-2' });
+    await feed({ boards: [a, { ...old, closed: true }, dig('b-3', 'b-1', [question()]), dig('b-4', 'b-3', [question()])] });
+    expect(shownId()).toBe('b-4');
+  });
   it('a dig closed under the page lands on its parent', async () => {
     const a = board('b-1', [lanes({ big: true })]), up = dig('b-2', 'b-1', [ticket({ big: true })]), top = dig('b-3', 'b-2', [question()]);
     await draw([a, up, top], { path: '/app/b/b-3' });

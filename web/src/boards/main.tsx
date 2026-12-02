@@ -256,8 +256,11 @@ export function Page({ member, thread, agent, at, exists = false }: { member: st
     const here = all.find((b) => b.id === now);
     if (here?.closed && prev.get(here.id) === false) {
       const land = landingFor(all.map((b) => ({ ...b, parent: b.parent ?? null, mark: markOf(b.mark) })), here.id);
-      const dug = land && fresh.filter((b) => b.parent === land.id).at(-1);
-      return want(dug?.id ?? land?.id ?? '');
+      // A reopened stack comes back whole (A → B → C), so the page climbs every floor that joined above the
+      // landing, to the dig that was reopened, and does not stop on the first.
+      let top = land?.id;
+      for (let dig = top && fresh.filter((b) => b.parent === top).at(-1); dig; dig = fresh.filter((b) => b.parent === top).at(-1)) top = dig.id;
+      return want(top ?? '');
     }
     const line = fresh.filter((b) => !b.parent).at(-1);
     if (line) return want(line.id);
