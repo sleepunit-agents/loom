@@ -81,6 +81,10 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
     else for (const row of same) db.update(serviceGrants).set({ revokedAt: now() }).where(eq(serviceGrants.id, row.id)).run();
   } };
 }
+/** A merged project's grants follow it to the project that survives (shared-projects.ts). */
+export function moveProjectGrants(db: DataDatabase, from: string, into: string) {
+  db.update(serviceGrants).set({ project: into }).where(and(eq(serviceGrants.toKind, 'project'), eq(serviceGrants.project, from))).run();
+}
 export const serviceBefore = (db: DataDatabase, value: Change) => rows(db, value, '', () => '').state;
 /** Why Allow would refuse this card, read without changing anything. */
 export function serviceRefusal(value: Change, state: ReturnType<typeof serviceBefore>): string | undefined {

@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { GraphQLObjectType, GraphQLString, GraphQLList, type GraphQLFieldConfigMap } from 'graphql/index.js';
 import type { Viewer } from './policy.js';
 import type { DataDatabase } from './core/data/database.js';
-import { tasks, conversations, inbox, approvals, triggers, jobs, changes, agentKitProjects, projects, projectMembers, projectAgents, projectRepositories, members, agents, serviceGrants } from './core/data/schema.js';
+import { tasks, conversations, inbox, approvals, triggers, jobs, changes, agentKitProjects, projects, projectMembers, projectAgents, projectRepositories, members, agents } from './core/data/schema.js';
+import { moveProjectGrants } from './shared-service-cards.js';
 import { OperationError, type Operations } from './core/operations/index.js';
 import { householdOwner } from './shared-sharing.js';
 import { householdId, projectId } from './slug.js';
@@ -41,7 +42,7 @@ export const projectLabelled:Readonly<Record<string,(db:DataDatabase,from:string
  // approves the surviving project's people for it, and is not asked for each grant again. Outside identities
  // do not move, so a guest of the removed project is placed on the other before the grant reaches them.
  service_grants(db,from,into){
-  db.update(serviceGrants).set({project:into}).where(and(eq(serviceGrants.toKind,'project'),eq(serviceGrants.project,from))).run();
+  moveProjectGrants(db,from,into);
  },
  // A direction applies only to the project named by the member.
  // The move itself writes a checkpoint. Earlier checkpoints keep their project.
