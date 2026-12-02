@@ -76,7 +76,7 @@ import {approvalRuleInput,type approvalRulesService} from './apps/approval-rules
 import {agentBodyPolicyInput,readAgentBodyPolicy,saveAgentBodyPolicy} from './shared-agent-body-policy.js';
 import {placeScheduleAsk,placeScheduleCard,placeScheduleRefusal,placeScheduleWords,type PlaceScheduleAsk} from './shared-place-triggers.js';
 import {triggers as triggerRows} from './core/data/schema.js';
-import {applyServiceChange,serviceBefore,serviceCardName,serviceChange,serviceChanges,serviceQuestion,serviceRefusal,serviceReview} from './shared-service-cards.js';
+import {applyServiceChange,projectServiceGrants,serviceBefore,serviceCardName,serviceChange,serviceChanges,serviceQuestion,serviceRefusal,serviceReview} from './shared-service-cards.js';
 import {applyKitChange,kitBefore,kitCardName,kitReview,kitQuestion,kitRefusal,kitChange,kitChanges,projectKitDefinitions,type KitRefusal} from './shared-kit-cards.js';
 import {outsideShort,bridgeDisconnectTitle,bridgePersonTitle,colleagueTitle,outsideProjectTitle,outsideKitGrantTitle,type InboxCardNames,outsideCardName,proposalCard,factLines,storedProposal,clipProposalText,clipWithCount,type CardContext,type CardNames} from './proposal-words.js';
 import {validateBoxSettings,validateMachineReader} from './shared-box-settings.js';
@@ -399,12 +399,12 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   const project=isState(value)?value.input.project:
    (value.change==='restore'||value.change==='remove')&&value.input.of==='project'?value.input.id:undefined;
   if(!project)return;
-  const kits=projectKitDefinitions(db,project);
-  if(!kits.length)return;
+  const kits=projectKitDefinitions(db,project),services=projectServiceGrants(db,project);
+  if(!kits.length&&!services.length)return;
   const outside=projectOutsidePeople;
   return {projectKitAccess:{project,roster:projects.describe(project),kits,outside:
    db.select({platform:outside.platform,workspace:outside.workspace,user:outside.user}).from(outside)
-    .where(eq(outside.project,project)).orderBy(asc(outside.platform),asc(outside.workspace),asc(outside.user)).all()}};
+    .where(eq(outside.project,project)).orderBy(asc(outside.platform),asc(outside.workspace),asc(outside.user)).all(),...(services.length&&{services})}};
  };
  const seal=(value:Proposal,nonce:string,was:unknown)=>{
   const access=accessEffects(value);
@@ -493,7 +493,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   const kitProject=value.change==='project'?value.input.id
    :value.change==='projectRevive'?value.input.project
    :value.change==='restore'&&value.input.of==='project'?value.input.id:undefined;
-  if(kitProject && db.select({kit:agentKitProjects.kit}).from(agentKitProjects).where(eq(agentKitProjects.project,kitProject)).get())return card;
+  if(kitProject && (db.select({kit:agentKitProjects.kit}).from(agentKitProjects).where(eq(agentKitProjects.project,kitProject)).get()||projectServiceGrants(db,kitProject).length))return card;
   const rule=lastApprovalAnswer(db,card.agent,card.kind,card.target)?.event==='deny'?undefined:rules.resolve({kind:card.kind,target:card.target,project:card.project,actingFor:card.actingFor});
   if(!rule||rule.tier==='ask')return card;
   // When the change cannot be made on the rule's word (its owner may not make it, or it cannot be made at
@@ -651,9 +651,9 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
      const where=threadOf(ctx.viewer);
      // Provenance is set here from the authenticated caller, never taken from input. A card an owner files
      // is about the agent it names, and is recorded as asked by that owner.
-     // A project outside-person card is household-wide. Attribute an owner-filed card to
+     // A project outside-person card is household-wide, and so is a service connection. Attribute an owner-filed card to
      // the configured default agent, or the first live agent if the default is unavailable.
-     const cardAgent=(raw.change==='projectOutsidePerson'||raw.change==='modelRanking')&&ctx.viewer.kind==='member'
+     const cardAgent=(raw.change==='projectOutsidePerson'||raw.change==='modelRanking'||raw.change==='serviceConnection')&&ctx.viewer.kind==='member'
       ?db.select({id:agents.id}).from(agents).where(isNull(agents.removedAt)).orderBy(desc(eq(agents.id,householdSettings(db).defaultAgent??'')),asc(agents.position),asc(agents.id)).get()?.id
       :'agent' in raw.input?raw.input.agent:undefined;
      if(ctx.viewer.kind==='member'&&!cardAgent)throw new OperationError('invalid','Choose a live agent for this card');

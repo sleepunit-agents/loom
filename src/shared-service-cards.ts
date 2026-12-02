@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { DataDatabase } from './core/data/database.js';
 import { projectState } from './core/data/project-in-use.js';
-import { agents, members, serviceConnections, serviceGrants, serviceVerbs, type ServiceVerbShape } from './core/data/schema.js';
+import { agents, members, projectMembers, projectOutsidePeople, serviceConnections, serviceGrants, serviceVerbs, type ServiceVerbShape } from './core/data/schema.js';
 import { OperationError } from './core/operations/index.js';
 import { secretHasValue } from './pieces/secrets/presence.js';
 import { verbHeaders, verbInputs } from './proposal-words.js';
@@ -71,13 +71,22 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
     } };
   }
   const { connection, verb: name, agent, to, fixed: held, grant } = value.input, columns = toColumns(to);
-  const current = db.select({ state: serviceConnections.state }).from(serviceConnections).where(eq(serviceConnections.id, connection)).get();
+  const current = db.select({ state: serviceConnections.state, baseUrl: serviceConnections.baseUrl, secrets: serviceConnections.secrets }).from(serviceConnections).where(eq(serviceConnections.id, connection)).get();
+  // What the grant would hand over is sealed with the card: the address, the credentials and every verb it covers,
+  // so a verb changed while the card waits is reviewed again before Allow.
+  const covers = db.select({ name: serviceVerbs.name, description: serviceVerbs.description, writes: serviceVerbs.writes, shape: serviceVerbs.shape }).from(serviceVerbs)
+    .where(eq(serviceVerbs.connection, connection)).orderBy(asc(serviceVerbs.name)).all().filter(row => name === null || row.name === name);
   const known = name === null || !!db.select({ name: serviceVerbs.name }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, name))).get();
   const same = db.select().from(serviceGrants).where(and(eq(serviceGrants.connection, connection), eq(serviceGrants.agent, agent), isNull(serviceGrants.revokedAt))).all()
     .filter(row => row.verb === name && row.toKind === columns.toKind && fixedKey(row.fixed) === fixedKey(held)
       && ('project' in to ? row.project === to.project : 'member' in to ? row.member === to.member : row.platform === to.platform && row.workspace === to.workspace && row.user === to.user));
   const state = { agentLive: live(db, agents, agent), connection: current?.state ?? null, verb: known, on: same.length > 0,
-    ...('project' in to ? { project: projectState(db, to.project) ?? null } : 'member' in to ? { memberLive: live(db, members, to.member) } : { known: knownOutside(db, to, agent), linked: link(db, to) }) };
+    ...(grant && { calls: current ? { baseUrl: current.baseUrl, secrets: current.secrets } : null, covers }),
+    // As a kit grant does: everyone the project would bring within reach is sealed with the card.
+    ...('project' in to ? { project: projectState(db, to.project) ?? null,
+      members: db.select({ member: projectMembers.member }).from(projectMembers).where(eq(projectMembers.project, to.project)).orderBy(asc(projectMembers.member)).all(),
+      outside: db.select().from(projectOutsidePeople).where(eq(projectOutsidePeople.project, to.project))
+        .orderBy(asc(projectOutsidePeople.platform), asc(projectOutsidePeople.workspace), asc(projectOutsidePeople.user)).all() } : 'member' in to ? { memberLive: live(db, members, to.member) } : { known: knownOutside(db, to, agent), linked: link(db, to) }) };
   return { state, apply() {
     if (grant) db.insert(serviceGrants).values({ id: randomUUID(), connection, verb: name, agent, ...columns, fixed: held, approvedBy: by, approvedAt: now() }).run();
     else for (const row of same) db.update(serviceGrants).set({ revokedAt: now() }).where(eq(serviceGrants.id, row.id)).run();
@@ -87,6 +96,10 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
 export function moveProjectGrants(db: DataDatabase, from: string, into: string) {
   db.update(serviceGrants).set({ project: into }).where(and(eq(serviceGrants.toKind, 'project'), eq(serviceGrants.project, from))).run();
 }
+/** The live service grants a project holds: whoever joins the project comes within their reach. */
+export const projectServiceGrants = (db: DataDatabase, project: string) => db.select({ agent: serviceGrants.agent, connection: serviceGrants.connection, verb: serviceGrants.verb, fixed: serviceGrants.fixed })
+  .from(serviceGrants).where(and(eq(serviceGrants.toKind, 'project'), eq(serviceGrants.project, project), isNull(serviceGrants.revokedAt)))
+  .orderBy(asc(serviceGrants.agent), asc(serviceGrants.connection), asc(serviceGrants.verb)).all();
 export const serviceBefore = (db: DataDatabase, value: Change) => rows(db, value, '', () => '').state;
 /** Why Allow would refuse this card, read without changing anything. */
 export function serviceRefusal(value: Change, state: ReturnType<typeof serviceBefore>): string | undefined {
@@ -123,6 +136,9 @@ export function serviceReview(value: Change, before: unknown): string {
   const lines = [serviceQuestion(value) + '.'];
   if (value.change === 'serviceGrant') {
     lines.push(value.input.grant ? 'Whoever is within that reach may have ' + value.input.agent + ' call it for them, and nobody else.' : 'Calls under it are refused from the next one.');
+    const held = before as { calls?: { baseUrl: string | null } | null; covers?: { name: string; writes: boolean; shape: ServiceVerbShape }[] };
+    if (value.input.grant && held.calls) lines.push('Calls go to ' + held.calls.baseUrl + '.');
+    for (const row of value.input.grant ? held.covers ?? [] : []) if (row.shape.kind === 'http') lines.push(row.name + ': ' + row.shape.method + ' ' + row.shape.path + (row.writes ? ', writes' : ', reads') + '.');
     return lines.join('\n');
   }
   const was = before as ReturnType<typeof serviceBefore> & { verbs?: { name: string }[]; grants?: number };

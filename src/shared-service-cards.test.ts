@@ -5,9 +5,11 @@ import { eq } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 import { FakeClock } from './core/clock.js';
 import { createDataSchema } from './core/data/database.js';
-import { agentPeople, agents, approvals, members, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs, tokens } from './core/data/schema.js';
+import { agentPeople, agents, approvals, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs, tokens } from './core/data/schema.js';
 import { sharedRoot } from './shared-root.js';
 import { serviceReach } from './shared-service-reach.js';
+import { projectServiceGrants } from './shared-service-cards.js';
+import { readFileSync } from 'node:fs';
 
 const clean: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of clean.splice(0).reverse()) await close(); });
@@ -104,4 +106,37 @@ it('changes a verb only by a new card, and tells the owner why a card cannot be 
   // Retired, every verb on it is refused from the next call.
   expect((await f.allow(await f.propose('serviceConnection', { id: 'pond-read', define: null }))).ok).toBe(true);
   expect(f.reach()).toEqual({ allowed: false, reason: 'connection' });
+});
+
+it('lets an owner file a connection card, and asks again when what a waiting grant covers has changed', async () => {
+  const f = fixture();
+  // An owner sets a connection up themselves: the card is filed and theirs to allow.
+  const own = (await f.call('household/propose', { change: 'serviceConnection', input: pondRead, why: 'Fixture' }, 'sam')).value!.id;
+  expect((await f.allow(own)).ok).toBe(true);
+  const input = { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true };
+  const grant = await f.propose('serviceGrant', input);
+  expect((await f.call('household/proposal', { id: grant }, 'sam')).value!.summary).toContain('status: GET /deployments/{deployment}/status, reads.');
+  // The verb is changed while the grant waits: the grant is not allowed on the old reading.
+  const moved = { ...pondRead, define: { ...pondRead.define, verbs: { ...pondRead.define.verbs, status: { ...pondRead.define.verbs.status, path: '/everything/{deployment}' } } } };
+  expect((await f.allow(await f.propose('serviceConnection', moved))).ok).toBe(true);
+  expect(await f.allow(grant)).toMatchObject({ ok: false, message: 'This has changed since the card was filed. Open the updated card to review it.' });
+  expect(f.reach()).toEqual({ allowed: false, reason: 'agent' });
+  // So is a grant whose project gained a person while it waited.
+  expect((await f.call('approvals/answer', { id: grant, answer: 'deny' }, 'sam')).ok).toBe(true);
+  const second = await f.propose('serviceGrant', input);
+  f.db.insert(projectMembers).values({ project: 'et-livonia', member: 'lee' }).run();
+  expect((await f.allow(second)).ok).not.toBe(true);
+  // A denied card leaves nothing callable.
+  expect((await f.call('approvals/answer', { id: second, answer: 'deny' }, 'sam')).ok).toBe(true);
+  expect(f.reach()).toEqual({ allowed: false, reason: 'agent' });
+});
+
+it('asks an owner before a project that holds a service grant gains a person, whatever standing rule there is', async () => {
+  const f = fixture();
+  expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
+  expect((await f.allow(await f.propose('serviceGrant', { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true }))).ok).toBe(true);
+  expect(projectServiceGrants(f.db, 'et-livonia')).toEqual([{ agent: 'art', connection: 'pond-read', verb: 'status', fixed: { deployment: 'et-livonia' } }]);
+  expect(projectServiceGrants(f.db, 'elsewhere')).toEqual([]);
+  const source = readFileSync(new URL('./shared-household-proposals.ts', import.meta.url), 'utf8');
+  expect(source).toContain('||projectServiceGrants(db,kitProject).length))return card;');
 });
