@@ -142,6 +142,12 @@ function shownItems<T>(items: T[], label: string, describe: (item: T, index: num
   if (items.length > ITEM_LIMIT) shown.push({ label, value: 'and ' + (items.length - ITEM_LIMIT) + ' more' });
   return shown;
 }
+/** Every input a verb takes, as the owner reads it: where it goes, its type, and whether it may be left out. */
+export const verbInputs = (shape: { params?: unknown; query?: unknown; body?: unknown }) => (['params', 'query', 'body'] as const).flatMap(group =>
+  Object.entries((shape[group] ?? {}) as Record<string, { type?: string; optional?: boolean }>).map(([key, value]) =>
+    key + ' (' + (group === 'params' ? 'path' : group) + ', ' + String(value.type) + (value.optional ? ', optional' : '') + ')'));
+/** Each header a verb sends, with the credential's alias where it goes and never its value. */
+export const verbHeaders = (shape: { headers?: unknown }) => Object.entries((shape.headers ?? {}) as Record<string, string>).map(([header, template]) => header + ': ' + template);
 const NOTHING = 'Nothing would change: it is already like this.';
 
 /** Field by field: with an owner's reading of what is there, only what differs, as before and after. */
@@ -231,8 +237,9 @@ function tell(change: string, input: Rec, context: CardContext): Told | undefine
         ...(secrets.length ? shownItems(secrets, 'Credentials loom adds', ([alias, secret]) => [{ label: 'Credential loom adds', value: clipWithCount(str(secret) + ' as ' + alias, FACT_LIMIT) }])
           : [{ label: 'Credentials loom adds', value: 'None' }]),
         ...shownItems(verbs, 'Verbs', ([verb, shape]) => {
-          const taken = Object.keys({ ...rec(rec(shape).params), ...rec(rec(shape).query), ...rec(rec(shape).body) });
-          return [{ label: 'Verb', value: clipWithCount(verb + ': ' + str(rec(shape).method) + ' ' + str(rec(shape).path) + (rec(shape).writes ? ', writes' : ', reads') + (taken.length ? ', takes ' + taken.join(', ') : ''), FACT_LIMIT) }];
+          const taken = verbInputs(rec(shape)), sent = verbHeaders(rec(shape));
+          return [{ label: 'Verb', value: clipWithCount(verb + ': ' + str(rec(shape).method) + ' ' + str(rec(shape).path) + (rec(shape).writes ? ', writes' : ', reads'), FACT_LIMIT) },
+            ...taken.map(value => ({ label: 'Takes', value: clipWithCount(value, FACT_LIMIT) })), ...sent.map(value => ({ label: 'Sends', value: clipWithCount(value, FACT_LIMIT) }))];
         })];
       const missing = was ? arr(was.missingSecrets).map(str) : [];
       if (missing.length) facts.push({ label: 'Not set yet', value: clipWithCount(missing.join(', '), FACT_LIMIT) });

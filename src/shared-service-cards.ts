@@ -10,6 +10,7 @@ import { projectState } from './core/data/project-in-use.js';
 import { agents, members, serviceConnections, serviceGrants, serviceVerbs, type ServiceVerbShape } from './core/data/schema.js';
 import { OperationError } from './core/operations/index.js';
 import { secretHasValue } from './pieces/secrets/presence.js';
+import { verbHeaders, verbInputs } from './proposal-words.js';
 import { knownOutside, link, live, recipient } from './shared-kit-cards.js';
 import { fixedKey } from './shared-service-reach.js';
 import { householdId } from './slug.js';
@@ -20,7 +21,8 @@ const inputs = z.record(field, input).refine(value => Object.keys(value).length 
 const verb = z.object({ description: z.string().max(500), writes: z.boolean(), method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
   path: z.string().min(1).max(500).regex(/^\/[^\s?#]*$/), params: inputs.optional(), query: inputs.optional(), body: inputs.optional(),
   headers: z.record(z.string().min(1).max(60).regex(/^[A-Za-z0-9-]+$/), z.string().max(300)).optional() }).strict()
-  .refine(value => value.writes || value.method === 'GET', 'A verb that does not write uses GET');
+  .refine(value => value.writes || value.method === 'GET', 'A verb that does not write uses GET')
+  .refine(value => value.method !== 'GET' || !value.body, 'A GET verb sends no body');
 const fixed = z.record(field, z.string().min(1).max(200)).refine(value => Object.keys(value).length <= 8);
 export const serviceChanges = {
   /** One connection whole: where it calls, which secrets it holds under which alias, and every verb. `null` retires it. */
@@ -129,8 +131,8 @@ export function serviceReview(value: Change, before: unknown): string {
   const held = Object.entries(secrets).map(([alias, name]) => name + ' as ' + alias);
   lines.push('Calls go to ' + baseUrl + '.', held.length ? 'Loom adds these credentials itself: ' + held.join(', ') + '.' : 'It holds no credential.');
   for (const [name, next] of Object.entries(verbs)) {
-    const taken = Object.keys({ ...next.params, ...next.query, ...next.body });
-    lines.push(name + ': ' + next.method + ' ' + next.path + (next.writes ? ', writes' : ', reads') + (taken.length ? ', takes ' + taken.join(', ') : '') + '.');
+    const taken = verbInputs(next), sent = verbHeaders(next);
+    lines.push(name + ': ' + next.method + ' ' + next.path + (next.writes ? ', writes' : ', reads') + (taken.length ? ', takes ' + taken.join(', ') : '') + (sent.length ? ', sends ' + sent.join('; ') : '') + '.');
   }
   const dropped = (was.verbs ?? []).map(row => row.name).filter(name => !Object.hasOwn(verbs, name));
   if (dropped.length) lines.push('Removed, with their grants: ' + dropped.join(', ') + '.');

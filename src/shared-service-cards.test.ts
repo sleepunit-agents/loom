@@ -48,7 +48,8 @@ it('makes nothing callable until an owner allows the card, which shows the exact
   const shown = (await f.call('household/proposal', { id: connection }, 'sam')).value!;
   expect(shown.summary).toContain('Calls go to https://pond.example/api.');
   expect(shown.summary).toContain('Loom adds these credentials itself: pond-read-token as TOKEN.');
-  expect(shown.summary).toContain('station: GET /deployments/{deployment}/stations/{station}, reads, takes station.');
+  expect(shown.summary).toContain('station: GET /deployments/{deployment}/stations/{station}, reads, takes station (path, string).');
+  expect(shown.summary).toContain('status: GET /deployments/{deployment}/status, reads, sends authorization: Bearer {TOKEN}.');
   // An agent's own Allow is no owner's.
   expect((await f.call('approvals/answer', { id: connection, answer: 'allow', confirm: true }, 'art')).ok).not.toBe(true);
   expect((await f.allow(connection)).ok).toBe(true);
@@ -98,6 +99,8 @@ it('changes a verb only by a new card, and tells the owner why a card cannot be 
   await blocked('serviceConnection', { ...moved, define: { ...moved.define, secrets: {} } }, 'verb status names a credential, TOKEN, that the connection does not hold');
   // A read that would not use GET is not a card at all.
   expect((await f.call('household/propose', { change: 'serviceConnection', input: { ...moved, define: { ...moved.define, verbs: { purge: { description: '', writes: false, method: 'DELETE', path: '/x' } } } }, why: 'Fixture' }, 'art')).ok).not.toBe(true);
+  // Nor is a GET that would send a body.
+  expect((await f.call('household/propose', { change: 'serviceConnection', input: { ...moved, define: { ...moved.define, verbs: { look: { description: '', writes: false, method: 'GET', path: '/x', body: { note: { type: 'string', description: '' } } } } } }, why: 'Fixture' }, 'art')).ok).not.toBe(true);
   // Retired, every verb on it is refused from the next call.
   expect((await f.allow(await f.propose('serviceConnection', { id: 'pond-read', define: null }))).ok).toBe(true);
   expect(f.reach()).toEqual({ allowed: false, reason: 'connection' });

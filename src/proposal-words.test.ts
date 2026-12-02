@@ -55,7 +55,7 @@ const kinds: Record<string, Array<[input: unknown, title: string, facts?: string
   browserSignOut: [[{ member: 'lee', device: 'Chrome on Mac' }, 'Sign out Lee’s browser Chrome on Mac']],
   serviceConnection: [
     [{ id: 'pond-read', define: { baseUrl: 'https://pond.example/api', secrets: { TOKEN: 'pond-read-token' }, verbs: { status: { description: 'Status', writes: false, method: 'GET', path: '/deployments/{deployment}/status', query: { hours: { type: 'integer', description: '' } } } } } },
-      'Set up a service connection called pond-read, with 1 verb', ['Calls go to: https://pond.example/api', 'Credential loom adds: pond-read-token as TOKEN', 'Verb: status: GET /deployments/{deployment}/status, reads, takes hours']],
+      'Set up a service connection called pond-read, with 1 verb', ['Calls go to: https://pond.example/api', 'Credential loom adds: pond-read-token as TOKEN', 'Verb: status: GET /deployments/{deployment}/status, reads', 'Takes: hours (query, integer)']],
     [{ id: 'pond-read', define: null }, 'Retire the service connection pond-read'],
   ],
   serviceGrant: [
