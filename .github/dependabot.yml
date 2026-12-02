@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: /
+    # Work lands on next; main only moves at a release. Security updates still open against main.
+    target-branch: next
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -14,11 +16,16 @@ updates:
       # with fastembed@2.1.0's golden vectors (t-1424). Bumping drifts
       # embedding output ~1e-8 from every vector already stored in loom
       # databases — a silent recall-quality regression, not a routine bump.
+      #
+      # This list does not stop a security update: a tar advisory made Dependabot
+      # bump the runtime itself, because onnxruntime-node 1.21.0 depends on tar (#2442).
+      # package.json overrides that tar to loom's own, so a tar fix is only a tar bump.
       - dependency-name: "onnxruntime-node"
       - dependency-name: "onnxruntime-common"
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: next
     schedule:
       interval: monthly
     groups:
