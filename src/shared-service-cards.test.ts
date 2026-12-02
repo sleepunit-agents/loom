@@ -186,6 +186,14 @@ it('reviews again any waiting card whose service access changed underneath it', 
   const grant = { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' } as object, fixed: { deployment: 'et-livonia' }, grant: true };
   expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
   const moved = { ...pondRead, define: { ...pondRead.define, verbs: { ...pondRead.define.verbs, status: { ...pondRead.define.verbs.status, path: '/v2/{deployment}/status' } } } };
+  // The same definition filed again, its inputs written in another order, changes nothing and withdraws nothing.
+  const reordered = { ...pondRead, define: { ...pondRead.define, secrets: { ...pondRead.define.secrets }, verbs: { station: { ...pondRead.define.verbs.station }, status: { headers: pondRead.define.verbs.status.headers, path: pondRead.define.verbs.status.path, method: 'GET', writes: false, description: pondRead.define.verbs.status.description } } } };
+  expect((await f.allow(await f.propose('serviceConnection', reordered))).ok).toBe(true);
+  expect(f.reach()).toMatchObject({ allowed: true });
+  // A change to another verb leaves this verb's grant alone.
+  expect((await f.allow(await f.propose('serviceConnection', { ...pondRead, define: { ...pondRead.define, verbs: { ...pondRead.define.verbs, station: { ...pondRead.define.verbs.station, description: 'One station, newly worded' } } } }))).ok).toBe(true);
+  expect(f.reach()).toMatchObject({ allowed: true });
+  expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
   // A definition change names the grants it withdraws. One recipient's grant is swapped for another's while it waits: the card is stale.
   const change = await f.propose('serviceConnection', moved);
   const facts = ((await f.call('household/proposalPreview', { id: change }, 'sam')).value as unknown as { card: { facts: { label: string; value: string }[] } }).card.facts;
@@ -229,6 +237,20 @@ it('asks an owner, and shows the grants that follow, before an account is placed
   // A grant allowed while that card waits makes it stale.
   expect((await f.allow(await f.propose('serviceGrant', { connection: 'pond-read', verb: 'station', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true }))).ok).toBe(true);
   expect((await f.allow(placed)).message).toContain('changed since');
+  // Nor does a standing rule change whom the agent knows while it holds a grant: the card waits, and says which listed account is within which grant.
+  const policy = ask('bodyPolicy', { agent: 'art', people: [{ ...loren, tier: 2 }], deniedTools: [] });
+  expect(policy).toMatchObject({ state: 'pending' });
+  expect(f.reach()).toMatchObject({ allowed: false });
+  const told = JSON.parse(await exact(policy.id)) as { reachedBy: { user: string; grants: { verb: string }[] }[] };
+  expect(told.reachedBy).toEqual([expect.objectContaining({ user: 'loren', grants: [expect.objectContaining({ verb: 'station' }), expect.objectContaining({ verb: 'status' })] })]);
+  // The account leaves the project's roster while that card waits: what the card said is no longer so, and it is reviewed again.
+  f.db.delete(projectOutsidePeople).run();
+  expect((await f.allow(policy.id)).message).toContain('changed since');
+  // A removed agent with a grant is not brought back by a standing rule either.
+  f.db.insert(agents).values({ id: 'mark', ...visual }).run();
+  f.db.insert(serviceGrants).values({ id: 'g-mark', connection: 'pond-read', verb: 'status', agent: 'mark', toKind: 'member', member: 'sam', fixed: {}, approvedBy: 'sam', approvedAt: at }).run();
+  f.db.update(agents).set({ removedAt: at }).where(eq(agents.id, 'mark')).run();
+  expect(ask('restore', { of: 'agent', id: 'mark' })).toMatchObject({ state: 'pending' });
   // A removed member with a grant of their own is not brought back by a standing rule.
   expect((await f.allow(await f.propose('serviceGrant', { connection: 'pond-read', verb: 'status', agent: 'art', to: { member: 'lee' }, fixed: { deployment: 'et-livonia' }, grant: true }))).ok).toBe(true);
   f.db.update(members).set({ removedAt: at }).where(eq(members.id, 'lee')).run();

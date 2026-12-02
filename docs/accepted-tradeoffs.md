@@ -1898,7 +1898,8 @@ every card against every other:
 - A merge is refused while either project holds a live service grant.
 - A card that adds someone to a project, places an outside account with an agent, changes whom an agent knows,
   or brings a removed member or agent back seals the grants that would follow and shows them in its exact
-  details. No standing rule answers a project roster change, a body policy or a restore while a grant would follow.
+  details. So does unlinking an outside account from a member, which makes a grant to that account serve it again.
+  No standing rule answers a project roster change, a body policy, an unlinking or a restore while a grant would follow.
 
 What is left is accepted: linking an outside account to a member, and making a member an owner, give that person
 the member's or the owner's reach with no grant shown on the card. A linked account is the member and an owner

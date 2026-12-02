@@ -402,7 +402,14 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   if(value.change==='serviceGrant'&&value.input.grant)return {serviceGrant:{verbsCovered:(serviceBefore(db,value) as {covers?:unknown[]}).covers?.length??0}};
   // Whoever an agent is told to know, and whoever comes back, comes within grants already made. Those are sealed
   // with the card and shown in its exact details.
-  if(value.change==='bodyPolicy'){const held=agentServiceGrants(db,value.input.agent);return held.length?{agentServiceGrants:held}:undefined;}
+  if(value.change==='bodyPolicy'){
+   // The agent's grants, and for each account the policy lists the grants it is within: the effect, not only its bound.
+   const held=agentServiceGrants(db,value.input.agent);if(!held.length)return undefined;
+   return {agentServiceGrants:held,reachedBy:value.input.people.map(({platform,workspace,user})=>({platform,workspace,user,
+    grants:outsideServiceGrants(db,{platform,workspace,user}).filter(row=>row.agent===value.input.agent).map(({agent:_agent,calls:_calls,covers:_covers,...row})=>row)}))};
+  }
+  // Unlinking an account from a member makes it an outside account again, and a grant made to it then serves it again.
+  if(value.change==='bridge'&&value.input.action==='removePerson'){const held=outsideServiceGrants(db,value.input);return held.length?{serviceGrantsRevived:held}:undefined;}
   if(value.change==='restore'&&(value.input.of==='agent'||value.input.of==='member')){
    const held=value.input.of==='agent'?agentServiceGrants(db,value.input.id):memberServiceGrants(db,value.input.id);
    return held.length?{serviceGrantsRestored:held}:undefined;
@@ -515,6 +522,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   if(kitProject && (db.select({kit:agentKitProjects.kit}).from(agentKitProjects).where(eq(agentKitProjects.project,kitProject)).get()||projectServiceGrants(db,kitProject).length))return card;
   // No standing rule places an account with an agent, or brings a member or an agent back, while a service grant would follow.
   if(value.change==='bodyPolicy'&&agentServiceGrants(db,value.input.agent).length)return card;
+  if(value.change==='bridge'&&value.input.action==='removePerson'&&outsideServiceGrants(db,value.input).length)return card;
   if(value.change==='restore'&&(value.input.of==='agent'&&agentServiceGrants(db,value.input.id).length||value.input.of==='member'&&memberServiceGrants(db,value.input.id).length))return card;
   const rule=lastApprovalAnswer(db,card.agent,card.kind,card.target)?.event==='deny'?undefined:rules.resolve({kind:card.kind,target:card.target,project:card.project,actingFor:card.actingFor});
   if(!rule||rule.tier==='ask')return card;

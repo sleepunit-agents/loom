@@ -52,6 +52,9 @@ export function serviceQuestion(value: Change): string {
 }
 const shapeOf = (value: z.infer<typeof verb>): ServiceVerbShape => ({ kind: 'http', method: value.method, path: value.path,
   ...(value.params && { params: value.params }), ...(value.query && { query: value.query }), ...(value.body && { body: value.body }), ...(value.headers && { headers: value.headers }) });
+/** One text for one value, whatever order its keys were written in: the same definition filed again changes nothing. */
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, part: unknown) => part && typeof part === 'object' && !Array.isArray(part)
+  ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : part);
 const sortedRecord = (value: Record<string, string>) => Object.keys(value).sort().map(key => [key, value[key]]);
 const toColumns = (to: z.infer<typeof recipient>) => 'project' in to ? { toKind: 'project' as const, project: to.project }
   : 'member' in to ? { toKind: 'member' as const, member: to.member } : { toKind: 'outside' as const, platform: to.platform, workspace: to.workspace, user: to.user };
@@ -67,7 +70,7 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
     // retired connection, a new address or credential, and a verb that is changed or left out each withdraw
     // the grants they touch, and the card names every one. Nobody is re-pointed by a card about something else.
     const whole = !define || !current || current.state !== 'active' || current.baseUrl !== define.baseUrl || JSON.stringify(sortedRecord(current.secrets)) !== JSON.stringify(sortedRecord(define.secrets));
-    const changed = new Set(verbs.filter(row => { const next = define?.verbs[row.name]; return !next || next.writes !== row.writes || JSON.stringify(row.shape) !== JSON.stringify(shapeOf(next)); }).map(row => row.name));
+    const changed = new Set(verbs.filter(row => { const next = define?.verbs[row.name]; return !next || next.writes !== row.writes || next.description !== row.description || canonical(row.shape) !== canonical(shapeOf(next)); }).map(row => row.name));
     const lost = held.filter(row => whole || row.verb === null || changed.has(row.verb));
     const withdraws = lost.map(({ id: _id, connection: _connection, ...row }) => row);
     const state = { connection: current ? { baseUrl: current.baseUrl, secrets: current.secrets, state: current.state } : null,

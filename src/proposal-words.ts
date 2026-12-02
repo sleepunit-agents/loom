@@ -230,7 +230,10 @@ function tell(change: string, input: Rec, context: CardContext): Told | undefine
     }
     case 'serviceConnection': {
       const id = str(input.id), define = input.define === null ? null : rec(input.define), had = was ? rec(was.connection) : {};
-      if (!define) return { title: 'Retire the service connection ' + id, facts: [{ label: 'Connection', value: id }, ...(was ? [{ label: 'Grants on it now', value: str(was.grants) || '0' }] : [])],
+      const grantLine = (row: Rec) => name(row.agent) + ': ' + (row.verb === null ? 'every verb' : str(row.verb)) + ' for '
+        + (row.toKind === 'project' ? 'project ' + str(row.project) : row.toKind === 'member' ? name(row.member) : str(row.platform) + ' user ' + str(row.user));
+      if (!define) return { title: 'Retire the service connection ' + id, facts: [{ label: 'Connection', value: id },
+        ...(was ? arr(was.withdraws).length ? shownItems(arr(was.withdraws).map(rec), 'Grants this withdraws', row => [{ label: 'Grant this withdraws', value: clipWithCount(grantLine(row), FACT_LIMIT) }]) : [{ label: 'Grants this withdraws', value: 'None' }] : [])],
         nothing: false, ifYes: 'Every verb on it is refused from the next call, and its grants are withdrawn.', ifNo: 'The connection stays in use.' };
       const secrets = Object.entries(rec(define.secrets)), verbs = Object.entries(rec(define.verbs));
       const facts: CardFact[] = [{ label: 'Connection', value: id }, { label: 'Calls go to', value: clipWithCount(str(define.baseUrl), FACT_LIMIT) },
@@ -247,8 +250,7 @@ function tell(change: string, input: Rec, context: CardContext): Told | undefine
         const dropped = arr(was.verbs).map(row => str(rec(row).name)).filter(verb => !Object.hasOwn(rec(define.verbs), verb));
         if (dropped.length) facts.push({ label: 'Removed, with their grants', value: clipWithCount(dropped.join(', '), FACT_LIMIT) });
         const granted = arr(was.withdraws).map(rec);
-        facts.push(...(granted.length ? shownItems(granted, 'Grants this withdraws', row => [{ label: 'Grant this withdraws', value: clipWithCount(name(row.agent) + ': ' + (row.verb === null ? 'every verb' : str(row.verb)) + ' for '
-          + (row.toKind === 'project' ? 'project ' + str(row.project) : row.toKind === 'member' ? name(row.member) : str(row.platform) + ' user ' + str(row.user)), FACT_LIMIT) }])
+        facts.push(...(granted.length ? shownItems(granted, 'Grants this withdraws', row => [{ label: 'Grant this withdraws', value: clipWithCount(grantLine(row), FACT_LIMIT) }])
           : [{ label: 'Grants this withdraws', value: 'None' }]));
       }
       const missing = was ? arr(was.missingSecrets).map(str) : [];
