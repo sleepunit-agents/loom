@@ -221,7 +221,7 @@ export function registerBoardOperations(operations: Operations, db: DataDatabase
         // Closing closes every board above it too; reopening puts the whole stack back (the map).
         const moved = name === 'close' ? store.closeUp(board.id, who, now) : store.reopenUp(board.id, who, now);
         for (const one of moved) ctx.changed('boards', one);
-        return { ...result(who, board.id), [name === 'close' ? 'closed' : 'reopened']: moved,
+        return { ...result(who, board.id), [name === 'close' ? 'closedBoards' : 'reopened']: moved,
           ...(name === 'close' ? { landing: store.landing(board.id) } : {}) };
       } }));
 

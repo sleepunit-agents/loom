@@ -90,7 +90,7 @@ describe('closing and reopening', () => {
     const f = await household();
     const a = await f.line('A'), b = (await f.dig(a, 'B')).value.board, c = (await f.dig(b, 'C')).value.board;
     const closed = await f.member('boards.close', { board: b });
-    expect(closed.value.closed).toEqual([b, c]);
+    expect(closed.value.closedBoards).toEqual([b, c]);
     expect([f.isOpen(a), f.isOpen(b), f.isOpen(c)]).toEqual([true, false, false]);
     // Whether the page was on B or on C, it lands on A, the parent of B, the lowest board closed.
     expect(closed.value.landing).toBe(a);
@@ -360,5 +360,14 @@ describe('round 4 of #2441', () => {
     f.db.insert(inbox).values({ id: 'in-fyi', toKind: 'person', to: 'sam', conversation: f.conversation, source: 'handoff', sourceId: 'in-fyi',
       fromKind: 'agent', fromId: 'art', at: f.now(), changedAt: f.now(), state: 'waiting' }).run();
     expect((await listed(f, a)).mark).not.toBe('needs-you');
+  });
+});
+
+describe('round 5 of #2441', () => {
+  it('keeps the agent\'s boolean closed on boards.close and lists the boards closed beside it', async () => {
+    const f = await household();
+    const a = await f.line('A'), b = (await f.dig(a, 'B')).value.board;
+    const done = await f.agent('boards.close', { board: a });
+    expect([done.value.closed, done.value.closedBoards]).toEqual([true, [a, b]]);
   });
 });
