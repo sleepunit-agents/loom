@@ -9,7 +9,7 @@ it('ticket: whether it can be big, what it flags itself for, how it is named, an
     flags: ['closed', 'reopened'],
     linkKey: 'ticket',
     references: { ticket: 'ticket' },
-    actions: { claim: 'tasks.command', unclaim: 'tasks.command', close: 'tasks.command', reopen: 'tasks.command', edit: 'tasks.command', link: 'tasks.command', unlink: 'tasks.command', ask: 'tasks.command', promote: 'tasks.command', split: 'tasks.split' },
+    actions: { claim: 'tasks.command', unclaim: 'tasks.command', close: 'tasks.command', reopen: 'tasks.command', edit: 'tasks.command', link: 'tasks.command', unlink: 'tasks.command', ask: 'tasks.command', promote: 'tasks.command', split: 'tasks.split', discuss: 'work.discuss' },
   });
 });
 

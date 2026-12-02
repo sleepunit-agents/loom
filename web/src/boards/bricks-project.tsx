@@ -18,8 +18,9 @@ import { displayName } from '../kit/words';
 import { memoryQueries } from '../memory/queries';
 import { useMemoryRecord } from '../memory/query';
 import { Prose } from '../pair/prose';
-import { Action, Chip, Excerpt, Fact, Facts, Few, Fold, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, plain, repositoryKey, words, type Params, type Tone, Input } from './brick-kit';
+import { Action, Actions, Chip, Excerpt, Fact, Facts, Few, Fold, Lead, Loading, More, Note, Opened, Opens, Problem, Row, Rows, Section, State, Time, Unavailable, count, plain, repositoryKey, words, type Act, type Params, type Tone, Input } from './brick-kit';
 import type { Form } from './layout';
+import { useWorkDiscussion } from './work-discuss';
 
 type Contribution = { id: string; agent: string; name: string; goal: string | null; summary: string | null };
 export const projectQuery = 'query BrickProject($id:String!){project:projectsSingle(where:{id:{eq:$id}}){name goal lifecycle projectMembersByProject{member}}}';
@@ -114,8 +115,9 @@ function AgentNotes({ cards }: { cards: string[] }) {
   );
 }
 
-export function Project({ params, form }: { params: Params; form: Form }) {
+export function Project({ params, form, act }: { params: Params; form: Form; act?: Act }) {
   const id = words(params.project), big = form === 'primary';
+  const discuss = useWorkDiscussion('project', id, act, form === 'compact');
   const read = useDataQuery<{ project: { name: string; goal: string | null; lifecycle: string; projectMembersByProject?: { member: string }[] } | null }>(projectQuery, { id }, { keep: true });
   const notes = useDataQuery<{ workProjectContributions: Contribution[] }>(notesQuery, { project: id }, { keep: true, pause: form === 'compact' });
   const claims = useDataQuery<{ projectClaimStates: { agent: string }[] }>(claimsQuery, { project: id }, { keep: true, pause: form === 'compact' });
@@ -135,6 +137,8 @@ export function Project({ params, form }: { params: Params; form: Form }) {
         <Chip place={{ brick: 'lanes', params: { project: id } }}>Lanes</Chip>
         <Chip place={{ brick: 'trend', params: { project: id, days: 30 } }}>Trend</Chip>
       </div>
+      {discuss.action && <Actions>{discuss.action}</Actions>}
+      {discuss.problem}
       {!p.goal ? <Note>No goal written.</Note> : big ? <div className="board-project-goal"><Prose words={p.goal} /></div> : <Excerpt><div className="board-project-goal"><Prose words={p.goal} /></div></Excerpt>}
       {on.length > 0 && (
         <div role="group" aria-label="On this project">

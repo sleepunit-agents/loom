@@ -20,4 +20,6 @@ export default brick({ name: 'ticket', big: true, flags: ['closed', 'reopened'],
     promote: { operation: 'tasks.command', detail: none },
     // Split into two children in its project; the drafts go to the tickets and never to the board.
     split: { operation: 'tasks.split', detail: none },
+    // Opens the member's conversation about this ticket with the agent loom names for it.
+    discuss: { operation: 'work.discuss', detail: none },
   } });

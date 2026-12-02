@@ -7,6 +7,7 @@ import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Probl
 import { useTicketMore } from './bricks-ticket-edit';
 import type { Form } from './layout';
 import { useTicketAction } from './ticket-action';
+import { useWorkDiscussion } from './work-discuss';
 
 type Task = { id: string; title: string; status: string; assignee: string | null; assigneeKind: string | null; goal: string | null; why: string | null; doneWhen: string | null; project: string | null };
 type WorkedBy = { conversation: string; title: string; state: string | null; at: string };
@@ -41,6 +42,7 @@ export function Ticket({ params, form, act, raise }: BodyProps) {
   const own = useOwnFlag(read.data?.ticket?.status, raise, (was, now) => (now === 'closed' ? 'Closed' : was === 'closed' ? 'Reopened' : null));
   const { busy, error, run } = useTicketAction(act, own);
   const more = useTicketMore(id, form, act);
+  const discuss = useWorkDiscussion('ticket', id, act, form === 'compact');
   const [closing, setClosing] = useState(false), [reason, setReason] = useState('');
   const t = read.data?.ticket;
   if (read.status === 'loading') return <Loading />;
@@ -58,6 +60,7 @@ export function Ticket({ params, form, act, raise }: BodyProps) {
                 <Action disabled={busy} onClick={() => setClosing(true)}>Close…</Action>
               </>}
           {more.controls}
+          {discuss.action}
           {!big && <Chip place={{ brick: 'comments', params: { ticket: id } }}>Comments</Chip>}
         </Actions>
         );
@@ -74,6 +77,7 @@ export function Ticket({ params, form, act, raise }: BodyProps) {
       </div>
       {/* Small, its controls come straight under where it stands, so they are never below the fold. */}
       {!big && controls}
+      {!big && discuss.problem}
       {/* The small form says the goal while the ticket is open, and why it was closed once it is. */}
       {((t.goal && (big || t.status !== 'closed')) || (big && (t.why || t.doneWhen))) && (
         <Facts>
@@ -84,6 +88,7 @@ export function Ticket({ params, form, act, raise }: BodyProps) {
       )}
       {more.facts}
       {big && controls}
+      {big && discuss.problem}
       {closing && (
         <form className="board-form" onSubmit={(e) => void close(e)}>
           <Input aria-label="Why it is closed" placeholder="Why is it closed?" value={reason} autoFocus onChange={(e) => setReason(e.target.value)} />

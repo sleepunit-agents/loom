@@ -779,7 +779,7 @@ describe('the trail', () => {
     const [off, on] = boardsDrawn();
     // The board on screen: its ticket is drawn and read.
     expect(bodies(on)).toEqual([true]);
-    expect(held()).toEqual(['BrickTicket', 'BrickTicketMore', 'BrickTicketSessions']);
+    expect(held()).toEqual(['BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
     expect([on.props['data-live'], off.props['data-live'], off.props.inert]).toEqual([true, false, true]);
     // The board off screen: its heading and each placement's frame, name and reference, where the layout puts them, and no body.
     expect(text(off.findByType('h1'))).toBe('Lanes');
@@ -792,7 +792,7 @@ describe('the trail', () => {
   it('going along the trail draws the arriving board\'s bricks and lets the leaving board\'s go: at once where nothing moves', async () => {
     const first = board('b-1', [lanes({ big: true })]), second = board('b-2', [ticket({ big: true })]);
     await draw([first, second]);
-    expect(held()).toEqual(['BrickTicket', 'BrickTicketMore', 'BrickTicketSessions']);
+    expect(held()).toEqual(['BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
     location.pathname = '/app/b/b-1';
     await act(async () => { tree!.update(h(Page, { member: 'sam', thread, agent: 'art', at: { board: 'b-1' } })); });
     expect(boardsDrawn().map((b) => bodies(b))).toEqual([[true], [false]]);
@@ -806,11 +806,11 @@ describe('the trail', () => {
     await act(async () => { tree!.update(h(Page, { member: 'sam', thread, agent: 'art', at: { board: 'b-1' } })); });
     // The arriving board's bricks mount as the slide starts; the leaving board's are still there.
     expect(boardsDrawn().map((b) => bodies(b))).toEqual([[true], [true]]);
-    expect(held()).toEqual(['BrickLanes', 'BrickTicket', 'BrickTicketMore', 'BrickTicketSessions']);
+    expect(held()).toEqual(['BrickLanes', 'BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
     const trail = tree!.root.findAll((n) => n.props.className === 'boards-trail')[0], here = {};
     // A transition inside the trail (a placement settling) is not the slide.
     await act(async () => trail.props.onTransitionEnd({ target: {}, currentTarget: here }));
-    expect(held()).toEqual(['BrickLanes', 'BrickTicket', 'BrickTicketMore', 'BrickTicketSessions']);
+    expect(held()).toEqual(['BrickLanes', 'BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
     await act(async () => trail.props.onTransitionEnd({ target: here, currentTarget: here }));
     expect(boardsDrawn().map((b) => bodies(b))).toEqual([[true], [false]]);
     expect(held()).toEqual(['BrickLanes']);
@@ -818,7 +818,7 @@ describe('the trail', () => {
   it('a closed board drawn by its own address is the board on screen, and reads as ever', async () => {
     await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })], { closed: true })], { path: '/app/b/b-2' });
     expect(boardsDrawn().map((b) => bodies(b))).toEqual([[true]]);
-    expect(held()).toEqual(['BrickTicket', 'BrickTicketMore', 'BrickTicketSessions']);
+    expect(held()).toEqual(['BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
   });
   it('a closed board that is not the one in the address gives way to the last open one', async () => {
     const root = await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })], { closed: true })]);
