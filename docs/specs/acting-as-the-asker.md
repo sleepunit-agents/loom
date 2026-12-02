@@ -82,7 +82,8 @@ Two things go wrong today:
    member's own request that only needs their own linked account becomes a prompt to link it.
 6. **Audit says who, what and why.** Every call records every asker bound to it (rule 7), the agent, job,
    conversation, connection, verb, time, outcome, and a link to each bound asker's request in the conversation
-   (not a copy, so conversation retention still holds). "Why did you do X?" is answered by "Loren asked, here; her reach included
+   (not a copy, so conversation retention still holds). An asker bound without a request of their own is recorded
+   with what bound them: a guest bound by joining the room links their joining; a scheduled run links its schedule. "Why did you do X?" is answered by "Loren asked, here; her reach included
    it."
 7. **Owners' sessions are not a loophole.** The asker of a call is not read from whoever started the job. It is
    bound by loom:
@@ -104,8 +105,8 @@ Two things go wrong today:
      the job, and each outside account bound as above. Nobody's grant authorizes anyone else's request, so joining
      a room never confers access in either direction.
    - Only a job in a conversation of household members alone acts with a member's reach.
-   - When an outside account is first bound to a running job whose body started owner-only, loom stops that body
-     before it receives the guest's message. The work continues in a fresh body started under rule 8, so nothing an
+   - When anyone else (an outside account or a second member) is first bound to a running job whose body started
+     with one member's credentials, loom stops that body before it receives the new asker's message. The work continues in a fresh body started under rule 8, so nothing an
      owner-only shell already read is available to guest work.
 8. **No other way around.** A job bound to an outside asker gets no credential path except the broker. Its body
    starts without the owner's terminal credentials, harness logins, cloud sign-ins or a wrapper that picks an org
@@ -123,7 +124,8 @@ Two things go wrong today:
 - `service_verbs`: connection, name, description, shape (HTTP: method, path template, allowed query and body
   fields with types; program: argument template and typed parameters), and whether it writes.
 - `service_grants`: connection and verb (or every verb) to an agent, and from there to a project, a member or an
-  outside account, as kit grants are today.
+  outside account, as kit grants are today. A grant holds its own fixed resource values (a deployment, a tenant),
+  which are part of what the owner approved: changing them is a card, as for a verb's shape.
 - `service_links`: member or outside account, connection, and the secret holder key of their token, with the
   scopes the service reported and when it expires.
 - `service_uses`: the audit rows of rule 6.
@@ -212,7 +214,11 @@ either the kit or the connection, never both and never neither.
   value at the approved key takes effect with no card.
 - Two pond roster members with the same deployment grant in one conversation: `my-account` is refused.
 - A second member's message reaches a running job in a members-only conversation: the job's next call is bound to
-  both, and neither member's linked token is used.
+  both, neither member's linked token is used, and the first member's terminal credentials are gone with the old
+  body.
+- A guest who has joined but not spoken: the next call is bound to them, and its audit row links their joining.
+- Changing one grant's deployment is not used until its card is allowed, while another grant of the same verb keeps
+  working.
 - An owner-started job answering a guest calls an unconverted kit tool, with the kit's conversion card pending or
   refused: the call is refused unless the guest's reach includes it.
 - A call bound to two askers writes one `service_uses` row naming both and linking both requests.
