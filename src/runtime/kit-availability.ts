@@ -9,6 +9,8 @@ export const kitAvailabilityReport=z.strictObject({
   pin:kitPin.optional(),
   transport:kitTransport,
   offered:z.array(z.strictObject({kit:householdId,tool:kitTool.shape.name})).max(62),
+  /** Kits left out whole because the harness had no room for their tools; the rest were offered. */
+  overflow:z.array(householdId).max(512).optional(),
 });
 export const kitUnavailable=z.strictObject({
   kit:householdId,
@@ -25,6 +27,6 @@ export const kitReasons:Record<KitUnavailable['reason'],{why:string;fix:string}>
   credential:{why:'a required tool credential is unavailable',fix:'Check that the required credential is stored and that loom can read it.'},
   socket:{why:'the worker could not open its kit socket',fix:'Check the worker state directory and its socket path.'},
   catalog:{why:'the worker could not load its kit tools',fix:'Check the connection and credentials between the worker and loom.'},
-  capacity:{why:'the job exceeds the harness tool limit',fix:'Reduce the number of tools granted to this job.'},
+  capacity:{why:'the job holds more kit tools than its harness has room for, and this kit did not fit',fix:'Grant this job fewer kits, or kits with fewer tools.'},
   image:{why:'the worker could not identify the mounted house image',fix:'Check that the worker engine reports an immutable image ID.'},
 };

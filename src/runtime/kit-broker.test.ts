@@ -1,5 +1,8 @@
 import {expect,it,vi} from 'vitest';
-import {kitBroker} from './kit-broker.js';
+import {kitBroker,KIT_CATALOG_MAX} from './kit-broker.js';
+import {BODY_EXTENSION_TOOLS_MAX} from './body-model-tools.js';
+import {bodyNamedToolNames} from './body-named-tools.js';
+import {programToolDefinitions} from './body-program-tools.js';
 import type {KitTool} from './kit-manifest.js';
 
 const tool:KitTool={name:'mail',description:'Check a sender',program:'tools/mail',image:'sha256:'+'1'.repeat(64),
@@ -38,9 +41,22 @@ it('qualifies both eligible tools with the same declared name',async()=>{
  expect(list[0].name).toMatch(/^kit_mail_desk_[a-f0-9]{16}$/);
  expect(list[1].name).toMatch(/^kit_mail_other_[a-f0-9]{16}$/);
 });
-it('closes the catalogue visibly if the harness has no room for every tool',async()=>{
+it('offers the whole kits that fit and names the ones left out, where it once refused them all',async()=>{
+ const {broker,post}=fixture();
+ const room=BODY_EXTENSION_TOOLS_MAX-bodyNamedToolNames().length-programToolDefinitions.length;
+ // Kit a fills all but two places, kit b needs three and is left out whole, and kit c's two still fit.
+ const kits:[string,number][]=[['a',room-2],['b',3],['c',2]];
+ const pages=kits.flatMap(([kit,count])=>Array.from({length:count},(_,i)=>({...item,kit,tool:{...tool,name:kit+'tool'+i}})));
+ pages.forEach((page,i)=>post.mockResolvedValueOnce({tools:[page],...(i<pages.length-1&&{next:{kit:page.kit,tool:page.tool.name}})}));
+ const list=await broker.list(signal);
+ expect(list).toHaveLength(room);
+ expect(new Set(broker.offeredTools().map(entry=>entry.kit))).toEqual(new Set(['a','c']));
+ expect(broker.overflowKits()).toEqual(['b']);
+ await expect(broker.call('kit_btool0',{sender:'me'},signal)).rejects.toThrow();
+});
+it('gives up on a catalogue too long to read',async()=>{
  const {broker,post,run}=fixture();
- for(let i=0;i<63;i++)post.mockResolvedValueOnce({tools:[{...item,kit:'k'+i}],next:{kit:'k'+i,tool:'mail'}});
+ for(let i=0;i<=KIT_CATALOG_MAX;i++)post.mockResolvedValueOnce({tools:[{...item,kit:'k'+i}],next:{kit:'k'+i,tool:'mail'}});
  await expect(broker.list(signal)).rejects.toThrow('more kit tools');
  await expect(broker.call('kit_mail',{sender:'me'},signal)).rejects.toThrow();
  expect(run).not.toHaveBeenCalled();

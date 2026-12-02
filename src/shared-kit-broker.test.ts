@@ -191,6 +191,17 @@ it('reports a missing second tool and keeps a machine-specific notice open acros
   expect(db.select().from(inbox).where(eq(inbox.source,'notice')).get()?.state).toBe('resolved');
 });
 
+it('says a kit the worker left out for room did not fit, and a kit it simply did not list could not be loaded',async()=>{
+  const {db,post}=fixture(),tool=db.select().from(agentKits).get()!.tools[0];
+  const pin={repository:tool.repository,commit:tool.commit,image:tool.image};
+  const report=async(overflow?:string[])=>
+    (await (await post('availability',{id:randomUUID(),pin,transport:'ready',offered:[],...(overflow&&{overflow})})).json()).unavailable;
+  expect(await report(['weather'])).toEqual([{kit:'weather',reason:'capacity'}]);
+  expect(db.select().from(inbox).where(eq(inbox.source,'notice')).get()?.words).toContain('did not fit');
+  expect(await report()).toEqual([{kit:'weather',reason:'catalog'}]);
+  expect(await report(['another'])).toEqual([{kit:'weather',reason:'catalog'}]);
+});
+
 it('reports a partially denied kit without disclosing the denied tool name',async()=>{
   const {db,post}=fixture(),tool=db.select().from(agentKits).get()!.tools[0];
   db.update(agentKits).set({tools:[tool,{...tool,name:'other'}]}).run();

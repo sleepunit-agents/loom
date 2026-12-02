@@ -13,6 +13,8 @@ import {programToolDefinitions} from './body-program-tools.js';
 import {HOUSE_REPOSITORY} from './house-layout.js';
 
 const unavailable=()=>new Error('Kit tool unavailable');
+/** The most granted kit tools a worker reads before it gives up on the catalogue. */
+export const KIT_CATALOG_MAX=512;
 const item=z.strictObject({reasons:z.array(z.string()).optional(),kit:z.string().min(1).max(200),definition:z.string().regex(SHA256_HEX),tool:kitTool});
 const cursor=z.strictObject({kit:z.string().min(1).max(200),tool:z.string().min(1).max(32)});
 const catalog=z.strictObject({tools:z.array(item).max(1),next:cursor.optional()});
@@ -22,6 +24,7 @@ export type KitRun=(input:{image:string;entrypoint:string;argv:string[];secrets:
 export type KitDescriptor=Pick<KitTool,'name'|'description'|'parameters'>;
 export function kitBroker(input:{repository:string;commit:string;image:string;denials:string[];post:KitPost;run:KitRun}){
   const entries=new Map<string,z.infer<typeof item>>();
+  let overflow:string[]=[];
   let listed:Promise<KitDescriptor[]>|undefined;
   const list=async(signal:AbortSignal)=>{
     const capacity=BODY_EXTENSION_TOOLS_MAX-bodyNamedToolNames().length-programToolDefinitions.length;
@@ -34,7 +37,7 @@ export function kitBroker(input:{repository:string;commit:string;image:string;de
         const {tool,kit}=entry;
         if(tool.repository===input.repository&&tool.commit===input.commit&&tool.image===input.image&&!kitToolDenied(tool.name,input.denials,kit))eligible.push(entry);
       }
-      if(eligible.length>capacity)throw new KitCapacity();
+      if(eligible.length>KIT_CATALOG_MAX)throw new KitCapacity();
       after=page.next;
       if(after){
         const key=JSON.stringify(after);
@@ -42,19 +45,31 @@ export function kitBroker(input:{repository:string;commit:string;image:string;de
         seen.add(key);
       }
     }while(after);
+    // A harness has room for only so many tools. Whole kits are offered, in the catalogue's order, while they
+    // fit; a kit that does not fit is left out whole and named, and a smaller one after it may still fit (t-2534).
+    const kits=new Map<string,z.infer<typeof item>[]>();
+    for(const entry of eligible)kits.set(entry.kit,[...(kits.get(entry.kit)??[]),entry]);
+    const fitting:z.infer<typeof item>[]=[],left:string[]=[];
+    for(const [kit,tools] of kits){
+      if(fitting.length+tools.length<=capacity)fitting.push(...tools);
+      else left.push(kit);
+    }
     const names=new Map<string,number>();
-    for(const {tool} of eligible)names.set(tool.name,(names.get(tool.name)??0)+1);
+    for(const {tool} of fitting)names.set(tool.name,(names.get(tool.name)??0)+1);
     const selected=new Map<string,z.infer<typeof item>>();
-    for(const entry of eligible){
+    for(const entry of fitting){
       const name=names.get(entry.tool.name)===1?kitModelName(entry.tool.name):qualifiedKitName(entry.tool.name,entry.kit);
       if(selected.has(name))throw unavailable();
       selected.set(name,entry);
     }
     for(const [name,entry] of selected)entries.set(name,entry);
+    overflow=left;
     return [...entries].map(([name,{tool}])=>({name,description:tool.description,parameters:tool.parameters}));
   };
   return {
     offeredTools:()=>[...entries.values()].map(entry=>({kit:entry.kit,tool:entry.tool.name})),
+    /** The kits left out whole because the harness had no room for their tools. */
+    overflowKits:()=>[...overflow],
     list:(signal:AbortSignal)=>listed??=list(signal).catch(error=>{listed=undefined;throw error;}),
     async call(name:string,args:unknown,signal:AbortSignal){
       const entry=entries.get(name);
