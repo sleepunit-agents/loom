@@ -965,7 +965,7 @@ The first demo is "everything about a project", and the set is what that pulls i
 | `new-ticket` | `project`: project id | `create {}`, by `tasks.command` `create` | none |
 | `backlog` | `project`: project id | `priority {priority}`, by `tasks.command` `edit` with the priority alone; `priority` is one of `0` to `4` | none |
 | `unfiled` | none | `project {}`, by `tasks.command` `edit` with the project alone | none |
-| `knowledge-page` | `page`: a knowledge page's slug: a letter or digit, then up to 199 of letters, digits and `. _ / -` | `verify {}` by `mind.knowledgeVerify`, `recheck {}` by `mind.knowledgeRecheck`, `annotate {kind}` by `mind.knowledgeAnnotate`; `kind` is one of `note`, `outdated`, `intent`, `no-longer-owned`, `in-use`; the words go to the operation and never to the board | the page slug |
+| `knowledge-page` | `page`: a knowledge page's slug: a letter or digit, then up to 199 of letters, digits and `. _ / -` | `verify {}` by `mind.knowledgeVerify`, `recheck {}` by `mind.knowledgeRecheck`, `annotate {kind}` by `mind.knowledgeAnnotate`; `kind` is one of `note`, `outdated`, `intent`, `no-longer-owned`, `in-use`; the words go to the operation and never to the board; `edit {}` by `mind.knowledgeEdit`, its words and source going to the operation and never to the board | the page slug |
 | `knowledge` | `show`: `all`, `recent` or `due`, default `all`; `domain`: a topic, optional: a lowercase letter or digit, then up to 119 of lowercase letters, digits and `. _ / -`. No parameter holds words to search for | `add {}`, by `mind.knowledgeAdd` | none |
 | `people` | `folder`: `all`, `person` or `agent`, default `all`. No parameter holds words to search for | `add {}`, by `mind.personAdd` | none |
 | `activity` | `days`: 1, 7 or 30, default 1 | none | none |
@@ -1493,7 +1493,10 @@ No read, operation or table was added.
   (`mind.knowledgeVerify {slug}`) and "Check again" (`mind.knowledgeRecheck {slug}`) are on the big and the side
   form, each enabled only where `memoryKnowledgeAccess` says the member may; until that read answers there is no
   control. Big, a member who may add has the annotation form: one of the five kinds, as buttons, and words
-  (`mind.knowledgeAnnotate {slug, kind, words}`). Side: the title, the state and the first three lines. The
+  (`mind.knowledgeAnnotate {slug, kind, words}`), and Edit: the page's own words (links as written) in a text box
+  with an optional source to add, saved by `mind.knowledgeEdit {slug, body?, source?}` (only what changed is sent;
+  Knowledge keeps the earlier version). Words that changed while the member was editing are not saved over; the
+  brick says so and keeps what they typed. Side: the title, the state and the first three lines. The
   desktop's reader does not show a page's earlier versions, and neither does the brick. Times are in the device's
   zone, not the household's.
 - `knowledge`: `memoryKnowledge`, filtered and ordered as Knowledge's lists are (all and recently verified newest
@@ -2774,7 +2777,9 @@ What loom knows, each brick in its own file with a fake data hook and a fake `fe
 (all three forms, unavailable and loading, the heading rule, the chips, verify and recheck reaching
 `/api/mind/knowledgeVerify` and `knowledgeRecheck` with the slug and then `boards.act` with an empty detail, an
 annotation reaching `/api/mind/knowledgeAnnotate` with its kind and trimmed words while the board is told the kind
-alone, a failed call reporting nothing, and no control beyond what loom says the member may do),
+alone, an edit reaching `/api/mind/knowledgeEdit` with the new words and source while the board is told only that
+it was edited, an edit over changed words sending nothing, a failed call reporting nothing, and no control beyond
+what loom says the member may do),
 `bricks-knowledge.test.tsx` (the lists and their order, one topic, the forms, the search asking
 `memoryKnowledgeSearch` only on Search and reaching no act, the add reaching `/api/mind/knowledgeAdd` with what
 Knowledge sends, who is offered it), `bricks-person.test.tsx` (a contact big and small, the empty lines, a member

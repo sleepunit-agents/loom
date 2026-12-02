@@ -29,6 +29,7 @@ const composedOperations: Record<string, [file: string, ...written: string[]]> =
   'mind.knowledgeVerify': ['src/pieces/mind/actions.ts', "['knowledgeVerify',"],
   'mind.knowledgeRecheck': ['src/pieces/mind/actions.ts', "['knowledgeRecheck',"],
   'mind.knowledgeAnnotate': ['src/pieces/mind/actions.ts', "['mind.knowledgeAnnotate',"],
+  'mind.knowledgeEdit': ['src/pieces/mind/actions.ts', "replace('mind.knowledgeEdit', 'edit',"],
   // Not an operation: the sign-in door's two HTTP routes that make a token and hand its bearer back once (a member's,
   // an agent's or a machine's at /api/signin/token, an outside program's at /api/signin/program), for a household owner.
   'signin.token': ['src/core/signin/shared-links.ts', "routes.post('/api/signin/token',c=>issueForOwner(", "routes.post('/api/signin/program',c=>issueForOwner("],

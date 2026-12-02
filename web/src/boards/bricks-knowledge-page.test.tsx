@@ -156,3 +156,39 @@ it('offers a member only what Knowledge says they may do', async () => {
   expect(buttons()).toEqual([]);
   expect(text()).toContain('How the pond pump runs');
 });
+
+it('edits a page in place: the raw words, sent to mind.knowledgeEdit with a source, and the board told only that it was edited', async () => {
+  answer(world());
+  await draw('primary');
+  await press('Edit');
+  const area = tree!.root.findAllByType('textarea')[0];
+  // The words are the page's own, links as written.
+  expect(area.props.value).toBe(page.body);
+  await act(async () => area.props.onChange({ target: { value: '  The pump runs at dusk now.  ' } }));
+  const source = tree!.root.findAll((n) => n.type === 'input' && n.props['aria-label'] === 'Source')[0];
+  await act(async () => source.props.onChange({ target: { value: 'timer panel' } }));
+  await act(async () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Edit page')[0].props.onSubmit({ preventDefault() {} }));
+  expect(sent).toHaveBeenCalledWith('/api/mind/knowledgeEdit', { slug: 'pump', body: 'The pump runs at dusk now.', source: 'timer panel' });
+  expect(reported).toHaveBeenCalledWith('edit', {});
+  expect(JSON.stringify(reported.mock.calls)).not.toContain('dusk');
+  expect(tree!.root.findAllByType('textarea')).toEqual([]);
+  expect(text()).toContain('Page saved');
+});
+
+it('sends nothing over words that changed while the member was editing, and offers no edit to a member who may not add pages', async () => {
+  answer(world());
+  await draw('primary');
+  await press('Edit');
+  await act(async () => tree!.root.findAllByType('textarea')[0].props.onChange({ target: { value: 'Mine.' } }));
+  answer(world(all, { body: 'Someone else wrote this meanwhile.' }));
+  await act(async () => tree!.update(h(brickView('knowledge-page').Body, { params, form: 'primary', act: reported, raise: () => {} })));
+  await act(async () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Edit page')[0].props.onSubmit({ preventDefault() {} }));
+  expect(sent).not.toHaveBeenCalled();
+  expect(text()).toContain('The page changed while you were editing');
+  answer(world({ ...all, canAdd: false }));
+  await draw('primary');
+  expect(buttons().map(said)).not.toContain('Edit');
+  answer(world());
+  await draw('side');
+  expect(buttons().map(said)).not.toContain('Edit');
+});

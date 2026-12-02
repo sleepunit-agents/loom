@@ -2,7 +2,10 @@
  * memoryKnowledgePage) and said in its words (pieces/knowledge/model.ts). It is checked and annotated by the
  * operations Knowledge's reader calls, with the inputs it sends: mind.knowledgeVerify and mind.knowledgeRecheck take
  * the slug, mind.knowledgeAnnotate the slug, a kind and the member's words. The board is told the kind and never the
- * words. Loom reruns the read after every committed operation, so a check shows without a reload. */
+ * words. Loom reruns the read after every committed operation, so a check shows without a reload. A member who may add
+ * pages may also edit one in place, as Knowledge's mind.knowledgeEdit takes it: the slug, the page's new words and a
+ * source to add. The board is told it was edited, never the words. Every edit keeps the earlier version (Knowledge's
+ * restore), and an edit started on words that have since changed is not sent over them. */
 import { useRef, useState, type FormEvent } from 'react';
 import { knowledgeAnnotations, knowledgeTopicRef } from '../../../src/core/boards/refs';
 import { memberOperation } from '../data/operation';
@@ -10,7 +13,7 @@ import { memoryQueries, type KnowledgePage as Page } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { Prose } from '../pair/prose';
 import { freshWord } from '../pieces/knowledge/model';
-import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, Segmented, State, Time, Unavailable, freshTone, pageChip, words, type Act, type Params, Input } from './brick-kit';
+import { Action, Actions, Chip, Excerpt, Fact, Facts, Lead, Loading, Note, Problem, Row, Rows, Section, Segmented, State, Textarea, Time, Unavailable, freshTone, pageChip, words, type Act, type Params, Input } from './brick-kit';
 import type { Form } from './layout';
 
 type Kind = (typeof knowledgeAnnotations)[number];
@@ -23,6 +26,8 @@ const checked = (p: Page) => (p.verified_at ? <span>verified <Time at={p.verifie
 /** A page's freshness, as a tone: due is the one that waits on someone. */
 const checkWord = (outcome: string) => (outcome === 'confirmed' ? 'Still true' : outcome === 'stale' ? 'Asked to check again' : outcome);
 const kinds = knowledgeAnnotations.map((value) => ({ value, label: annotationWord[value] }));
+/** Knowledge's limit on a page's words (src/backends/knowledge-verification.ts, MAX_PAGE_BODY_LENGTH). */
+const PAGE_WORDS_MAX = 64 * 1024;
 
 export function KnowledgePage({ params, form, act }: { params: Params; form: Form; act: Act }) {
   const slug = words(params.page);
@@ -30,13 +35,15 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
   const access = useMemoryQuery(form === 'compact' ? undefined : memoryQueries.knowledgeAccess());
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [saved, setSaved] = useState('');
   const [kind, setKind] = useState<Kind>('note'), [draft, setDraft] = useState('');
+  /** An edit under way: the words it started from, the member's words and a source to add. */
+  const [editing, setEditing] = useState<{ from: string; body: string; source: string } | null>(null);
   const lock = useRef(false);
   if (read.status === 'loading') return <Loading />;
   const page = read.value;
   if (read.status !== 'live' || !page) return <Unavailable what="knowledge page" />;
   if (form === 'compact') return <p className="board-brief"><State tone={freshTone[page.fresh]}>{freshWord[page.fresh]}</State> {page.title}</p>;
   const may = access.status === 'live' && access.value ? access.value : undefined;
-  async function run(action: 'verify' | 'recheck' | 'annotate', operation: string, input: object, detail: Record<string, string>, done: string) {
+  async function run(action: 'verify' | 'recheck' | 'annotate' | 'edit', operation: string, input: object, detail: Record<string, string>, done: string) {
     if (lock.current) return false;
     lock.current = true; setBusy(true); setError(''); setSaved('');
     try { await memberOperation(operation, input); act(action, detail); setSaved(done); return true; }
@@ -46,6 +53,15 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
   const annotate = async (e: FormEvent) => {
     e.preventDefault();
     if (draft.trim() && await run('annotate', 'mind.knowledgeAnnotate', { slug, kind, words: draft.trim() }, { kind }, 'Annotation saved')) setDraft('');
+  };
+  const edit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    if (page.body !== editing.from) { setError('The page changed while you were editing. Copy your words, then edit it again.'); return; }
+    const body = editing.body.trim(), source = editing.source.trim();
+    const input = { slug, ...(body && body !== page.body.trim() ? { body } : {}), ...(source ? { source } : {}) };
+    if (!('body' in input) && !('source' in input)) { setEditing(null); return; }
+    if (await run('edit', 'mind.knowledgeEdit', input, {}, 'Page saved')) setEditing(null);
   };
   const linked = [...new Map([...page.body.matchAll(link)].map((m) => [m[1], m[2] ?? m[1]])).entries()];
   const body = page.body.replace(link, (_, to: string, label?: string) => label ?? to);
@@ -66,12 +82,26 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
           {page.checked?.by ? ` · Last check by ${page.checked.by}` : ''}
         </Note>
       )}
-      {big ? <div className="board-knowledge-body" data-form={form}><Prose words={body} /></div>
+      {big && editing ? (
+        <form className="board-form" aria-label="Edit page" onSubmit={(e) => void edit(e)}>
+          <Textarea aria-label="Page words" rows={14} maxLength={PAGE_WORDS_MAX} value={editing.body} disabled={busy}
+            onChange={(e) => setEditing({ ...editing, body: e.target.value })} />
+          <Input aria-label="Source" placeholder="Where this comes from (optional)" maxLength={4000} value={editing.source} disabled={busy}
+            onChange={(e) => setEditing({ ...editing, source: e.target.value })} />
+          <Actions>
+            <Action submit disabled={busy || !editing.body.trim()}>Save page</Action>
+            <Action disabled={busy} onClick={() => { setEditing(null); setError(''); }}>Cancel</Action>
+          </Actions>
+        </form>
+      ) : big ? <div className="board-knowledge-body" data-form={form}><Prose words={body} /></div>
         : <Excerpt lines={5}><div className="board-knowledge-body" data-form={form}><Prose words={first} compact /></div></Excerpt>}
       {may && (
         <Actions>
           <Action disabled={busy || !may.canVerify} onClick={() => void run('verify', 'mind.knowledgeVerify', { slug }, {}, 'Check saved')}>Still true</Action>
           <Action disabled={busy || !may.canRecheck} onClick={() => void run('recheck', 'mind.knowledgeRecheck', { slug }, {}, 'Check saved')}>Check again</Action>
+          {big && may.canAdd && !editing && (
+            <Action disabled={busy} onClick={() => { setError(''); setSaved(''); setEditing({ from: page.body, body: page.body, source: '' }); }}>Edit</Action>
+          )}
           {saved && <span role="status" className="board-note">{saved}</span>}
         </Actions>
       )}

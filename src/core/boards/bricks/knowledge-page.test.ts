@@ -12,7 +12,7 @@ it('knowledge-page: whether it can be big, what it flags itself for, how it is n
     flags: [],
     linkKey: 'page',
     references: { page: 'knowledge page' },
-    actions: { verify: 'mind.knowledgeVerify', recheck: 'mind.knowledgeRecheck', annotate: 'mind.knowledgeAnnotate' },
+    actions: { verify: 'mind.knowledgeVerify', recheck: 'mind.knowledgeRecheck', annotate: 'mind.knowledgeAnnotate', edit: 'mind.knowledgeEdit' },
   });
 });
 
@@ -28,9 +28,9 @@ describe('a knowledge page', () => {
     expect(place('knowledge-page', { page: 'pump', query: 'pump' })).toThrow(Refused);
     expect(entry('knowledge-page')).toMatchObject({ canBeBig: true, linkKey: 'page', references: { page: 'knowledge page' }, flagsItselfFor: [] });
   });
-  it('lets a knowledge page be checked, and annotated with one of the kinds mind.knowledgeAnnotate takes and no words', () => {
+  it('lets a knowledge page be checked, edited with no words told, and annotated with one of the kinds mind.knowledgeAnnotate takes and no words', () => {
     const board = agent(empty(), [{ change: 'place', brick: 'knowledge-page', params: { page: 'pump' } }]).board;
-    for (const action of ['verify', 'recheck']) {
+    for (const action of ['verify', 'recheck', 'edit']) {
       expect(() => actRow(board, 'p1', action, {})).not.toThrow();
       expect(() => actRow(board, 'p1', action, { note: 'typed' })).toThrow(Refused);
     }
@@ -38,7 +38,7 @@ describe('a knowledge page', () => {
     for (const detail of [{}, { kind: 'dispute' }, { kind: 'I typed this' }, { kind: 'note', words: 'I typed this' }])
       expect(() => actRow(board, 'p1', 'annotate', detail), JSON.stringify(detail)).toThrow(Refused);
     expect(Object.fromEntries(Object.entries(bricks.find((b) => b.name === 'knowledge-page')!.actions).map(([name, a]) => [name, a.operation])))
-      .toEqual({ verify: 'mind.knowledgeVerify', recheck: 'mind.knowledgeRecheck', annotate: 'mind.knowledgeAnnotate' });
+      .toEqual({ verify: 'mind.knowledgeVerify', recheck: 'mind.knowledgeRecheck', annotate: 'mind.knowledgeAnnotate', edit: 'mind.knowledgeEdit' });
     // The kinds are the operation's own.
     const operation = readFileSync('src/pieces/mind/actions.ts', 'utf8');
     expect(operation).toContain("kind: z.enum(['outdated', 'intent', 'note', 'no-longer-owned', 'in-use'])");
