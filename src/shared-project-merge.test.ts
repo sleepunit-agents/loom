@@ -59,6 +59,10 @@ function fileEverything(db: DataDatabase, client: Database.Database, project: st
   client.prepare(`INSERT INTO triggers (id,owner_kind,owner,source_kind,lifespan,target_kind,to_kind,"to",project,note,enabled,state,created_at,changed_at) VALUES (?,'member','lee','time','once','inbox','person','lee',?,'note',1,'standing',?,?)`).run('trigger-' + project, project, at, at);
   db.insert(changes).values({ id: `github:fixture/${project}#1`, repository: 'fixture/' + project, number: 1, title: project, body: '', url: '', state: 'open', draft: false, authorLogin: 'login', project, agent: 'mark', branch: 'branch', headCommit: 'a'.repeat(40), baseBranch: 'next', checks: 'running', review: 'required', mergeable: 'unknown', waitingOn: 'ci', openedAt: at, updatedAt: at }).run();
   db.insert(jobs).values({ id: 'job-' + project, agent: 'mark', project, conversation: room.id, title: project, brief: '', model: 'test', state: 'done', startedByKind: 'agent', startedBy: 'mark', houseRepository: '', houseFile: '', houseBranch: '', queuedAt: at }).run();
+  // A service grant to the project: the connection and its verb are made once, the grant per project.
+  db.insert(schema.serviceConnections).values({ id: 'pond-read', kind: 'http', baseUrl: 'https://pond.example', secrets: {}, approvedBy: 'owner', approvedAt: at }).onConflictDoNothing().run();
+  db.insert(schema.serviceVerbs).values({ connection: 'pond-read', name: 'status', description: '', shape: { kind: 'http', method: 'GET', path: '/api/status' }, approvedBy: 'owner', approvedAt: at }).onConflictDoNothing().run();
+  db.insert(schema.serviceGrants).values({ id: 'grant-' + project, connection: 'pond-read', verb: 'status', agent: 'mark', toKind: 'project', project, fixed: { deployment: project }, approvedBy: 'owner', approvedAt: at }).run();
   return { task, room, item };
 }
 const filedUnder = (db: DataDatabase, table: SQLiteTable, column: string, project: string) =>
@@ -67,7 +71,7 @@ const filedUnder = (db: DataDatabase, table: SQLiteTable, column: string, projec
 it('says what a merge does with every table that names a project, and no table is left out', () => {
   // A new table with a project on it fails here until shared-projects.ts lists it in `projectLabelled`.
   expect([...tablesNamingAProject().keys()].sort()).toEqual(Object.keys(projectLabelled).sort());
-  expect(Object.keys(projectLabelled).sort()).toEqual(['agent_kit_projects', 'agent_post_sources', 'approvals', 'changes', 'conversations', 'inbox', 'jobs', 'project_agents', 'project_claim_directions', 'project_members', 'project_outside_people', 'project_repositories', 'task_backlog_events', 'tasks', 'triggers']);
+  expect(Object.keys(projectLabelled).sort()).toEqual(['agent_kit_projects', 'agent_post_sources', 'approvals', 'changes', 'conversations', 'inbox', 'jobs', 'project_agents', 'project_claim_directions', 'project_members', 'project_outside_people', 'project_repositories', 'service_grants', 'task_backlog_events', 'tasks', 'triggers']);
 });
 
 it('files every record of the merged project under the other, in every table that names a project', () => {

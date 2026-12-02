@@ -47,7 +47,7 @@ export function kitBroker(options: {db:DataDatabase;credentials:Credentials;sour
       if (target?.job.box===box && target.job.id===job) return target;
     };
   };
-  const audit = (target:Target,input:z.infer<typeof call>,outcome:string) => {
+  const audit = (target:Target,input:z.infer<typeof call>,outcome:typeof kitUses.$inferInsert.outcome) => {
     const id=randomUUID();
     options.write(()=>db.insert(kitUses).values({id,job:target.job.id,conversation:target.job.conversation,
       agent:target.job.agent,personKind:target.word.person?.kind??null,person:target.word.person?.id??null,

@@ -1906,6 +1906,108 @@ CREATE TABLE `kit_uses` (
 	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE no action
 );
 
+CREATE TABLE `service_connections` (
+	`id` text PRIMARY KEY NOT NULL,
+	`kind` text NOT NULL,
+	`base_url` text,
+	`repository` text,
+	`commit` text,
+	`image` text,
+	`secrets` text NOT NULL,
+	`linkable` integer DEFAULT false NOT NULL,
+	`state` text DEFAULT 'active' NOT NULL,
+	`approved_by` text NOT NULL,
+	`approved_at` text NOT NULL,
+	FOREIGN KEY (`approved_by`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "service_connections_approved_at_utc" CHECK("service_connections"."approved_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_connections"."approved_at") = "service_connections"."approved_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_connections"."approved_at") = "service_connections"."approved_at", 0)),
+	CONSTRAINT "service_connections_kind_choice" CHECK("service_connections"."kind" in ('http', 'program')),
+	CONSTRAINT "service_connections_state_choice" CHECK("service_connections"."state" in ('active', 'retired')),
+	CONSTRAINT "service_connections_linkable_boolean" CHECK("service_connections"."linkable" in (0, 1)),
+	CONSTRAINT "service_connections_kind_parts" CHECK(("service_connections"."kind" = 'http' and "service_connections"."base_url" is not null and "service_connections"."repository" is null and "service_connections"."commit" is null and "service_connections"."image" is null) or ("service_connections"."kind" = 'program' and "service_connections"."base_url" is null and "service_connections"."repository" is not null and "service_connections"."commit" is not null and "service_connections"."image" is not null))
+);
+
+CREATE TABLE `service_verbs` (
+	`connection` text NOT NULL,
+	`name` text NOT NULL,
+	`description` text NOT NULL,
+	`shape` text NOT NULL,
+	`writes` integer DEFAULT false NOT NULL,
+	`approved_by` text NOT NULL,
+	`approved_at` text NOT NULL,
+	PRIMARY KEY(`connection`, `name`),
+	FOREIGN KEY (`connection`) REFERENCES `service_connections`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`approved_by`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "service_verbs_approved_at_utc" CHECK("service_verbs"."approved_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_verbs"."approved_at") = "service_verbs"."approved_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_verbs"."approved_at") = "service_verbs"."approved_at", 0)),
+	CONSTRAINT "service_verbs_writes_boolean" CHECK("service_verbs"."writes" in (0, 1))
+);
+
+CREATE TABLE `service_grants` (
+	`id` text PRIMARY KEY NOT NULL,
+	`connection` text NOT NULL,
+	`verb` text,
+	`agent` text NOT NULL,
+	`to_kind` text NOT NULL,
+	`project` text,
+	`member` text,
+	`platform` text,
+	`workspace` text,
+	`user` text,
+	`fixed` text NOT NULL,
+	`approved_by` text NOT NULL,
+	`approved_at` text NOT NULL,
+	`revoked_at` text,
+	FOREIGN KEY (`connection`) REFERENCES `service_connections`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`agent`) REFERENCES `agents`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`project`) REFERENCES `projects`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`member`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`approved_by`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`connection`,`verb`) REFERENCES `service_verbs`(`connection`,`name`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "service_grants_approved_at_utc" CHECK("service_grants"."approved_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_grants"."approved_at") = "service_grants"."approved_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_grants"."approved_at") = "service_grants"."approved_at", 0)),
+	CONSTRAINT "service_grants_revoked_at_utc" CHECK("service_grants"."revoked_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_grants"."revoked_at") = "service_grants"."revoked_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_grants"."revoked_at") = "service_grants"."revoked_at", 0)),
+	CONSTRAINT "service_grants_to_kind_choice" CHECK("service_grants"."to_kind" in ('project', 'member', 'outside')),
+	CONSTRAINT "service_grants_to_parts" CHECK(("service_grants"."to_kind" = 'project' and "service_grants"."project" is not null and "service_grants"."member" is null and "service_grants"."platform" is null and "service_grants"."workspace" is null and "service_grants"."user" is null) or ("service_grants"."to_kind" = 'member' and "service_grants"."member" is not null and "service_grants"."project" is null and "service_grants"."platform" is null and "service_grants"."workspace" is null and "service_grants"."user" is null) or ("service_grants"."to_kind" = 'outside' and "service_grants"."platform" is not null and "service_grants"."workspace" is not null and "service_grants"."user" is not null and "service_grants"."project" is null and "service_grants"."member" is null))
+);
+
+CREATE INDEX `service_grants_agent_connection` ON `service_grants` (`agent`,`connection`);
+CREATE TABLE `service_links` (
+	`id` text PRIMARY KEY NOT NULL,
+	`connection` text NOT NULL,
+	`person_kind` text NOT NULL,
+	`person` text NOT NULL,
+	`secret` text NOT NULL,
+	`scopes` text NOT NULL,
+	`linked_at` text NOT NULL,
+	`expires_at` text,
+	FOREIGN KEY (`connection`) REFERENCES `service_connections`(`id`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "service_links_linked_at_utc" CHECK("service_links"."linked_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_links"."linked_at") = "service_links"."linked_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_links"."linked_at") = "service_links"."linked_at", 0)),
+	CONSTRAINT "service_links_expires_at_utc" CHECK("service_links"."expires_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_links"."expires_at") = "service_links"."expires_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_links"."expires_at") = "service_links"."expires_at", 0)),
+	CONSTRAINT "service_links_person_kind_choice" CHECK("service_links"."person_kind" in ('member', 'outside'))
+);
+
+CREATE UNIQUE INDEX `service_links_person` ON `service_links` (`connection`,`person_kind`,`person`);
+CREATE TABLE `service_uses` (
+	`id` text PRIMARY KEY NOT NULL,
+	`at` text NOT NULL,
+	`agent` text NOT NULL,
+	`job` text NOT NULL,
+	`conversation` text,
+	`connection` text NOT NULL,
+	`verb` text NOT NULL,
+	`grant_id` text,
+	`linked` integer DEFAULT false NOT NULL,
+	`askers` text NOT NULL,
+	`outcome` text NOT NULL,
+	`refusal` text,
+	FOREIGN KEY (`agent`) REFERENCES `agents`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`job`) REFERENCES `jobs`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`conversation`) REFERENCES `conversations`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "service_uses_at_utc" CHECK("service_uses"."at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_uses"."at") = "service_uses"."at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_uses"."at") = "service_uses"."at", 0)),
+	CONSTRAINT "service_uses_linked_boolean" CHECK("service_uses"."linked" in (0, 1)),
+	CONSTRAINT "service_uses_outcome_choice" CHECK("service_uses"."outcome" in ('authorized', 'ran', 'failed', 'refused'))
+);
+
+CREATE INDEX `service_uses_connection_time` ON `service_uses` (`connection`,`at`);
+CREATE INDEX `service_uses_job` ON `service_uses` (`job`);
 CREATE TABLE `program_firings` (
 	`id` text PRIMARY KEY NOT NULL,
 	`trigger` text NOT NULL,

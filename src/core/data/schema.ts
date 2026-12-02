@@ -2469,9 +2469,127 @@ export const kitUses = sqliteTable('kit_uses', {
   kit: text('kit').notNull(),
   tool: text('tool').notNull(),
   at: text('at').notNull(),
-  outcome: text('outcome').notNull(),
+  outcome: text('outcome', {enum:['authorized','ran','failed','refused']}).notNull(),
 }, t => [
   primaryKey({columns:[t.id]}),
+]);
+
+/** A person or a deployment a grant is fixed to: `{"deployment":"et-livonia"}`. Part of what an owner approved. */
+export type ServiceFixed = Record<string, string>;
+/** The shape of one verb. HTTP: a method, a path template and the inputs it may take. Program: an argument
+ * template over typed parameters. Changing any of it is an owner's card (docs/specs/acting-as-the-asker.md, rule 2). */
+export type ServiceVerbShape =
+  | { kind: 'http'; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string;
+      query?: Record<string, ServiceInput>; body?: Record<string, ServiceInput>; askerEmail?: string }
+  | { kind: 'program'; program: string; args: (string | { parameter: string })[]; parameters: Record<string, ServiceInput> };
+export type ServiceInput = { type: 'string' | 'integer' | 'boolean'; description: string; optional?: true };
+/** One asker a call was bound to, and what bound them: their own request, their joining, or a schedule. */
+export type ServiceAsker = { kind: 'member' | 'outside' | 'loom'; id: string; boundBy: 'request' | 'joined' | 'schedule' | 'loom'; ref?: string };
+
+/** One outside service, one credential set and its verbs (docs/specs/acting-as-the-asker.md). It belongs to loom,
+ * not to a house image. `secrets` maps the alias the service or program expects to a key in loom's secret holder. */
+export const serviceConnections = sqliteTable('service_connections', {
+  id: text('id').primaryKey().notNull(),
+  kind: text('kind', { enum: ['http', 'program'] }).notNull(),
+  baseUrl: text('base_url'),
+  repository: text('repository'),
+  commit: text('commit'),
+  image: text('image'),
+  secrets: text('secrets', { mode: 'json' }).$type<Record<string, string>>().notNull(),
+  linkable: integer('linkable', { mode: 'boolean' }).notNull().default(false),
+  state: text('state', { enum: ['active', 'retired'] }).notNull().default('active'),
+  approvedBy: text('approved_by').notNull().references((): AnySQLiteColumn => members.id),
+  approvedAt: text('approved_at').notNull(),
+}, t => [
+  check('service_connections_approved_at_utc', utc(t.approvedAt)),
+  check('service_connections_kind_choice', sql`${t.kind} in ('http', 'program')`),
+  check('service_connections_state_choice', sql`${t.state} in ('active', 'retired')`),
+  check('service_connections_linkable_boolean', sql`${t.linkable} in (0, 1)`),
+  // An HTTP connection has a base URL and no image; a program connection has its pin and no URL.
+  check('service_connections_kind_parts', sql`(${t.kind} = 'http' and ${t.baseUrl} is not null and ${t.repository} is null and ${t.commit} is null and ${t.image} is null) or (${t.kind} = 'program' and ${t.baseUrl} is null and ${t.repository} is not null and ${t.commit} is not null and ${t.image} is not null)`),
+]);
+
+/** One thing a connection can do. The shape here is the only one callable under its grants. */
+export const serviceVerbs = sqliteTable('service_verbs', {
+  connection: text('connection').notNull().references((): AnySQLiteColumn => serviceConnections.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  shape: text('shape', { mode: 'json' }).$type<ServiceVerbShape>().notNull(),
+  writes: integer('writes', { mode: 'boolean' }).notNull().default(false),
+  approvedBy: text('approved_by').notNull().references((): AnySQLiteColumn => members.id),
+  approvedAt: text('approved_at').notNull(),
+}, t => [
+  primaryKey({ columns: [t.connection, t.name] }),
+  check('service_verbs_approved_at_utc', utc(t.approvedAt)),
+  check('service_verbs_writes_boolean', sql`${t.writes} in (0, 1)`),
+]);
+
+/** A connection and one verb (or every verb, when `verb` is null) granted to an agent, and from there to a
+ * project's roster, a member or an outside account. `fixed` holds the grant's own resource values. */
+export const serviceGrants = sqliteTable('service_grants', {
+  id: text('id').primaryKey().notNull(),
+  connection: text('connection').notNull().references((): AnySQLiteColumn => serviceConnections.id, { onDelete: 'cascade' }),
+  verb: text('verb'),
+  agent: text('agent').notNull().references((): AnySQLiteColumn => agents.id),
+  toKind: text('to_kind', { enum: ['project', 'member', 'outside'] }).notNull(),
+  project: text('project').references((): AnySQLiteColumn => projects.id),
+  member: text('member').references((): AnySQLiteColumn => members.id),
+  platform: text('platform'),
+  workspace: text('workspace'),
+  user: text('user'),
+  fixed: text('fixed', { mode: 'json' }).$type<ServiceFixed>().notNull(),
+  approvedBy: text('approved_by').notNull().references((): AnySQLiteColumn => members.id),
+  approvedAt: text('approved_at').notNull(),
+  revokedAt: text('revoked_at'),
+}, t => [
+  foreignKey({ columns: [t.connection, t.verb], foreignColumns: [serviceVerbs.connection, serviceVerbs.name] }).onDelete('cascade'),
+  index('service_grants_agent_connection').on(t.agent, t.connection),
+  check('service_grants_approved_at_utc', utc(t.approvedAt)),
+  check('service_grants_revoked_at_utc', utc(t.revokedAt)),
+  check('service_grants_to_kind_choice', sql`${t.toKind} in ('project', 'member', 'outside')`),
+  check('service_grants_to_parts', sql`(${t.toKind} = 'project' and ${t.project} is not null and ${t.member} is null and ${t.platform} is null and ${t.workspace} is null and ${t.user} is null) or (${t.toKind} = 'member' and ${t.member} is not null and ${t.project} is null and ${t.platform} is null and ${t.workspace} is null and ${t.user} is null) or (${t.toKind} = 'outside' and ${t.platform} is not null and ${t.workspace} is not null and ${t.user} is not null and ${t.project} is null and ${t.member} is null)`),
+]);
+
+/** A person's own credential for a linkable connection, kept in loom's secret holder under `secret`. It serves
+ * only that person's own requests. */
+export const serviceLinks = sqliteTable('service_links', {
+  id: text('id').primaryKey().notNull(),
+  connection: text('connection').notNull().references((): AnySQLiteColumn => serviceConnections.id, { onDelete: 'cascade' }),
+  personKind: text('person_kind', { enum: ['member', 'outside'] }).notNull(),
+  person: text('person').notNull(),
+  secret: text('secret').notNull(),
+  scopes: text('scopes', { mode: 'json' }).$type<string[]>().notNull(),
+  linkedAt: text('linked_at').notNull(),
+  expiresAt: text('expires_at'),
+}, t => [
+  uniqueIndex('service_links_person').on(t.connection, t.personKind, t.person),
+  check('service_links_linked_at_utc', utc(t.linkedAt)),
+  check('service_links_expires_at_utc', utc(t.expiresAt)),
+  check('service_links_person_kind_choice', sql`${t.personKind} in ('member', 'outside')`),
+]);
+
+/** The audit of every call: who asked, what was done and how it ended. A row is written `authorized` before the
+ * call leaves loom and finished after it, as a kit use is. `askers` names every person the call
+ * was bound to and what bound them; it links their request and never copies its words. */
+export const serviceUses = sqliteTable('service_uses', {
+  id: text('id').primaryKey().notNull(),
+  at: text('at').notNull(),
+  agent: text('agent').notNull().references((): AnySQLiteColumn => agents.id),
+  job: text('job').notNull().references((): AnySQLiteColumn => jobs.id),
+  conversation: text('conversation').references((): AnySQLiteColumn => conversations.id),
+  connection: text('connection').notNull(),
+  verb: text('verb').notNull(),
+  grantId: text('grant_id'),
+  linked: integer('linked', { mode: 'boolean' }).notNull().default(false),
+  askers: text('askers', { mode: 'json' }).$type<ServiceAsker[]>().notNull(),
+  outcome: text('outcome', { enum: ['authorized', 'ran', 'failed', 'refused'] }).notNull(),
+  refusal: text('refusal'),
+}, t => [
+  index('service_uses_connection_time').on(t.connection, t.at),
+  index('service_uses_job').on(t.job),
+  check('service_uses_at_utc', utc(t.at)),
+  check('service_uses_linked_boolean', sql`${t.linked} in (0, 1)`),
+  check('service_uses_outcome_choice', sql`${t.outcome} in ('authorized', 'ran', 'failed', 'refused')`),
 ]);
 
 export const machineReads = sqliteTable('machine_reads', {
@@ -2811,6 +2929,7 @@ export const plumbing = {
   triggerAcceptances,
   triggerJournals,
   agentKits, agentKitProjects, agentKitMembers, agentKitOutsidePeople, projectOutsidePeople, kitUses,
+  serviceConnections, serviceVerbs, serviceGrants, serviceLinks, serviceUses,
   programFirings,
   machineReads,
   terminalCredentials, terminalSessions, terminalRuns,
