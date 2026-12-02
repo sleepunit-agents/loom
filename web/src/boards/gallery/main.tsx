@@ -27,6 +27,9 @@ import { TranscriptPage } from '../../pair/transcript';
 import { ArrowUpIcon } from 'lucide-react';
 import { compareScenes, type CompareScene } from './fixtures/compare';
 import { BoardHead } from '../board-head';
+import { Minimap } from '../minimap';
+import { strongest } from '../map';
+import { minimapScenes, type MinimapScene } from './fixtures/minimap';
 import type { Scene } from './scenes';
 import '../../pair/screen.css';
 import '../board.css';
@@ -237,6 +240,36 @@ function ChatOnlyShot({ scene }: { scene: PageScene }) {
   );
 }
 
+/** The minimap (../minimap.tsx) as it stands at the foot of a board, over a stage of the page's ground. */
+function MinimapShot({ scene }: { scene: MinimapScene }) {
+  return (
+    <figure data-shot={`page.${scene.name}.page`}>
+      <figcaption><b>page</b> {scene.name} · {scene.caption}</figcaption>
+      <section className="boards-stage gallery-minimap" aria-label="Board" style={{ width: 420, height: 150 }}>
+        <Minimap columns={scene.columns} on={scene.on} go={() => {}} />
+      </section>
+    </figure>
+  );
+}
+
+/** The map as a phone has it (../main.tsx): the button that pulls it up, and the map up over the board. Drawn only at a
+ * phone's width, where the page's own rules for the two apply; the sheet is held inside the figure here. */
+function PhoneMapShot({ scene }: { scene: MinimapScene }) {
+  const elsewhere = strongest(scene.columns.flat().filter((r) => r.id !== scene.on).map((r) => r.mark));
+  return (
+    <figure data-shot={`page.${scene.name}.phone-map`}>
+      <figcaption><b>page</b> {scene.name} · on a phone: the button, and the map up</figcaption>
+      <section className="boards-stage gallery-minimap gallery-phone-map" aria-label="Board" style={{ width: 340, height: 300 }}>
+        <button type="button" className="boards-map-open" data-mark={elsewhere ?? undefined}>Map{elsewhere && <i aria-hidden="true" />}</button>
+        <div className="boards-map-sheet" data-up={true}>
+          <Minimap columns={scene.columns} on={scene.on} go={() => {}} />
+          <button type="button" className="boards-map-done">Done</button>
+        </div>
+      </section>
+    </figure>
+  );
+}
+
 /** Whether a page scene opens the command menu, a dialog over the whole page. */
 const opensDialog = (scene: PageScene) => !!scene.press?.includes('Command menu');
 
@@ -266,6 +299,7 @@ function Gallery() {
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{headScenes.map((scene) => <HeadShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{chatScenes.map((scene) => <ChatOnlyShot key={scene.name} scene={scene} />)}</div></section>
           <section className="gallery-brick"><div className="gallery-scene gallery-heads">{compareScenes.map((scene) => <CompareShot key={scene.name} scene={scene} />)}</div></section>
+          <section className="gallery-brick"><div className="gallery-scene gallery-heads">{minimapScenes.map((scene) => <MinimapShot key={scene.name} scene={scene} />)}{minimapScenes.map((scene) => <PhoneMapShot key={scene.name} scene={scene} />)}</div></section>
         </section>
       )}
       {groups.map((group) => (

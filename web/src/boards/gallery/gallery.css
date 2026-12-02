@@ -32,3 +32,11 @@ html, body { margin: 0; }
 /* The page with no board open (main.tsx, ChatOnlyShot): a page of its own at a window's size, drawn as the page draws it. */
 .gallery .gallery-page { position: relative; overflow: hidden; }
 @media (max-width: 639px) { .boards-page.gallery { padding: 1rem 0; } }
+.gallery .gallery-minimap { flex: none; border: 1px dashed var(--surface-edge); border-radius: var(--radius); overflow: visible; }
+/* The phone's map, held inside its figure: the button at the stage's foot, the sheet over the stage and no further. */
+.gallery .gallery-phone-map { position: relative; display: none; }
+@media (max-width: 639px) {
+  .gallery .gallery-phone-map { display: block; }
+  .gallery .gallery-phone-map .boards-map-open { bottom: .5rem; }
+  .gallery .gallery-phone-map .boards-map-sheet[data-up='true'] { position: absolute; }
+}

@@ -757,16 +757,17 @@ describe('the trail', () => {
     expect(location.pathname).toBe('/app/b/b-1');
     await feed({ boards: [first, board('b-2', [ticket({ big: true })])] });
     expect(location.pathname).toBe('/app/b/b-2');
-    expect(root.findAll((n) => n.props.className === 'boards-trail')[0].props.style.transform).toBe('translateX(-100%)');
-    expect(root.findAll((n) => n.props.className === 'boards-dots')[0].findAllByType('i').map((i) => i.props['data-on'])).toEqual([false, true]);
+    expect(root.findAll((n) => n.props.className === 'boards-map')[0].props.style.transform).toBe('translate(-100%, 0%)');
+    expect(root.findAll((n) => n.props.className === 'boards-minimap')[0].findAllByType('a').map((a) => a.props['data-on'])).toEqual([false, true]);
   });
-  it('keeps the board in the address on screen, closed, when it is closed', async () => {
+  it('lands on the line of work left of a closed line of work, else right of it, else the conversation alone (t-2513)', async () => {
     const first = board('b-1', [lanes({ big: true })]), second = board('b-2', [ticket({ big: true })]);
     const root = await draw([first, second], { path: '/app/b/b-2' });
     await feed({ boards: [first, { ...second, closed: true }] });
-    expect(location.pathname).toBe('/app/b/b-2');
-    expect(text(root.findByType('h1'))).toBe('Ticket');
-    expect(root.findAll((n) => n.type === 'header' && n.findAllByType('h1').length > 0)[0].findAllByType('button').map(text)).toEqual(['Reopen']);
+    expect(location.pathname).toBe('/app/b/b-1');
+    expect(root.findAll((n) => n.props.className === 'boards-board' && n.props['data-live'] === true).map((n) => text(n.findByType('h1')))).toEqual(['Lanes']);
+    await feed({ boards: [{ ...first, closed: true }, { ...second, closed: true }] });
+    expect(location.pathname).toBe('/app/t/' + encodeURIComponent(thread));
   });
   /** The bricks' own selections that are held open, by query name. The page's and the conversation's are left out. */
   const held = () => [...f.open].filter(([name, n]) => n > 0 && name.startsWith('Brick')).map(([name]) => name).sort();
@@ -807,7 +808,7 @@ describe('the trail', () => {
     // The arriving board's bricks mount as the slide starts; the leaving board's are still there.
     expect(boardsDrawn().map((b) => bodies(b))).toEqual([[true], [true]]);
     expect(held()).toEqual(['BrickLanes', 'BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
-    const trail = tree!.root.findAll((n) => n.props.className === 'boards-trail')[0], here = {};
+    const trail = tree!.root.findAll((n) => n.props.className === 'boards-map')[0], here = {};
     // A transition inside the trail (a placement settling) is not the slide.
     await act(async () => trail.props.onTransitionEnd({ target: {}, currentTarget: here }));
     expect(held()).toEqual(['BrickLanes', 'BrickTicket', 'BrickTicketMore', 'BrickTicketSessions', 'BrickWorkDiscussion']);
@@ -824,6 +825,150 @@ describe('the trail', () => {
     const root = await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })], { closed: true })]);
     expect(location.pathname).toBe('/app/b/b-1');
     expect(root.findAllByType('h1').map(text)).toEqual(['Lanes']);
+  });
+});
+
+describe('the map (docs/specs/boards.md, "The map")', () => {
+  const dig = (id: string, parent: string, placements: Made[], over: object = {}) => board(id, placements, { parent, ...over });
+  const shownId = () => location.pathname.split('/').at(-1);
+  const plane = () => tree!.root.findAll((n) => n.props.className === 'boards-map')[0];
+  const keyed = async (key: string, over: object = {}) => {
+    const listeners = (globalThis as any).__keys as ((e: object) => void)[];
+    const e = { key, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, target: null, preventDefault: vi.fn(), ...over };
+    await act(async () => { for (const l of listeners) l(e); });
+    return e;
+  };
+  let added: typeof globalThis.addEventListener;
+  beforeEach(() => {
+    const g = globalThis as any;
+    g.__keys = [];
+    added = g.addEventListener;
+    g.addEventListener = (type: string, fn: (e: object) => void) => { if (type === 'keydown') g.__keys.push(fn); };
+    g.removeEventListener = (type: string, fn: (e: object) => void) => { if (type === 'keydown') g.__keys = g.__keys.filter((x: unknown) => x !== fn); };
+  });
+  afterEach(() => { (globalThis as any).addEventListener = added; (globalThis as any).removeEventListener = () => {}; });
+
+  it('draws a dig above its parent and slides the plane up to it', async () => {
+    await draw([board('b-1', [lanes({ big: true })]), dig('b-2', 'b-1', [ticket({ big: true })])], { path: '/app/b/b-2' });
+    expect(plane().props.style.transform).toBe('translate(0%, 100%)');
+    const rooms = tree!.root.findAll((n) => n.props.className === 'boards-map-room').map((n) => [n.props.style.left, n.props.style.top]);
+    expect(rooms).toEqual([['0%', '0%'], ['0%', '-100%']]);
+  });
+  it('moves with Alt and the arrows, and does nothing where there is nowhere to go', async () => {
+    await draw([board('b-1', [lanes({ big: true })]), dig('b-2', 'b-1', [ticket({ big: true })]), board('b-3', [question()])], { path: '/app/b/b-1' });
+    await keyed('ArrowUp');
+    expect(shownId()).toBe('b-2');
+    await keyed('ArrowRight');
+    expect(shownId()).toBe('b-3');
+    const nowhere = await keyed('ArrowUp');
+    expect([shownId(), nowhere.preventDefault.mock.calls.length]).toEqual(['b-3', 1]);
+    await keyed('ArrowLeft');
+    expect(shownId()).toBe('b-1');
+    // Without Alt, or in a field with words in it, the arrows are not the map's.
+    await keyed('ArrowRight', { altKey: false });
+    await keyed('ArrowRight', { target: { tagName: 'TEXTAREA', value: 'half a sentence' } });
+    expect(shownId()).toBe('b-1');
+  });
+  it('follows a dig from the board on screen, and stays put for a dig elsewhere (t-2515)', async () => {
+    const a = board('b-1', [lanes({ big: true })]), b = board('b-2', [ticket({ big: true })]);
+    await draw([a, b], { path: '/app/b/b-1' });
+    await feed({ boards: [a, b, dig('b-3', 'b-2', [question()])] });
+    expect(shownId()).toBe('b-1');
+    await feed({ boards: [a, b, dig('b-3', 'b-2', [question()]), dig('b-4', 'b-1', [question()])] });
+    expect(shownId()).toBe('b-4');
+  });
+  it('a dig that replaces the stack the page is on takes the page to the new dig', async () => {
+    const a = board('b-1', [lanes({ big: true })]), old = dig('b-2', 'b-1', [ticket({ big: true })]);
+    await draw([a, old], { path: '/app/b/b-2' });
+    await feed({ boards: [a, { ...old, closed: true }, dig('b-3', 'b-1', [question()])] });
+    expect(shownId()).toBe('b-3');
+  });
+  it('a stack of two that replaces the dig the page is on takes the page to its top, not its first floor', async () => {
+    const a = board('b-1', [lanes({ big: true })]), old = dig('b-2', 'b-1', [ticket({ big: true })]);
+    await draw([a, old], { path: '/app/b/b-2' });
+    await feed({ boards: [a, { ...old, closed: true }, dig('b-3', 'b-1', [question()]), dig('b-4', 'b-3', [question()])] });
+    expect(shownId()).toBe('b-4');
+  });
+  it('a dig closed under the page lands on its parent', async () => {
+    const a = board('b-1', [lanes({ big: true })]), up = dig('b-2', 'b-1', [ticket({ big: true })]), top = dig('b-3', 'b-2', [question()]);
+    await draw([a, up, top], { path: '/app/b/b-3' });
+    await feed({ boards: [a, { ...up, closed: true }, { ...top, closed: true }] });
+    expect(shownId()).toBe('b-1');
+  });
+  it('tells loom the board on screen was visited when it comes on screen and when it leaves, quietly', async () => {
+    await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })])], { path: '/app/b/b-1' });
+    expect(called('boards.visit')).toEqual([{ board: 'b-1' }]);
+    await keyed('ArrowRight');
+    expect(called('boards.visit')).toEqual([{ board: 'b-1' }, { board: 'b-1' }, { board: 'b-2' }]);
+  });
+  it('opens a thread on the board loom names as its entry, once loom says: the address and the visit go to that board alone', async () => {
+    f.answers.ThreadEntry = { status: 'loading' };
+    await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })])]);
+    expect([location.pathname, called('boards.visit')]).toEqual(['/app/boards', []]);
+    await feed({ answers: { ...f.answers, ThreadEntry: { status: 'live', data: { threadEntry: 'b-1' } } } });
+    expect([location.pathname, called('boards.visit')]).toEqual(['/app/b/b-1', [{ board: 'b-1' }]]);
+  });
+  it('visits nothing while the tab is hidden: a line of work that opens then is not marked seen, nor is the board left', async () => {
+    const g = globalThis as any, a = board('b-1', [lanes({ big: true })]);
+    await draw([a], { path: '/app/b/b-1' });
+    expect(called('boards.visit')).toEqual([{ board: 'b-1' }]);
+    g.document.visibilityState = 'hidden';
+    try {
+      f.op.mockClear();
+      await feed({ boards: [a, board('b-2', [ticket({ big: true })])] });
+      expect(shownId()).toBe('b-2');
+      // b-1 was seen until now, so leaving it is a visit; b-2 has not been seen.
+      expect(called('boards.visit')).toEqual([{ board: 'b-1' }]);
+    } finally { delete g.document.visibilityState; }
+  });
+  it('on a phone the map is behind a button: a swipe moves only while the map is up, and it stays up until dismissed', async () => {
+    await draw([board('b-1', [lanes({ big: true })]), dig('b-2', 'b-1', [ticket({ big: true })], { mark: 'needs-you' })], { path: '/app/b/b-1' });
+    const one = (name: string) => tree!.root.findAll((n) => n.props.className === name)[0];
+    const swipe = async (dx: number, dy: number) => act(async () => {
+      one('boards-map-sheet').props.onTouchStart({ touches: [{ clientX: 100, clientY: 300 }] });
+      one('boards-map-sheet').props.onTouchEnd({ changedTouches: [{ clientX: 100 + dx, clientY: 300 + dy }] });
+    });
+    // The board takes no touches of its own: scrolling a brick to its end can never move the map.
+    expect([one('boards-stage').props.onTouchStart, one('boards-stage').props.onTouchEnd]).toEqual([undefined, undefined]);
+    // The button says what waits elsewhere; with the map down a swipe is nothing.
+    expect([one('boards-map-open').props['aria-label'], one('boards-map-open').props['data-mark'], one('boards-map-sheet').props['data-up']]).toEqual(['Map, a board needs you', 'needs-you', false]);
+    await swipe(0, 120);
+    expect(shownId()).toBe('b-1');
+    await act(async () => one('boards-map-open').props.onClick());
+    expect(one('boards-map-sheet').props['data-up']).toBe(true);
+    // Up: a swipe down brings the board above, a swipe up the one below, and the map stays up through both.
+    await swipe(0, 120);
+    expect([shownId(), one('boards-map-sheet').props['data-up']]).toEqual(['b-2', true]);
+    await swipe(0, -120);
+    expect([shownId(), one('boards-map-sheet').props['data-up']]).toEqual(['b-1', true]);
+    // A short drag, or a slanted one, is not a swipe.
+    await swipe(0, 40);
+    await swipe(100, 90);
+    expect(shownId()).toBe('b-1');
+    // Dismissed by its Done, by a tap beside the map (not one on it), or by choosing a room, which also goes there.
+    await act(async () => one('boards-map-done').props.onClick());
+    expect(one('boards-map-sheet').props['data-up']).toBe(false);
+    await act(async () => one('boards-map-open').props.onClick());
+    const sheet = {};
+    await act(async () => one('boards-map-sheet').props.onClick({ target: {}, currentTarget: sheet }));
+    expect(one('boards-map-sheet').props['data-up']).toBe(true);
+    await act(async () => one('boards-map-sheet').props.onClick({ target: sheet, currentTarget: sheet }));
+    expect(one('boards-map-sheet').props['data-up']).toBe(false);
+    await act(async () => one('boards-map-open').props.onClick());
+    const room = tree!.root.findAll((n) => n.props.className === 'boards-room').find((r) => r.props.href === '/app/b/b-2')!;
+    await act(async () => room.props.onClick({ button: 0, preventDefault() {} }));
+    expect([shownId(), one('boards-map-sheet').props['data-up']]).toEqual(['b-2', false]);
+  });
+  it('a thread with one open board shows it as one room with its mark', async () => {
+    await draw([board('b-1', [lanes({ big: true })], { mark: 'working' })], { path: '/app/b/b-1' });
+    expect(tree!.root.findAll((n) => n.props.className === 'boards-room').map((r) => [r.props['aria-label'], r.props['data-mark']])).toEqual([['Lanes, working', 'working']]);
+  });
+  it('the minimap carries each board\'s mark, and its room goes to the board', async () => {
+    await draw([board('b-1', [lanes({ big: true })]), board('b-2', [ticket({ big: true })], { mark: 'needs-you' })], { path: '/app/b/b-1' });
+    const rooms = tree!.root.findAll((n) => n.props.className === 'boards-room');
+    expect(rooms.map((r) => [r.props['aria-label'], r.props['data-mark']])).toEqual([['Lanes', undefined], ['Ticket, needs you', 'needs-you']]);
+    await act(async () => rooms[1].props.onClick({ preventDefault() {}, button: 0 }));
+    expect(shownId()).toBe('b-2');
   });
 });
 
@@ -1290,19 +1435,19 @@ describe('a compare board (docs/specs/boards.md, "Layouts")', () => {
     expect(shownBoard).toHaveLength(1);
     const close = shownBoard[0].findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Close board')[0];
     await act(async () => close.props.onClick());
-    expect(f.op.mock.calls.filter(([op]) => op.startsWith('boards.')).map(([op, input]) => [op, input])).toEqual([['boards.close', { board: 'b-2' }]]);
+    expect(f.op.mock.calls.filter(([op]) => op.startsWith('boards.') && op !== 'boards.visit').map(([op, input]) => [op, input])).toEqual([['boards.close', { board: 'b-2' }]]);
     await feed({ boards: [before, { ...compare, closed: true }] });
     expect(location.pathname).toBe('/app/b/b-1');
     expect(forms()).toEqual(['primary', 'side']);
     // Only the close was called: no change, no maximize, nothing on the board it came back to.
-    expect(f.op.mock.calls.map(([op]) => op).filter((op) => op.startsWith('boards.'))).toEqual(['boards.close']);
+    expect(f.op.mock.calls.map(([op]) => op).filter((op) => op.startsWith('boards.') && op !== 'boards.visit')).toEqual(['boards.close']);
   });
-  it('a focus board closed by the member stays on screen, closed, as ever', async () => {
+  it('a focus board closed by the member lands as any board does (the map)', async () => {
     const first = board('b-1', [lanes({ big: true })]), second = board('b-2', [ticket({ big: true })]);
     const root = await draw([first, second], { path: '/app/b/b-2' });
     const close = root.findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Close board').at(-1)!;
     await act(async () => close.props.onClick());
     await feed({ boards: [first, { ...second, closed: true }] });
-    expect(location.pathname).toBe('/app/b/b-2');
+    expect(location.pathname).toBe('/app/b/b-1');
   });
 });

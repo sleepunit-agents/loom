@@ -36,15 +36,44 @@
   background: linear-gradient(172deg, var(--canvas-cool) 6%, var(--canvas-center) 53%, var(--canvas-warm) 95%); }
 .boards-page[data-board='true'] { grid-template-columns: minmax(0, 1.55fr) minmax(22rem, 1fr); }
 .boards-stage { position: relative; min-width: 0; overflow: hidden; }
-.boards-trail { display: flex; height: 100%; }
+.boards-map { position: relative; height: 100%; }
+/* A board's room on the map's plane: a column to the right, a floor up (./main.tsx sets left and top). */
+.boards-map-room { position: absolute; width: 100%; height: 100%; }
 .boards-board { flex: 0 0 100%; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 1rem; }
 .boards-field { position: relative; flex: 1; min-height: 0; }
 /* A layout with no small place (compare): everything is big and nothing folds, so on a phone the bricks stand one under
    the other (./layout.ts) and the board scrolls to reach them. Side by side they fill the height and nothing scrolls. */
 .boards-field-all-big { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
-.boards-dots { position: absolute; left: 50%; bottom: .5rem; translate: -50% 0; display: flex; gap: 5px; }
-.boards-dots i { width: 14px; height: 2px; border-radius: var(--radius-bar); background: var(--muted-foreground); opacity: .5; }
-.boards-dots i[data-on='true'] { width: 26px; background: var(--foreground); opacity: 1; }
+/* The minimap (./minimap.tsx): the map's rooms, columns left to right, floors bottom to top. The board on screen is lit
+   (ink); its column and floor are plain and the rest quieter. A mark has a shape of its own as well as a tone: needs
+   you is a filled dot and a ring on the room, changed since you were here a small dot, working a bar, done a tick. */
+.boards-minimap { position: absolute; left: 50%; bottom: .5rem; translate: -50% 0; display: flex; align-items: flex-end; gap: 4px; padding: 4px;
+  border-radius: var(--radius-field); background: color-mix(in srgb, var(--card) 80%, transparent); backdrop-filter: blur(6px); z-index: 2; }
+/* Where there is room the map stands on the page: the phone's button and its Done are not drawn, and the sheet is no box. */
+.boards-map-open, .boards-map-done { display: none; }
+.boards-map-sheet { display: contents; }
+.boards-minimap-column { display: flex; flex-direction: column-reverse; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.boards-room { position: relative; display: block; width: 22px; height: 13px; border-radius: 3px; border: 1px solid var(--surface-edge);
+  background: color-mix(in srgb, var(--muted-foreground) 18%, transparent); opacity: .55; outline-offset: 2px; }
+.boards-room[data-plain='true'] { opacity: .9; }
+.boards-room[data-on='true'] { opacity: 1; background: var(--foreground); border-color: var(--foreground); }
+.boards-room:hover, .boards-room:focus-visible { opacity: 1; border-color: var(--foreground); }
+.boards-room:focus-visible { outline: 2px solid var(--ring); }
+/* The title on focus, over the minimap, as the room's title attribute gives it on hover. */
+.boards-room:focus-visible::after { content: attr(data-title); position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; white-space: nowrap;
+  padding: 2px 6px; border-radius: 4px; font-size: .75rem; color: var(--popover-foreground); background: var(--popover); border: 1px solid var(--surface-edge); pointer-events: none; }
+.boards-room > i { position: absolute; display: block; pointer-events: none; }
+.boards-room[data-mark='needs-you'] { opacity: 1; border-color: var(--tone-waiting); box-shadow: 0 0 0 1.5px var(--tone-waiting); }
+.boards-room[data-mark='needs-you'] > i { width: 7px; height: 7px; right: -4px; top: -4px; border-radius: 50%; background: var(--tone-waiting); box-shadow: 0 0 0 1.5px var(--card); }
+.boards-room[data-mark='moved'] { opacity: 1; }
+.boards-room[data-mark='moved'] > i { width: 5px; height: 5px; right: -2.5px; top: -2.5px; border-radius: 50%; background: var(--board-accent); box-shadow: 0 0 0 1.5px var(--card); }
+.boards-room[data-mark='working'] > i { left: 3px; right: 3px; bottom: 2px; height: 2px; border-radius: var(--radius-bar); background: var(--tone-working); }
+.boards-room[data-mark='done'] > i { left: 50%; top: 50%; width: 7px; height: 4px; translate: -50% -70%; rotate: -45deg; border: solid var(--tone-good); border-width: 0 0 1.5px 1.5px; }
+.boards-room[data-on='true'][data-mark='working'] > i { background: var(--canvas-center); }
+/* A mark carried down from a dig above: the same shape, on the ground room, drawn as a ring rather than filled. */
+.boards-room[data-carried='true'][data-mark='needs-you'] { box-shadow: none; }
+.boards-room[data-carried='true'][data-mark='needs-you'] > i, .boards-room[data-carried='true'][data-mark='moved'] > i { background: var(--card); border: 1.5px solid var(--tone-waiting); box-shadow: none; }
+.boards-room[data-carried='true'][data-mark='moved'] > i { border-color: var(--board-accent); }
 
 .board-placement { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; overflow: hidden;
   background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--surface-edge); border-radius: var(--radius);
@@ -59,7 +88,8 @@
 .board-placement:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .boards-page { transition: grid-template-columns .55s var(--ease-settle); }
-  .boards-trail { transition: transform .6s var(--ease-settle); }
+  .boards-map { transition: transform .6s var(--ease-settle); }
+  .boards-room[data-mark='working'] > i { animation: boards-room-working 1.6s ease-in-out infinite; }
   .board-placement { transition: transform .55s var(--ease-settle), width .55s var(--ease-settle), height .55s var(--ease-settle), opacity .3s, scale .3s, translate .3s; }
 }
 
@@ -157,6 +187,32 @@
   .boards-page[data-board='true'] { grid-template-columns: 1fr; }
   /* The room the closed sheet takes (the presence and the field), so the board's last line, the folded row, is above it. */
   .boards-page[data-board='true'] .boards-stage { padding-bottom: 15rem; }
+  /* The map is behind a button on a phone (the owner, 2026-12-02), so a swipe on the board is only ever the board's
+     scrolling. The button stands just above the closed sheet, never under it, and carries the strongest mark of the
+     boards not on screen. Pressed, the map comes up over the whole page, its rooms large enough to read and press;
+     a swipe there moves between boards, seen through it, until it is dismissed. */
+  .boards-map-open { display: inline-flex; align-items: center; gap: .4rem; position: absolute; right: .9rem; bottom: calc(15rem + .5rem); z-index: 2; min-height: 2.25rem;
+    padding: .35rem .8rem; border-radius: var(--radius-field); border: 1px solid var(--surface-edge); font-size: .85rem;
+    background: color-mix(in srgb, var(--card) 85%, transparent); backdrop-filter: blur(6px); }
+  .boards-map-open > i { width: 7px; height: 7px; border-radius: 50%; background: var(--board-accent); }
+  .boards-map-open[data-mark='needs-you'] { border-color: var(--tone-waiting); }
+  .boards-map-open[data-mark='needs-you'] > i { background: var(--tone-waiting); }
+  .boards-map-open[data-mark='working'] > i { background: var(--tone-working); }
+  .boards-map-open[data-mark='done'] > i { background: var(--tone-good); }
+  .boards-map-sheet[data-up='false'] { display: none; }
+  .boards-map-sheet[data-up='true'] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.25rem; position: fixed; inset: 0; z-index: 11;
+    padding: 1rem; background: color-mix(in srgb, var(--card) 55%, transparent); backdrop-filter: blur(2px); touch-action: none; overscroll-behavior: contain; }
+  .boards-map-sheet .boards-minimap { position: static; translate: none; justify-content: center; gap: 8px; padding: 10px; width: 100%; max-width: 26rem; background: var(--card); border: 1px solid var(--surface-edge); }
+  /* Columns share the width, so a wide map narrows its rooms and never runs off the screen. */
+  .boards-map-sheet .boards-minimap-column { gap: 8px; flex: 0 1 5.5rem; min-width: 0; }
+  .boards-map-sheet .boards-room { display: flex; align-items: center; justify-content: center; width: 100%; height: 3.25rem; padding: 0 .3rem; border-radius: 8px; }
+  /* The tick sits in a corner here, clear of the title. */
+  .boards-map-sheet .boards-room[data-mark='done'] > i { left: auto; right: 6px; top: 7px; translate: none; }
+  .boards-map-sheet .boards-room::after { content: attr(data-title); position: static; translate: none; padding: 0; border: 0; background: none; white-space: normal; text-align: center;
+    font-size: .68rem; line-height: 1.15; overflow-wrap: break-word; color: var(--foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .boards-map-sheet .boards-room[data-on='true']::after { color: var(--card); }
+  .boards-map-done { display: inline-flex; align-items: center; justify-content: center; min-height: 2.5rem; padding: .4rem 1.4rem; border-radius: var(--radius-field);
+    border: 1px solid var(--surface-edge); background: var(--card); font-size: .9rem; }
   .boards-board { padding: 1rem .9rem .5rem; }
   .boards-page[data-board='true'] .boards-talk { position: fixed; inset: auto 0 0 0; height: auto; max-height: 86dvh; z-index: 10; border-left: 0;
     border-top: 1px solid var(--surface-edge); background: var(--card); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; box-shadow: 0 -10px 30px -12px var(--contact); }
@@ -173,3 +229,5 @@
 
 /* The placements a session's machine looked at, one a line (bricks-session.tsx, "Why here"). */
 .board-placements { display: flex; flex-direction: column; margin-top: var(--bk-1); font-size: var(--bk-sm); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+
+@keyframes boards-room-working { 50% { opacity: .35; } }
