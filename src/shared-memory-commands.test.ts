@@ -548,6 +548,13 @@ it('checks a Knowledge page without changing its words unless a note is given, a
  expect((await mind('knowledgeAppend',{slug:'plain-fact',body:'Concurrent correction.'},'concurrent-correction')).status).toBe(200);
  expect((await mind('knowledgeVerify',{slug:'plain-fact',expectedRevision:newer},'obsolete-body')).status).toBe(409);
  expect(state().checks).toBe(5);
+ // An edit naming the words it read is refused once they changed, and changes nothing; one naming none edits as before.
+ const read=state().body;
+ expect((await mind('knowledgeEdit',{slug:'plain-fact',body:'Edited once.',expectedBody:read},'guarded-edit')).status).toBe(200);
+ expect((await mind('knowledgeEdit',{slug:'plain-fact',body:'Edited twice.',expectedBody:read},'stale-edit')).status).toBe(409);
+ expect(state().body).toBe('Edited once.');
+ expect((await mind('knowledgeEdit',{slug:'plain-fact',body:'Edited with no words named.'},'unguarded-edit')).status).toBe(200);
+ expect(state().body).toBe('Edited with no words named.');
 });
 it('answers a recall on a fresh home with nothing, before any memory has been written',async()=>{
  const f=await fixture();expect(f.source.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('memories','vec_memories')").get()).toBeUndefined();

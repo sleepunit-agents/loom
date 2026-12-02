@@ -1494,9 +1494,10 @@ No read, operation or table was added.
   form, each enabled only where `memoryKnowledgeAccess` says the member may; until that read answers there is no
   control. Big, a member who may add has the annotation form: one of the five kinds, as buttons, and words
   (`mind.knowledgeAnnotate {slug, kind, words}`), and Edit: the page's own words (links as written) in a text box
-  with an optional source to add, saved by `mind.knowledgeEdit {slug, body?, source?}` (only what changed is sent;
-  Knowledge keeps the earlier version). Words that changed while the member was editing are not saved over; the
-  brick says so and keeps what they typed. Side: the title, the state and the first three lines. The
+  with an optional source to add, saved by `mind.knowledgeEdit {slug, expectedBody, body?, source?}` (only what
+  changed is sent; Knowledge keeps the earlier version). `expectedBody` is the words the edit started from, which
+  Knowledge checks in the write's own transaction: words that changed meanwhile, on this page or by anyone, are not
+  saved over; the brick says so and keeps the draft open. Side: the title, the state and the first three lines. The
   desktop's reader does not show a page's earlier versions, and neither does the brick. Times are in the device's
   zone, not the household's.
 - `knowledge`: `memoryKnowledge`, filtered and ordered as Knowledge's lists are (all and recently verified newest

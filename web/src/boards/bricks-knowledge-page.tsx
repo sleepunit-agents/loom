@@ -5,10 +5,11 @@
  * words. Loom reruns the read after every committed operation, so a check shows without a reload. A member who may add
  * pages may also edit one in place, as Knowledge's mind.knowledgeEdit takes it: the slug, the page's new words and a
  * source to add. The board is told it was edited, never the words. Every edit keeps the earlier version (Knowledge's
- * restore), and an edit started on words that have since changed is not sent over them. */
+ * restore). The edit names the words it started from (expectedBody), which Knowledge checks as it writes, so words
+ * changed meanwhile, here or by anyone, are never saved over and the draft stays open. */
 import { useRef, useState, type FormEvent } from 'react';
 import { knowledgeAnnotations, knowledgeTopicRef } from '../../../src/core/boards/refs';
-import { memberOperation } from '../data/operation';
+import { MemberOperationError, memberOperation } from '../data/operation';
 import { memoryQueries, type KnowledgePage as Page } from '../memory/queries';
 import { useMemoryQuery } from '../memory/query';
 import { Prose } from '../pair/prose';
@@ -26,6 +27,7 @@ const checked = (p: Page) => (p.verified_at ? <span>verified <Time at={p.verifie
 /** A page's freshness, as a tone: due is the one that waits on someone. */
 const checkWord = (outcome: string) => (outcome === 'confirmed' ? 'Still true' : outcome === 'stale' ? 'Asked to check again' : outcome);
 const kinds = knowledgeAnnotations.map((value) => ({ value, label: annotationWord[value] }));
+const changed = 'The page changed while you were editing. Copy your words, then edit it again.';
 /** Knowledge's limit on a page's words (src/backends/knowledge-verification.ts, MAX_PAGE_BODY_LENGTH). */
 const PAGE_WORDS_MAX = 64 * 1024;
 
@@ -47,7 +49,7 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
     if (lock.current) return false;
     lock.current = true; setBusy(true); setError(''); setSaved('');
     try { await memberOperation(operation, input); act(action, detail); setSaved(done); return true; }
-    catch { setError('That did not save.'); return false; }
+    catch (e) { setError(action === 'edit' && e instanceof MemberOperationError && e.code === 'conflict' ? changed : 'That did not save.'); return false; }
     finally { lock.current = false; setBusy(false); }
   }
   const annotate = async (e: FormEvent) => {
@@ -57,10 +59,10 @@ export function KnowledgePage({ params, form, act }: { params: Params; form: For
   const edit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    if (page.body !== editing.from) { setError('The page changed while you were editing. Copy your words, then edit it again.'); return; }
+    if (page.body !== editing.from) { setError(changed); return; }
     const body = editing.body.trim(), source = editing.source.trim();
-    const input = { slug, ...(body && body !== page.body.trim() ? { body } : {}), ...(source ? { source } : {}) };
-    if (!('body' in input) && !('source' in input)) { setEditing(null); return; }
+    const input = { slug, expectedBody: editing.from, ...(body && body !== page.body.trim() ? { body } : {}), ...(source ? { source } : {}) };
+    if (!body || (body === page.body.trim() && !source)) { setEditing(null); return; }
     if (await run('edit', 'mind.knowledgeEdit', input, {}, 'Page saved')) setEditing(null);
   };
   const linked = [...new Map([...page.body.matchAll(link)].map((m) => [m[1], m[2] ?? m[1]])).entries()];

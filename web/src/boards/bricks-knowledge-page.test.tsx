@@ -19,12 +19,12 @@ await loadBricks();
 type Node = { type: string; props: Record<string, any>; children: (Node | string)[]; findAll(match: (node: Node) => boolean): Node[]; findAllByType(type: string): Node[] };
 let tree: { root: Node; toJSON(): unknown; update(element: unknown): void; unmount(): void } | undefined;
 const sent = vi.fn(), reported = vi.fn();
-let answerOk = true;
+let answerOk = true, refusal: object = {};
 beforeEach(() => {
-  feed.mockReset(); sent.mockReset(); reported.mockReset(); answerOk = true;
+  feed.mockReset(); sent.mockReset(); reported.mockReset(); answerOk = true; refusal = {};
   vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
     sent(url, JSON.parse(init.body).input);
-    return { ok: answerOk, status: answerOk ? 200 : 409, json: async () => (answerOk ? { ok: true, value: { slugs: ['pump'] } } : { ok: false }) };
+    return { ok: answerOk, status: answerOk ? 200 : 409, json: async () => (answerOk ? { ok: true, value: { slugs: ['pump'] } } : { ok: false, ...refusal }) };
   });
 });
 afterEach(async () => { await act(async () => tree?.unmount()); tree = undefined; vi.unstubAllGlobals(); });
@@ -168,7 +168,7 @@ it('edits a page in place: the raw words, sent to mind.knowledgeEdit with a sour
   const source = tree!.root.findAll((n) => n.type === 'input' && n.props['aria-label'] === 'Source')[0];
   await act(async () => source.props.onChange({ target: { value: 'timer panel' } }));
   await act(async () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Edit page')[0].props.onSubmit({ preventDefault() {} }));
-  expect(sent).toHaveBeenCalledWith('/api/mind/knowledgeEdit', { slug: 'pump', body: 'The pump runs at dusk now.', source: 'timer panel' });
+  expect(sent).toHaveBeenCalledWith('/api/mind/knowledgeEdit', { slug: 'pump', expectedBody: page.body, body: 'The pump runs at dusk now.', source: 'timer panel' });
   expect(reported).toHaveBeenCalledWith('edit', {});
   expect(JSON.stringify(reported.mock.calls)).not.toContain('dusk');
   expect(tree!.root.findAllByType('textarea')).toEqual([]);
@@ -191,4 +191,17 @@ it('sends nothing over words that changed while the member was editing, and offe
   answer(world());
   await draw('side');
   expect(buttons().map(said)).not.toContain('Edit');
+});
+
+it('keeps the draft open when Knowledge says the page changed before the save reached it', async () => {
+  answer(world());
+  await draw('primary');
+  await press('Edit');
+  await act(async () => tree!.root.findAllByType('textarea')[0].props.onChange({ target: { value: 'Mine.' } }));
+  answerOk = false; refusal = { code: 'conflict', message: 'The page changed. Read it again before replacing it' };
+  await act(async () => tree!.root.findAll((n) => n.type === 'form' && n.props['aria-label'] === 'Edit page')[0].props.onSubmit({ preventDefault() {} }));
+  expect(sent).toHaveBeenCalledWith('/api/mind/knowledgeEdit', { slug: 'pump', expectedBody: page.body, body: 'Mine.' });
+  expect(reported).not.toHaveBeenCalled();
+  expect(tree!.root.findAllByType('textarea')[0].props.value).toBe('Mine.');
+  expect(text()).toContain('The page changed while you were editing');
 });
