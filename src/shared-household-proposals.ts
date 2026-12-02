@@ -76,6 +76,7 @@ import {approvalRuleInput,type approvalRulesService} from './apps/approval-rules
 import {agentBodyPolicyInput,readAgentBodyPolicy,saveAgentBodyPolicy} from './shared-agent-body-policy.js';
 import {placeScheduleAsk,placeScheduleCard,placeScheduleRefusal,placeScheduleWords,type PlaceScheduleAsk} from './shared-place-triggers.js';
 import {triggers as triggerRows} from './core/data/schema.js';
+import {applyServiceChange,serviceBefore,serviceCardName,serviceChange,serviceChanges,serviceQuestion,serviceRefusal,serviceReview} from './shared-service-cards.js';
 import {applyKitChange,kitBefore,kitCardName,kitReview,kitQuestion,kitRefusal,kitChange,kitChanges,projectKitDefinitions,type KitRefusal} from './shared-kit-cards.js';
 import {outsideShort,bridgeDisconnectTitle,bridgePersonTitle,colleagueTitle,outsideProjectTitle,outsideKitGrantTitle,type InboxCardNames,outsideCardName,proposalCard,factLines,storedProposal,clipProposalText,clipWithCount,type CardContext,type CardNames} from './proposal-words.js';
 import {validateBoxSettings,validateMachineReader} from './shared-box-settings.js';
@@ -84,7 +85,7 @@ import {validateAgentAccounts} from './shared-household-access.js';
 import {validateAgentModels} from './shared-agent-models.js';
 const operation='household.change';
 const householdMachine=z.string().min(1).max(200);
-const kinds={...kitChanges,project:projectInput,
+const kinds={...kitChanges,...serviceChanges,project:projectInput,
  // One project emptied into another and removed. Its records cannot be told apart again afterwards.
  projectMerge:projectMergeInput,
  // A project set aside whole, and brought back. Either can be undone by the other, so each is a setting.
@@ -153,7 +154,7 @@ const olderDetails=z.object({change:changeName,before:z.json(),after:z.json()}).
 const sorted=(value:Record<string,unknown>)=>Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0));
 // Rule scopes are matched lower-case for merges; name the card the same way the rule is stored.
 const ruleScope=(input:{kind:string;scope:string})=>input.kind==='merge'&&!input.scope.startsWith('project:')?input.scope.toLowerCase():input.scope;
-const name=(value:Proposal)=>kitChange(value)?kitCardName(value):value.change==='settings'?'':value.change==='rule'?[value.input.kind,ruleScope(value.input),value.input.person].join(' ').trim()
+const name=(value:Proposal)=>kitChange(value)?kitCardName(value):serviceChange(value)?serviceCardName(value):value.change==='settings'?'':value.change==='rule'?[value.input.kind,ruleScope(value.input),value.input.person].join(' ').trim()
  :value.change==='bodyPolicy'?value.input.agent:value.change==='remove'||value.change==='restore'?value.input.of+' '+value.input.id:value.change==='order'?value.input.of:value.change==='secretRule'||value.change==='secretDescription'?value.input.secret:value.change==='secretDefault'||value.change==='measuring'?'':value.change==='houseSecrets'?value.input.agent
  :value.change==='bridge'?[value.input.action,...('id' in value.input?[value.input.id]:'channel' in value.input?[value.input.platform,value.input.workspace,value.input.channel]:[value.input.platform,value.input.workspace,value.input.user])].join(' ')
  :value.change==='tempoTimings'?value.input.who.kind+' '+value.input.who.id
@@ -181,11 +182,11 @@ const readerChanges=(before:string[],after:string[])=>[
  ...after.filter(id=>!before.includes(id)).map(id=>'Grant machine reads to '+id+'.'),
  ...before.filter(id=>!after.includes(id)).map(id=>'Revoke the explicit machine read grant for '+id+'.'),
 ].join(' ');
-const summary=(value:Proposal,before:unknown)=>kitChange(value)?kitReview(value,before)+'\nCurrent settings: '+JSON.stringify(before)+'\nRequested settings: '+JSON.stringify(sorted(value.input)):value.change==='machineReader'?readerWords(value.input):value.change==='boxSettings'&&value.input.readers&&before
+const summary=(value:Proposal,before:unknown)=>serviceChange(value)?serviceReview(value,before)+'\nAs it stands: '+JSON.stringify(before)+'\nRequested: '+JSON.stringify(sorted(value.input)):kitChange(value)?kitReview(value,before)+'\nCurrent settings: '+JSON.stringify(before)+'\nRequested settings: '+JSON.stringify(sorted(value.input)):value.change==='machineReader'?readerWords(value.input):value.change==='boxSettings'&&value.input.readers&&before
  ?readerChanges((before as {readers:string[]}).readers,value.input.readers)+' '+label(value)+': '+JSON.stringify(before)+' → '+JSON.stringify(sorted(value.input))
  :value.change==='placeSchedule'?placeScheduleWords(value.input)+(value.input.action==='edit'?' As it stands: '+JSON.stringify(before):''):isState(value)?stateWords(value)+' As it stands: '+JSON.stringify(before):value.change==='projectMerge'?mergeWords(value)+' As they stand: '+JSON.stringify(before):value.change==='projectJoin'?joinWords(value)+'. As it stands: '+JSON.stringify(before):value.change==='remove'?'Remove '+label(value)+'. Its history stays.':value.change==='restore'?'Restore '+label(value):dangerOf(value)?dangerOf(value)!.verb+' '+label(value)+': '+JSON.stringify(before)+' → '+dangerOf(value)!.done
  :label(value)+': '+JSON.stringify(before)+' → '+JSON.stringify(sorted(value.input));
-const cardWords=(value:Proposal)=>kitChange(value)?{ask:kitQuestion(value)+'?',ifYes:kitQuestion(value)+'.',ifNo:'Keep the current access.'}:value.change==='machineReader'?{ask:readerWords(value.input)+'?',ifYes:readerWords(value.input)+'.',ifNo:'Keep the current read grant.'}:value.change==='boxSettings'&&value.input.readers
+const cardWords=(value:Proposal)=>serviceChange(value)?{ask:serviceQuestion(value)+'?',ifYes:serviceQuestion(value)+'.',ifNo:'Keep the current access.'}:kitChange(value)?{ask:kitQuestion(value)+'?',ifYes:kitQuestion(value)+'.',ifNo:'Keep the current access.'}:value.change==='machineReader'?{ask:readerWords(value.input)+'?',ifYes:readerWords(value.input)+'.',ifNo:'Keep the current read grant.'}:value.change==='boxSettings'&&value.input.readers
  ?{ask:'Change explicit machine read grants for '+value.input.name+'?',ifYes:'Set the explicit readers to '+(value.input.readers.join(', ')||'none')+'. Other explicit readers lose their grant.',ifNo:'Keep current machine settings.'}
  :value.change==='placeSchedule'?placeScheduleCard(value.input):dangerOf(value)?{ask:dangerOf(value)!.verb+' '+label(value)+'?',ifYes:dangerOf(value)!.yes,ifNo:dangerOf(value)!.no}
  :value.change==='projectRetire'?{ask:'Retire project '+name(value)+'?',ifYes:'Nothing is deleted or closed, and who reads it does not change. Its unfinished tasks are shelved: not ready, not counted as open work, and none can be claimed; one already held keeps who holds it. No new task is filed under it. Reviving it brings everything back as it was.',ifNo:'It stays in use.'}
@@ -218,7 +219,7 @@ const plain=(value:Proposal,context:CardContext)=>proposalCard(value.change,valu
  *  - `placeSchedule`: a repeating schedule somebody who is not an owner asked for in a shared place. The owner
  *    ruled that such a request is asked of an owner; a rule for settings is not an owner reading this
  *    person's words and times. */
-export const alwaysAsks:ReadonlySet<string>=new Set<keyof typeof kinds>(['modelRanking','rule','projectJoin','projectMerge','placeSchedule','kit','kitGrant','projectOutsidePerson','colleague']);
+export const alwaysAsks:ReadonlySet<string>=new Set<keyof typeof kinds>(['modelRanking','rule','projectJoin','projectMerge','placeSchedule','kit','kitGrant','projectOutsidePerson','colleague','serviceConnection','serviceGrant']);
 // A kit change that cannot be made, said to the owner with what would fix it (shared-kit-cards.ts, kitRefusal).
 type KitProposal=Extract<Proposal,{change:'kit'|'kitGrant'|'projectOutsidePerson'|'colleague'}>;
 const kitBlocked=(value:KitProposal,refused:KitRefusal,names?:CardNames):string=>{
@@ -270,6 +271,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
  const before=(value:Proposal):unknown=>{
   if(value.change==='machineReader'||value.change==='boxSettings')return machineBefore(value,readMachineSettings(db,value.input.box));
   if(kitChange(value))return kitBefore(db,value);
+  if(serviceChange(value))return serviceBefore(db,value);
   if(value.change==='project'){const row=projects.read().projects.find(row=>row.id===value.input.id);const kits=projectKitDefinitions(db,value.input.id);return row?sorted({...(kits.length?{kits}:{}),id:row.id,name:row.name,...(value.input.goal!==undefined&&row.goal!==null?{goal:row.goal}:{}),members:[...row.members].sort(),agents:[...row.agents].sort(),repositories:[...row.repositories].sort()}):null;}
   if(value.change==='projectMerge')return sorted({from:projects.describe(value.input.from),into:projects.describe(value.input.into)});
   if(isState(value)){const project=projects.describe(value.input.project);return sorted({project:project&&{id:project.id,removed:project.removed,retired:project.retired}});}
@@ -327,6 +329,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
  const change=(value:Proposal,by:string)=>{
   try{
    if(kitChange(value))applyKitChange(db,value);
+   else if(serviceChange(value))applyServiceChange(db,value,by,now);
    else if(value.change==='project')projects.save(value.input);
    else if(value.change==='projectMerge')projects.merge(value.input);
    else if(value.change==='projectJoin')projects.join(value.input);
@@ -372,7 +375,8 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
  // Why the change cannot be made on what is there now, in the words of the rule it breaks; nothing when it can.
  // These depend on what the asker may not read, so they are an owner's to hear: never the asker's.
  const refusal=(value:Proposal,was:unknown)=>
-  value.change==='projectMerge'?projects.mergeRefusal(value.input)
+  serviceChange(value)?(why=>why?new OperationError(why==='that is how it already is'?'conflict':'invalid','This cannot be allowed: '+why+'.'):undefined)(serviceRefusal(value,was as ReturnType<typeof serviceBefore>))
+  :value.change==='projectMerge'?projects.mergeRefusal(value.input)
   :value.change==='projectJoin'?projects.joinRefusal(value.input)
   :isState(value)?projects.stateRefusal(value.input,value.change==='projectRetire')
   :value.change==='placeSchedule'?(value.input.action==='set'&&was!==null?new OperationError('conflict','A schedule with that id is already there')
@@ -611,7 +615,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
    // An agent in the household now may propose for itself. Proposing changes nothing: see the file header.
    // One change may also be asked for by a household owner, and by an agent only about itself: letting an
    // agent onto a project (policy.ts, rule `asksToJoin`).
-   const agent=(viewer:Viewer,input:z.infer<typeof asked>)=>input.change==='modelRanking'?householdOwner(db,viewer)&&!isProgram(viewer):kitChange(input)&&householdOwner(db,viewer)?true:input.change==='projectJoin'
+   const agent=(viewer:Viewer,input:z.infer<typeof asked>)=>input.change==='modelRanking'?householdOwner(db,viewer)&&!isProgram(viewer):(kitChange(input)||serviceChange(input))&&householdOwner(db,viewer)?true:input.change==='projectJoin'
     ?holds(policyRules.asksToJoin,viewer,{agent:input.input.agent},sharedSharing(db))
     :(input.change!=='colleague'||input.input.agent===viewer.id)&&holds(policyRules.agentItself,viewer,{agent:viewer.id},sharedSharing(db));
    const threadOf=(viewer:Viewer):OriginThread|undefined=>{

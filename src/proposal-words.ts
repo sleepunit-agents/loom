@@ -222,6 +222,35 @@ function tell(change: string, input: Rec, context: CardContext): Told | undefine
         ifNo: setting ? 'No schedule is set.' : 'The schedule stays as it is.' };
 
     }
+    case 'serviceConnection': {
+      const id = str(input.id), define = input.define === null ? null : rec(input.define), had = was ? rec(was.connection) : {};
+      if (!define) return { title: 'Retire the service connection ' + id, facts: [{ label: 'Connection', value: id }, ...(was ? [{ label: 'Grants on it now', value: str(was.grants) || '0' }] : [])],
+        nothing: false, ifYes: 'Every verb on it is refused from the next call.', ifNo: 'The connection stays in use.' };
+      const secrets = Object.entries(rec(define.secrets)), verbs = Object.entries(rec(define.verbs));
+      const facts: CardFact[] = [{ label: 'Connection', value: id }, { label: 'Calls go to', value: clipWithCount(str(define.baseUrl), FACT_LIMIT) },
+        ...(secrets.length ? shownItems(secrets, 'Credentials loom adds', ([alias, secret]) => [{ label: 'Credential loom adds', value: clipWithCount(str(secret) + ' as ' + alias, FACT_LIMIT) }])
+          : [{ label: 'Credentials loom adds', value: 'None' }]),
+        ...shownItems(verbs, 'Verbs', ([verb, shape]) => {
+          const taken = Object.keys({ ...rec(rec(shape).params), ...rec(rec(shape).query), ...rec(rec(shape).body) });
+          return [{ label: 'Verb', value: clipWithCount(verb + ': ' + str(rec(shape).method) + ' ' + str(rec(shape).path) + (rec(shape).writes ? ', writes' : ', reads') + (taken.length ? ', takes ' + taken.join(', ') : ''), FACT_LIMIT) }];
+        })];
+      const missing = was ? arr(was.missingSecrets).map(str) : [];
+      if (missing.length) facts.push({ label: 'Not set yet', value: clipWithCount(missing.join(', '), FACT_LIMIT) });
+      if (was) facts.push({ label: 'Now', value: had.state === 'active' ? 'The connection is in use, with ' + count(arr(was.verbs).length, 'verb') + '.' : had.state === 'retired' ? 'The connection is retired.' : 'There is no such connection yet.' });
+      return { title: (had.state ? 'Change the service connection ' : 'Set up a service connection called ') + id + ', with ' + count(verbs.length, 'verb'), facts, nothing: false,
+        ifYes: 'Agents granted a verb can have loom call it. A verb left out is removed with its grants.', ifNo: had.state ? 'The connection stays as it is.' : 'No connection is set up.' };
+    }
+    case 'serviceGrant': {
+      const agent = name(input.agent), to = rec(input.to), grant = !!input.grant, fixed = Object.entries(rec(input.fixed));
+      const whom = 'project' in to ? 'everyone on the ' + str(to.project) + ' project' : 'member' in to ? name(to.member) : outside(to as Outside).short;
+      const what = (input.verb === null ? 'every verb' : str(input.verb)) + ' on ' + str(input.connection);
+      const same = !!was && !!was.on === grant;
+      return { title: clipProposalText(grant ? 'Let ' + agent + ' call ' + what + ' for ' + whom : 'Stop ' + agent + ' calling ' + what + ' for ' + whom, 240),
+        facts: [{ label: 'Agent', value: agent }, { label: 'Verb', value: what }, ...('user' in to ? outside(to as Outside).facts : [{ label: 'For', value: whom }]),
+          ...(fixed.length ? fixed.map(([key, value]) => ({ label: 'Fixed ' + key, value: clipWithCount(str(value), FACT_LIMIT) })) : [{ label: 'Fixed parts', value: 'None' }]),
+          ...(was ? [{ label: same ? 'What changes' : 'Now', value: same ? NOTHING : was.on ? 'This grant is in place.' : 'This grant is absent.' }] : [])],
+        nothing: same, ifYes: grant ? 'A call is made only when it is within the reach of everyone the job acts for.' : 'Calls under this grant are refused from the next one.', ifNo: 'Keep the current access.' };
+    }
     case 'kit': {
       const agent = name(input.agent), kit = str(input.kit), next = input.tools === null ? null : arr(input.tools).map(rec);
       const had = was ? was.tools : undefined;

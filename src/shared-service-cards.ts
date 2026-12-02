@@ -1,0 +1,134 @@
+/** The owner cards of service connections (docs/specs/acting-as-the-asker.md, rule 2): defining a connection
+ * with its verbs, retiring one, and granting or withdrawing a verb. Each card shows the exact shape it would
+ * approve, and nothing is callable until its card is allowed. Who may be granted to, and why not, is the kit
+ * cards' own rule (shared-kit-cards.ts), not a second copy of it. */
+import { and, asc, eq, isNull } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { DataDatabase } from './core/data/database.js';
+import { projectState } from './core/data/project-in-use.js';
+import { agents, members, serviceConnections, serviceGrants, serviceVerbs, type ServiceVerbShape } from './core/data/schema.js';
+import { OperationError } from './core/operations/index.js';
+import { secretHasValue } from './pieces/secrets/presence.js';
+import { knownOutside, link, live, recipient } from './shared-kit-cards.js';
+import { fixedKey } from './shared-service-reach.js';
+import { householdId } from './slug.js';
+
+const id = z.string().min(1).max(100).regex(/^[a-z0-9][a-z0-9._-]*$/), field = z.string().min(1).max(60).regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const input = z.object({ type: z.enum(['string', 'integer', 'boolean']), description: z.string().max(300), optional: z.literal(true).optional() }).strict();
+const inputs = z.record(field, input).refine(value => Object.keys(value).length <= 20);
+const verb = z.object({ description: z.string().max(500), writes: z.boolean(), method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
+  path: z.string().min(1).max(500).regex(/^\/[^\s?#]*$/), params: inputs.optional(), query: inputs.optional(), body: inputs.optional(),
+  headers: z.record(z.string().min(1).max(60).regex(/^[A-Za-z0-9-]+$/), z.string().max(300)).optional() }).strict()
+  .refine(value => value.writes || value.method === 'GET', 'A verb that does not write uses GET');
+const fixed = z.record(field, z.string().min(1).max(200)).refine(value => Object.keys(value).length <= 8);
+export const serviceChanges = {
+  /** One connection whole: where it calls, which secrets it holds under which alias, and every verb. `null` retires it. */
+  serviceConnection: z.object({ id, define: z.object({ baseUrl: z.url().max(500), secrets: z.record(field, z.string().min(1).max(200)), verbs: z.record(id, verb) }).strict().nullable() }).strict(),
+  serviceGrant: z.object({ connection: id, verb: id.nullable(), agent: householdId, to: recipient, fixed, grant: z.boolean() }).strict(),
+};
+type Change = { [K in keyof typeof serviceChanges]: { change: K; input: z.infer<(typeof serviceChanges)[K]> } }[keyof typeof serviceChanges];
+export function serviceChange(value: { change: string }): value is Change { return Object.hasOwn(serviceChanges, value.change); }
+
+const whom = (to: z.infer<typeof recipient>) => 'project' in to ? 'project ' + to.project : 'member' in to ? 'member ' + to.member : to.platform + ' user ' + to.user + ' in ' + to.workspace;
+const parts = (value: Record<string, string>) => Object.keys(value).sort().map(key => key + '=' + value[key]).join(', ');
+export function serviceCardName(value: Change): string {
+  return value.change === 'serviceConnection' ? value.input.id
+    : [value.input.agent, value.input.connection, value.input.verb ?? '*', JSON.stringify(value.input.to), fixedKey(value.input.fixed)].join(' ');
+}
+export function serviceQuestion(value: Change): string {
+  if (value.change === 'serviceConnection') return (value.input.define ? 'Set up service connection ' : 'Retire service connection ') + value.input.id;
+  const { agent, connection, verb: name, to, fixed: held, grant } = value.input;
+  return (grant ? 'Grant ' : 'Withdraw ') + agent + ' ' + (name ?? 'every verb') + ' on ' + connection + (grant ? ' to ' : ' from ') + whom(to) + (Object.keys(held).length ? ', fixed to ' + parts(held) : '');
+}
+const shapeOf = (value: z.infer<typeof verb>): ServiceVerbShape => ({ kind: 'http', method: value.method, path: value.path,
+  ...(value.params && { params: value.params }), ...(value.query && { query: value.query }), ...(value.body && { body: value.body }), ...(value.headers && { headers: value.headers }) });
+const toColumns = (to: z.infer<typeof recipient>) => 'project' in to ? { toKind: 'project' as const, project: to.project }
+  : 'member' in to ? { toKind: 'member' as const, member: to.member } : { toKind: 'outside' as const, platform: to.platform, workspace: to.workspace, user: to.user };
+
+function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
+  if (value.change === 'serviceConnection') {
+    const { id: connection, define } = value.input;
+    const current = db.select().from(serviceConnections).where(eq(serviceConnections.id, connection)).get();
+    const verbs = db.select().from(serviceVerbs).where(eq(serviceVerbs.connection, connection)).orderBy(asc(serviceVerbs.name)).all();
+    const grants = db.select({ verb: serviceGrants.verb }).from(serviceGrants).where(and(eq(serviceGrants.connection, connection), isNull(serviceGrants.revokedAt))).all();
+    const state = { connection: current ? { baseUrl: current.baseUrl, secrets: current.secrets, state: current.state } : null,
+      verbs: verbs.map(row => ({ name: row.name, description: row.description, writes: row.writes, shape: row.shape })),
+      grants: grants.length, ...(define && { missingSecrets: Object.values(define.secrets).filter(name => !secretHasValue(db, name)).sort() }) };
+    return { state, apply() {
+      const approved = { approvedBy: by, approvedAt: now() };
+      if (!define) { db.update(serviceConnections).set({ state: 'retired' }).where(eq(serviceConnections.id, connection)).run(); return; }
+      const whole = { kind: 'http' as const, baseUrl: define.baseUrl, secrets: define.secrets, state: 'active' as const, ...approved };
+      db.insert(serviceConnections).values({ id: connection, ...whole }).onConflictDoUpdate({ target: serviceConnections.id, set: whole }).run();
+      for (const [name, next] of Object.entries(define.verbs)) {
+        const row = { description: next.description, writes: next.writes, shape: shapeOf(next), ...approved };
+        db.insert(serviceVerbs).values({ connection, name, ...row }).onConflictDoUpdate({ target: [serviceVerbs.connection, serviceVerbs.name], set: row }).run();
+      }
+      // A verb the new definition leaves out is gone, and its own grants with it (the records cascade).
+      for (const row of verbs) if (!Object.hasOwn(define.verbs, row.name)) db.delete(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, row.name))).run();
+    } };
+  }
+  const { connection, verb: name, agent, to, fixed: held, grant } = value.input, columns = toColumns(to);
+  const current = db.select({ state: serviceConnections.state }).from(serviceConnections).where(eq(serviceConnections.id, connection)).get();
+  const known = name === null || !!db.select({ name: serviceVerbs.name }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, name))).get();
+  const same = db.select().from(serviceGrants).where(and(eq(serviceGrants.connection, connection), eq(serviceGrants.agent, agent), isNull(serviceGrants.revokedAt))).all()
+    .filter(row => row.verb === name && row.toKind === columns.toKind && fixedKey(row.fixed) === fixedKey(held)
+      && ('project' in to ? row.project === to.project : 'member' in to ? row.member === to.member : row.platform === to.platform && row.workspace === to.workspace && row.user === to.user));
+  const state = { agentLive: live(db, agents, agent), connection: current?.state ?? null, verb: known, on: same.length > 0,
+    ...('project' in to ? { project: projectState(db, to.project) ?? null } : 'member' in to ? { memberLive: live(db, members, to.member) } : { known: knownOutside(db, to, agent), linked: link(db, to) }) };
+  return { state, apply() {
+    if (grant) db.insert(serviceGrants).values({ id: randomUUID(), connection, verb: name, agent, ...columns, fixed: held, approvedBy: by, approvedAt: now() }).run();
+    else for (const row of same) db.update(serviceGrants).set({ revokedAt: now() }).where(eq(serviceGrants.id, row.id)).run();
+  } };
+}
+export const serviceBefore = (db: DataDatabase, value: Change) => rows(db, value, '', () => '').state;
+/** Why Allow would refuse this card, read without changing anything. */
+export function serviceRefusal(value: Change, state: ReturnType<typeof serviceBefore>): string | undefined {
+  if (value.change === 'serviceConnection') {
+    if (!('grants' in state)) return undefined;
+    if (!value.input.define) return state.connection?.state === 'active' ? undefined : 'there is no such connection in use';
+    const origin = (() => { try { const url = new URL(value.input.define.baseUrl); return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash; } catch { return false; } })();
+    if (!origin) return 'a connection calls an https address with nothing but a host and a path';
+    const aliases = new Set(Object.keys(value.input.define.secrets));
+    for (const [name, next] of Object.entries(value.input.define.verbs))
+      for (const template of Object.values(next.headers ?? {}))
+        for (const [, alias] of template.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) if (!aliases.has(alias)) return 'verb ' + name + ' names a credential, ' + alias + ', that the connection does not hold';
+    return undefined;
+  }
+  if (!('on' in state)) return undefined;
+  if (!value.input.grant) return state.on ? undefined : 'there is no such grant';
+  if (!state.agentLive) return 'the agent is not in use';
+  if (state.connection !== 'active') return 'there is no such connection in use';
+  if (!state.verb) return 'the connection has no verb called ' + value.input.verb;
+  if ('project' in state && (!state.project || state.project.removed || state.project.retired)) return 'the project is not in use';
+  if ('memberLive' in state && !state.memberLive) return 'that person is not a member of the household now';
+  if ('linked' in state && state.linked) return 'this account is linked to ' + state.linked + '. Name the member instead';
+  if ('known' in state && !state.known) return 'an owner has not placed this account with the agent';
+  if (state.on) return 'that is how it already is';
+  return undefined;
+}
+export function applyServiceChange(db: DataDatabase, value: Change, by: string, now: () => string) {
+  const { state, apply } = rows(db, value, by, now), refusal = serviceRefusal(value, state);
+  if (refusal) throw new OperationError(refusal === 'that is how it already is' ? 'conflict' : 'invalid', 'This cannot be allowed: ' + refusal + '.');
+  apply();
+}
+/** What the owner reads above the sealed details: the exact shape the card would approve. */
+export function serviceReview(value: Change, before: unknown): string {
+  const lines = [serviceQuestion(value) + '.'];
+  if (value.change === 'serviceGrant') {
+    lines.push(value.input.grant ? 'Whoever is within that reach may have ' + value.input.agent + ' call it for them, and nobody else.' : 'Calls under it are refused from the next one.');
+    return lines.join('\n');
+  }
+  const was = before as ReturnType<typeof serviceBefore> & { verbs?: { name: string }[]; grants?: number };
+  if (!value.input.define) { lines.push('Every verb on it is refused from the next call. Its ' + (was.grants ?? 0) + ' grants are kept and serve nothing.'); return lines.join('\n'); }
+  const { baseUrl, secrets, verbs } = value.input.define;
+  const held = Object.entries(secrets).map(([alias, name]) => name + ' as ' + alias);
+  lines.push('Calls go to ' + baseUrl + '.', held.length ? 'Loom adds these credentials itself: ' + held.join(', ') + '.' : 'It holds no credential.');
+  for (const [name, next] of Object.entries(verbs)) {
+    const taken = Object.keys({ ...next.params, ...next.query, ...next.body });
+    lines.push(name + ': ' + next.method + ' ' + next.path + (next.writes ? ', writes' : ', reads') + (taken.length ? ', takes ' + taken.join(', ') : '') + '.');
+  }
+  const dropped = (was.verbs ?? []).map(row => row.name).filter(name => !Object.hasOwn(verbs, name));
+  if (dropped.length) lines.push('Removed, with their grants: ' + dropped.join(', ') + '.');
+  return lines.join('\n');
+}
