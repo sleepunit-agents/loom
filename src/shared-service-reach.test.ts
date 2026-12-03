@@ -122,13 +122,15 @@ it('gives a member reach through their own grant or their project, and a grant o
   expect(ask([amelia], { verb: 'alerts' })).toEqual({ allowed: false, reason: 'asker', asker: amelia });
 });
 
-it('carries a project grant to the project it is merged into: that roster reaches it, and the removed project\'s guests do not', async () => {
+it('refuses a merge while either project holds a live service grant, and files a withdrawn grant\'s record under the survivor', async () => {
   const { db, ask } = fixture();
   const { sharedProjects } = await import('./shared-projects.js');
-  expect(ask([slack('dana')], { fixed: { deployment: 'et-livonia' } })).toEqual({ allowed: false, reason: 'intersection' });
-  sharedProjects(db).merge({ from: 'et-livonia', into: 'boyle' });
+  const projects = sharedProjects(db), merge = { from: 'et-livonia', into: 'boyle' };
+  // A grant is for the roster its owner read: a merge would hand it to another roster.
+  expect(projects.mergeRefusal(merge)?.message).toBe('Withdraw the service grants on both projects before merging them');
+  db.update(serviceGrants).set({ revokedAt: at }).run();
+  expect(projects.mergeRefusal(merge)).toBeUndefined();
+  projects.merge(merge);
   expect(db.select({ project: serviceGrants.project }).from(serviceGrants).where(eq(serviceGrants.id, 'g-livonia')).get()).toEqual({ project: 'boyle' });
-  // dana is on boyle and now shares both deployments; loren was a guest of the removed project alone.
-  expect(ask([slack('dana')], { fixed: { deployment: 'et-livonia' } })).toEqual({ allowed: true, grant: 'g-livonia', fixed: { deployment: 'et-livonia' } });
-  expect(ask([slack('loren')])).toEqual({ allowed: false, reason: 'asker', asker: slack('loren') });
+  expect(ask([slack('dana')], { fixed: { deployment: 'et-livonia' } })).toMatchObject({ allowed: false });
 });

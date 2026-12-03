@@ -76,6 +76,7 @@ import {approvalRuleInput,type approvalRulesService} from './apps/approval-rules
 import {agentBodyPolicyInput,readAgentBodyPolicy,saveAgentBodyPolicy} from './shared-agent-body-policy.js';
 import {placeScheduleAsk,placeScheduleCard,placeScheduleRefusal,placeScheduleWords,type PlaceScheduleAsk} from './shared-place-triggers.js';
 import {triggers as triggerRows} from './core/data/schema.js';
+import {agentServiceGrants,applyServiceChange,memberServiceGrants,outsideServiceGrants,projectServiceGrants,serviceBefore,serviceCardName,serviceChange,serviceChanges,serviceQuestion,serviceRefusal,serviceReview} from './shared-service-cards.js';
 import {applyKitChange,kitBefore,kitCardName,kitReview,kitQuestion,kitRefusal,kitChange,kitChanges,projectKitDefinitions,type KitRefusal} from './shared-kit-cards.js';
 import {outsideShort,bridgeDisconnectTitle,bridgePersonTitle,colleagueTitle,outsideProjectTitle,outsideKitGrantTitle,type InboxCardNames,outsideCardName,proposalCard,factLines,storedProposal,clipProposalText,clipWithCount,type CardContext,type CardNames} from './proposal-words.js';
 import {validateBoxSettings,validateMachineReader} from './shared-box-settings.js';
@@ -84,7 +85,7 @@ import {validateAgentAccounts} from './shared-household-access.js';
 import {validateAgentModels} from './shared-agent-models.js';
 const operation='household.change';
 const householdMachine=z.string().min(1).max(200);
-const kinds={...kitChanges,project:projectInput,
+const kinds={...kitChanges,...serviceChanges,project:projectInput,
  // One project emptied into another and removed. Its records cannot be told apart again afterwards.
  projectMerge:projectMergeInput,
  // A project set aside whole, and brought back. Either can be undone by the other, so each is a setting.
@@ -153,7 +154,7 @@ const olderDetails=z.object({change:changeName,before:z.json(),after:z.json()}).
 const sorted=(value:Record<string,unknown>)=>Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0));
 // Rule scopes are matched lower-case for merges; name the card the same way the rule is stored.
 const ruleScope=(input:{kind:string;scope:string})=>input.kind==='merge'&&!input.scope.startsWith('project:')?input.scope.toLowerCase():input.scope;
-const name=(value:Proposal)=>kitChange(value)?kitCardName(value):value.change==='settings'?'':value.change==='rule'?[value.input.kind,ruleScope(value.input),value.input.person].join(' ').trim()
+const name=(value:Proposal)=>kitChange(value)?kitCardName(value):serviceChange(value)?serviceCardName(value):value.change==='settings'?'':value.change==='rule'?[value.input.kind,ruleScope(value.input),value.input.person].join(' ').trim()
  :value.change==='bodyPolicy'?value.input.agent:value.change==='remove'||value.change==='restore'?value.input.of+' '+value.input.id:value.change==='order'?value.input.of:value.change==='secretRule'||value.change==='secretDescription'?value.input.secret:value.change==='secretDefault'||value.change==='measuring'?'':value.change==='houseSecrets'?value.input.agent
  :value.change==='bridge'?[value.input.action,...('id' in value.input?[value.input.id]:'channel' in value.input?[value.input.platform,value.input.workspace,value.input.channel]:[value.input.platform,value.input.workspace,value.input.user])].join(' ')
  :value.change==='tempoTimings'?value.input.who.kind+' '+value.input.who.id
@@ -181,11 +182,11 @@ const readerChanges=(before:string[],after:string[])=>[
  ...after.filter(id=>!before.includes(id)).map(id=>'Grant machine reads to '+id+'.'),
  ...before.filter(id=>!after.includes(id)).map(id=>'Revoke the explicit machine read grant for '+id+'.'),
 ].join(' ');
-const summary=(value:Proposal,before:unknown)=>kitChange(value)?kitReview(value,before)+'\nCurrent settings: '+JSON.stringify(before)+'\nRequested settings: '+JSON.stringify(sorted(value.input)):value.change==='machineReader'?readerWords(value.input):value.change==='boxSettings'&&value.input.readers&&before
+const summary=(value:Proposal,before:unknown)=>serviceChange(value)?serviceReview(value,before)+'\nAs it stands: '+JSON.stringify(before)+'\nRequested: '+JSON.stringify(sorted(value.input)):kitChange(value)?kitReview(value,before)+'\nCurrent settings: '+JSON.stringify(before)+'\nRequested settings: '+JSON.stringify(sorted(value.input)):value.change==='machineReader'?readerWords(value.input):value.change==='boxSettings'&&value.input.readers&&before
  ?readerChanges((before as {readers:string[]}).readers,value.input.readers)+' '+label(value)+': '+JSON.stringify(before)+' → '+JSON.stringify(sorted(value.input))
  :value.change==='placeSchedule'?placeScheduleWords(value.input)+(value.input.action==='edit'?' As it stands: '+JSON.stringify(before):''):isState(value)?stateWords(value)+' As it stands: '+JSON.stringify(before):value.change==='projectMerge'?mergeWords(value)+' As they stand: '+JSON.stringify(before):value.change==='projectJoin'?joinWords(value)+'. As it stands: '+JSON.stringify(before):value.change==='remove'?'Remove '+label(value)+'. Its history stays.':value.change==='restore'?'Restore '+label(value):dangerOf(value)?dangerOf(value)!.verb+' '+label(value)+': '+JSON.stringify(before)+' → '+dangerOf(value)!.done
  :label(value)+': '+JSON.stringify(before)+' → '+JSON.stringify(sorted(value.input));
-const cardWords=(value:Proposal)=>kitChange(value)?{ask:kitQuestion(value)+'?',ifYes:kitQuestion(value)+'.',ifNo:'Keep the current access.'}:value.change==='machineReader'?{ask:readerWords(value.input)+'?',ifYes:readerWords(value.input)+'.',ifNo:'Keep the current read grant.'}:value.change==='boxSettings'&&value.input.readers
+const cardWords=(value:Proposal)=>serviceChange(value)?{ask:serviceQuestion(value)+'?',ifYes:serviceQuestion(value)+'.',ifNo:'Keep the current access.'}:kitChange(value)?{ask:kitQuestion(value)+'?',ifYes:kitQuestion(value)+'.',ifNo:'Keep the current access.'}:value.change==='machineReader'?{ask:readerWords(value.input)+'?',ifYes:readerWords(value.input)+'.',ifNo:'Keep the current read grant.'}:value.change==='boxSettings'&&value.input.readers
  ?{ask:'Change explicit machine read grants for '+value.input.name+'?',ifYes:'Set the explicit readers to '+(value.input.readers.join(', ')||'none')+'. Other explicit readers lose their grant.',ifNo:'Keep current machine settings.'}
  :value.change==='placeSchedule'?placeScheduleCard(value.input):dangerOf(value)?{ask:dangerOf(value)!.verb+' '+label(value)+'?',ifYes:dangerOf(value)!.yes,ifNo:dangerOf(value)!.no}
  :value.change==='projectRetire'?{ask:'Retire project '+name(value)+'?',ifYes:'Nothing is deleted or closed, and who reads it does not change. Its unfinished tasks are shelved: not ready, not counted as open work, and none can be claimed; one already held keeps who holds it. No new task is filed under it. Reviving it brings everything back as it was.',ifNo:'It stays in use.'}
@@ -218,7 +219,7 @@ const plain=(value:Proposal,context:CardContext)=>proposalCard(value.change,valu
  *  - `placeSchedule`: a repeating schedule somebody who is not an owner asked for in a shared place. The owner
  *    ruled that such a request is asked of an owner; a rule for settings is not an owner reading this
  *    person's words and times. */
-export const alwaysAsks:ReadonlySet<string>=new Set<keyof typeof kinds>(['modelRanking','rule','projectJoin','projectMerge','placeSchedule','kit','kitGrant','projectOutsidePerson','colleague']);
+export const alwaysAsks:ReadonlySet<string>=new Set<keyof typeof kinds>(['modelRanking','rule','projectJoin','projectMerge','placeSchedule','kit','kitGrant','projectOutsidePerson','colleague','serviceConnection','serviceGrant']);
 // A kit change that cannot be made, said to the owner with what would fix it (shared-kit-cards.ts, kitRefusal).
 type KitProposal=Extract<Proposal,{change:'kit'|'kitGrant'|'projectOutsidePerson'|'colleague'}>;
 const kitBlocked=(value:KitProposal,refused:KitRefusal,names?:CardNames):string=>{
@@ -270,6 +271,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
  const before=(value:Proposal):unknown=>{
   if(value.change==='machineReader'||value.change==='boxSettings')return machineBefore(value,readMachineSettings(db,value.input.box));
   if(kitChange(value))return kitBefore(db,value);
+  if(serviceChange(value))return serviceBefore(db,value);
   if(value.change==='project'){const row=projects.read().projects.find(row=>row.id===value.input.id);const kits=projectKitDefinitions(db,value.input.id);return row?sorted({...(kits.length?{kits}:{}),id:row.id,name:row.name,...(value.input.goal!==undefined&&row.goal!==null?{goal:row.goal}:{}),members:[...row.members].sort(),agents:[...row.agents].sort(),repositories:[...row.repositories].sort()}):null;}
   if(value.change==='projectMerge')return sorted({from:projects.describe(value.input.from),into:projects.describe(value.input.into)});
   if(isState(value)){const project=projects.describe(value.input.project);return sorted({project:project&&{id:project.id,removed:project.removed,retired:project.retired}});}
@@ -327,6 +329,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
  const change=(value:Proposal,by:string)=>{
   try{
    if(kitChange(value))applyKitChange(db,value);
+   else if(serviceChange(value))applyServiceChange(db,value,by,now);
    else if(value.change==='project')projects.save(value.input);
    else if(value.change==='projectMerge')projects.merge(value.input);
    else if(value.change==='projectJoin')projects.join(value.input);
@@ -372,7 +375,8 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
  // Why the change cannot be made on what is there now, in the words of the rule it breaks; nothing when it can.
  // These depend on what the asker may not read, so they are an owner's to hear: never the asker's.
  const refusal=(value:Proposal,was:unknown)=>
-  value.change==='projectMerge'?projects.mergeRefusal(value.input)
+  serviceChange(value)?(why=>why?new OperationError(why==='that is how it already is'?'conflict':'invalid','This cannot be allowed: '+why+'.'):undefined)(serviceRefusal(value,was as ReturnType<typeof serviceBefore>))
+  :value.change==='projectMerge'?projects.mergeRefusal(value.input)
   :value.change==='projectJoin'?projects.joinRefusal(value.input)
   :isState(value)?projects.stateRefusal(value.input,value.change==='projectRetire')
   :value.change==='placeSchedule'?(value.input.action==='set'&&was!==null?new OperationError('conflict','A schedule with that id is already there')
@@ -392,15 +396,41 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
    return {disconnect:db.select({id:bridgeConnections.id,platform:bridgeConnections.platform,workspace:bridgeConnections.workspace}).from(bridgeConnections)
     .where(and(eq(bridgeConnections.agent,value.input.id),eq(bridgeConnections.enabled,true))).orderBy(asc(bridgeConnections.id)).all()};
   }
+  // A connection card's exact details are never clipped: every verb asked for, what is there now, and every live grant it would re-point.
+  if(value.change==='serviceConnection')return {serviceConnection:{liveGrants:(serviceBefore(db,value) as {grants?:number}).grants??0}};
+  // A grant card's exact details list every verb it covers in full, however many there are.
+  if(value.change==='serviceGrant'&&value.input.grant)return {serviceGrant:{verbsCovered:(serviceBefore(db,value) as {covers?:unknown[]}).covers?.length??0}};
+  // Whoever an agent is told to know, and whoever comes back, comes within grants already made. Those are sealed
+  // with the card and shown in its exact details.
+  if(value.change==='bodyPolicy'){
+   // The agent's grants, and for each account the policy lists the grants it is within: the effect, not only its bound.
+   const held=agentServiceGrants(db,value.input.agent);if(!held.length)return undefined;
+   return {agentServiceGrants:held,reachedBy:value.input.people.map(({platform,workspace,user})=>({platform,workspace,user,
+    grants:outsideServiceGrants(db,{platform,workspace,user}).filter(row=>row.agent===value.input.agent).map(({agent:_agent,calls:_calls,covers:_covers,...row})=>row)}))};
+  }
+  // Unlinking an account from a member makes it an outside account again, and a grant made to it then serves it again.
+  if(value.change==='bridge'&&value.input.action==='removePerson'){const held=outsideServiceGrants(db,value.input);return held.length?{serviceGrantsRevived:held}:undefined;}
+  if(value.change==='restore'&&(value.input.of==='agent'||value.input.of==='member')){
+   const held=value.input.of==='agent'?agentServiceGrants(db,value.input.id):memberServiceGrants(db,value.input.id);
+   return held.length?{serviceGrantsRestored:held}:undefined;
+  }
+  if(value.change==='colleague'){
+   const held=[...outsideServiceGrants(db,value.input),...(value.input.project?projectServiceGrants(db,value.input.project):[])];
+   return held.length?{serviceGrantsReached:held}:undefined;
+  }
   const project=isState(value)?value.input.project:
    (value.change==='restore'||value.change==='remove')&&value.input.of==='project'?value.input.id:undefined;
+  // A card that puts someone on a project hands them the project's service grants. Those are sealed with the
+  // card, so a grant allowed while the card waits is reviewed before the person is added.
+  const joins=value.change==='project'?value.input.id:value.change==='projectOutsidePerson'?value.input.project:undefined;
+  if(joins){const granted=projectServiceGrants(db,joins);return granted.length?{projectServiceAccess:{project:joins,services:granted}}:undefined;}
   if(!project)return;
-  const kits=projectKitDefinitions(db,project);
-  if(!kits.length)return;
+  const kits=projectKitDefinitions(db,project),services=projectServiceGrants(db,project);
+  if(!kits.length&&!services.length)return;
   const outside=projectOutsidePeople;
   return {projectKitAccess:{project,roster:projects.describe(project),kits,outside:
    db.select({platform:outside.platform,workspace:outside.workspace,user:outside.user}).from(outside)
-    .where(eq(outside.project,project)).orderBy(asc(outside.platform),asc(outside.workspace),asc(outside.user)).all()}};
+    .where(eq(outside.project,project)).orderBy(asc(outside.platform),asc(outside.workspace),asc(outside.user)).all(),...(services.length&&{services})}};
  };
  const seal=(value:Proposal,nonce:string,was:unknown)=>{
   const access=accessEffects(value);
@@ -489,7 +519,11 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
   const kitProject=value.change==='project'?value.input.id
    :value.change==='projectRevive'?value.input.project
    :value.change==='restore'&&value.input.of==='project'?value.input.id:undefined;
-  if(kitProject && db.select({kit:agentKitProjects.kit}).from(agentKitProjects).where(eq(agentKitProjects.project,kitProject)).get())return card;
+  if(kitProject && (db.select({kit:agentKitProjects.kit}).from(agentKitProjects).where(eq(agentKitProjects.project,kitProject)).get()||projectServiceGrants(db,kitProject).length))return card;
+  // No standing rule places an account with an agent, or brings a member or an agent back, while a service grant would follow.
+  if(value.change==='bodyPolicy'&&agentServiceGrants(db,value.input.agent).length)return card;
+  if(value.change==='bridge'&&value.input.action==='removePerson'&&outsideServiceGrants(db,value.input).length)return card;
+  if(value.change==='restore'&&(value.input.of==='agent'&&agentServiceGrants(db,value.input.id).length||value.input.of==='member'&&memberServiceGrants(db,value.input.id).length))return card;
   const rule=lastApprovalAnswer(db,card.agent,card.kind,card.target)?.event==='deny'?undefined:rules.resolve({kind:card.kind,target:card.target,project:card.project,actingFor:card.actingFor});
   if(!rule||rule.tier==='ask')return card;
   // When the change cannot be made on the rule's word (its owner may not make it, or it cannot be made at
@@ -611,7 +645,7 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
    // An agent in the household now may propose for itself. Proposing changes nothing: see the file header.
    // One change may also be asked for by a household owner, and by an agent only about itself: letting an
    // agent onto a project (policy.ts, rule `asksToJoin`).
-   const agent=(viewer:Viewer,input:z.infer<typeof asked>)=>input.change==='modelRanking'?householdOwner(db,viewer)&&!isProgram(viewer):kitChange(input)&&householdOwner(db,viewer)?true:input.change==='projectJoin'
+   const agent=(viewer:Viewer,input:z.infer<typeof asked>)=>input.change==='modelRanking'?householdOwner(db,viewer)&&!isProgram(viewer):(kitChange(input)||serviceChange(input))&&householdOwner(db,viewer)?true:input.change==='projectJoin'
     ?holds(policyRules.asksToJoin,viewer,{agent:input.input.agent},sharedSharing(db))
     :(input.change!=='colleague'||input.input.agent===viewer.id)&&holds(policyRules.agentItself,viewer,{agent:viewer.id},sharedSharing(db));
    const threadOf=(viewer:Viewer):OriginThread|undefined=>{
@@ -647,9 +681,9 @@ export function sharedHouseholdProposals(db:DataDatabase,household:ReturnType<ty
      const where=threadOf(ctx.viewer);
      // Provenance is set here from the authenticated caller, never taken from input. A card an owner files
      // is about the agent it names, and is recorded as asked by that owner.
-     // A project outside-person card is household-wide. Attribute an owner-filed card to
+     // A project outside-person card is household-wide, and so is a service connection. Attribute an owner-filed card to
      // the configured default agent, or the first live agent if the default is unavailable.
-     const cardAgent=(raw.change==='projectOutsidePerson'||raw.change==='modelRanking')&&ctx.viewer.kind==='member'
+     const cardAgent=(raw.change==='projectOutsidePerson'||raw.change==='modelRanking'||raw.change==='serviceConnection')&&ctx.viewer.kind==='member'
       ?db.select({id:agents.id}).from(agents).where(isNull(agents.removedAt)).orderBy(desc(eq(agents.id,householdSettings(db).defaultAgent??'')),asc(agents.position),asc(agents.id)).get()?.id
       :'agent' in raw.input?raw.input.agent:undefined;
      if(ctx.viewer.kind==='member'&&!cardAgent)throw new OperationError('invalid','Choose a live agent for this card');

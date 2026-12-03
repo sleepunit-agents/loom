@@ -11,9 +11,9 @@ import { OUTSIDE_PEOPLE_MAX, outsideTier, setOutsidePersonTier } from './shared-
 import { householdId, projectId } from './slug.js';
 
 const addressPart = z.string().min(1).max(200).refine(s => s.trim() === s && !hasControlCharacter(s));
-const outside = z.object({platform:z.enum(bridgeConnections.platform.enumValues),workspace:addressPart,user:addressPart}).strict();
+export const outside = z.object({platform:z.enum(bridgeConnections.platform.enumValues),workspace:addressPart,user:addressPart}).strict();
 const kit = {agent:householdId,kit:householdId};
-const recipient = z.union([z.object({member:householdId}).strict(), z.object({project:projectId}).strict(), outside]);
+export const recipient = z.union([z.object({member:householdId}).strict(), z.object({project:projectId}).strict(), outside]);
 export const kitChanges = {
   kit:z.object({...kit,tools:kitTools.nullable()}).strict(),
   kitGrant:z.object({...kit,to:recipient,grant:z.boolean()}).strict(),
@@ -49,11 +49,11 @@ export function kitQuestion(value:Change):string {
   const who='project' in to?'project '+to.project:'member' in to?'member '+to.member:to.platform+' user '+to.user+' in '+to.workspace;
   return (grant?'Grant ':'Withdraw ')+agent+' kit '+kit+(grant?' to ':' from ')+who;
 }
-function live(db:DataDatabase,table:typeof agents|typeof members,id:string) {
+export function live(db:DataDatabase,table:typeof agents|typeof members,id:string) {
   const row=db.select({removedAt:table.removedAt}).from(table).where(eq(table.id,id)).get();
   return !!row && row.removedAt===null;
 }
-function link(db:DataDatabase,p:z.infer<typeof outside>) {
+export function link(db:DataDatabase,p:z.infer<typeof outside>) {
   return db.select({member:bridgePeople.member}).from(bridgePeople).where(and(eq(bridgePeople.platform,p.platform),
     eq(bridgePeople.workspace,p.workspace),eq(bridgePeople.user,p.user))).get()?.member??null;
 }
@@ -63,7 +63,7 @@ export function projectKitDefinitions(db:DataDatabase,project:string){
     .innerJoin(agentKits,and(eq(agentKits.agent,agentKitProjects.agent),eq(agentKits.kit,agentKitProjects.kit)))
     .where(eq(agentKitProjects.project,project)).orderBy(asc(agentKits.agent),asc(agentKits.kit)).all();
 }
-function knownOutside(db:DataDatabase,p:z.infer<typeof outside>,agent?:string){
+export function knownOutside(db:DataDatabase,p:z.infer<typeof outside>,agent?:string){
   const identity=eq(agentPeople.person,outsidePersonKey(p.platform,p.workspace,p.user));
   return !!db.select({agent:agentPeople.agent}).from(agentPeople).innerJoin(agents,eq(agents.id,agentPeople.agent))
     .where(and(identity,agent===undefined?undefined:eq(agentPeople.agent,agent),isNull(agents.removedAt))).get();
@@ -151,14 +151,20 @@ export const kitBefore=(db:DataDatabase,value:Change)=>rows(db,value).state;
 export type KitRefusal =
   | {cause:'agent'|'project'|'member'|'unplaced'|'no-kit'|'same'|'full'}
   | {cause:'linked';member:string};
+/** Why this recipient may not be granted to. Kit grants and service grants ask this one rule. */
+export function recipientRefusal(state:object):{cause:'project'|'member'|'unplaced'}|{cause:'linked';member:string}|undefined {
+  const s=state as {project?:{removed?:unknown;retired?:unknown}|null;memberLive?:boolean;linked?:string|null;known?:boolean};
+  if('project' in state && (!s.project || s.project.removed || s.project.retired))return {cause:'project'};
+  if('memberLive' in state && !s.memberLive)return {cause:'member'};
+  if('linked' in state && s.linked)return {cause:'linked',member:s.linked};
+  if('known' in state && !s.known)return {cause:'unplaced'};
+  return undefined;
+}
 export function kitRefusal(value:Change,state:ReturnType<typeof kitBefore>):KitRefusal|undefined {
   const adding=value.change==='colleague'||(value.change==='kit'?value.input.tools!==null:value.change==='kitGrant'?value.input.grant:value.input.on);
   if(adding){
     if('agentLive' in state && !state.agentLive)return {cause:'agent'};
-    if('project' in state && (!state.project || state.project.removed || state.project.retired))return {cause:'project'};
-    if('memberLive' in state && !state.memberLive)return {cause:'member'};
-    if('linked' in state && state.linked)return {cause:'linked',member:state.linked};
-    if('known' in state && !state.known)return {cause:'unplaced'};
+    const recipient=recipientRefusal(state);if(recipient)return recipient;
     if(value.change==='kitGrant' && 'tools' in state && !state.tools)return {cause:'no-kit'};
   }
   if(value.change==='colleague' && 'tier' in state){

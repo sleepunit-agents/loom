@@ -75,7 +75,9 @@ export function serviceRequest(baseUrl: string, shape: Extract<ServiceVerbShape,
   // normalized to would then drop the segment before it, which can be the part the grant fixes.
   const dotted = (segment: string) => { try { return /^\.{1,2}$/.test(decodeURIComponent(segment)); } catch { return true; } };
   if (!path.startsWith('/') || path.split('/').some(dotted)) return { invalid: 'the path is not usable with those parts', code: 'path' };
-  // Every part the grant fixes must bind this request. One the verb never uses would bound nothing.
+  // A fixed part binds the path, or a query field of its name where the service takes it there. It never
+  // binds a body, and every part the grant fixes must bind this request: one the verb never uses would bound nothing.
+  for (const key of Object.keys(fixed)) if (Object.hasOwn(groups.query, key)) used.add(key);
   const loose = Object.keys(fixed).find(key => !used.has(key));
   if (loose) return { invalid: `the grant fixes "${loose}", which this verb does not use`, code: 'unused-fixed' };
   let base: URL, url: URL;
@@ -84,7 +86,10 @@ export function serviceRequest(baseUrl: string, shape: Extract<ServiceVerbShape,
   if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) return { invalid: 'the connection address is not https', code: 'address' };
   // The address asked for is exactly the one written: nothing was normalized away, and it is still this connection's.
   if (url.origin !== base.origin || base.username || base.password || url.pathname !== base.pathname.replace(/\/$/, '') + path) return { invalid: 'the verb leaves its connection', code: 'leaves-connection' };
-  for (const key of Object.keys(groups.query)) if (Object.hasOwn(input, key)) url.searchParams.set(key, String(input[key]));
+  for (const key of Object.keys(groups.query)) {
+    if (Object.hasOwn(fixed, key)) url.searchParams.set(key, fixed[key]);
+    else if (Object.hasOwn(input, key)) url.searchParams.set(key, String(input[key]));
+  }
   const sent = Object.fromEntries(Object.keys(groups.body).filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
   return { url, ...(Object.keys(sent).length && { body: JSON.stringify(sent) }) };
 }
@@ -122,7 +127,7 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
       const binding = serviceAskers(db, work.job);
       if (!binding.bound) return [];
       const held = db.select().from(serviceGrants).where(and(eq(serviceGrants.agent, work.job.agent), isNull(serviceGrants.revokedAt))).all();
-      return db.select().from(serviceVerbs).all().flatMap(verb => {
+      return db.select().from(serviceVerbs).where(isNull(serviceVerbs.removedAt)).all().flatMap(verb => {
         const fixed = held.filter(grant => grant.connection === verb.connection && (grant.verb === null || grant.verb === verb.name))
           .filter(grant => serviceReach(db, { agent: work.job.agent, connection: verb.connection, verb: verb.name, askers: binding.askers, fixed: grant.fixed }).allowed)
           .map(grant => grant.fixed);
@@ -146,7 +151,7 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
       if (!decided.reach) return refuse(decided.refusal, decided.reason);
       const { grant, fixed } = decided.reach;
       const approved = () => ({ connection: db.select().from(serviceConnections).where(eq(serviceConnections.id, call.connection)).get(),
-        verb: db.select({ shape: serviceVerbs.shape, writes: serviceVerbs.writes }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, call.connection), eq(serviceVerbs.name, call.verb))).get() });
+        verb: db.select({ shape: serviceVerbs.shape, writes: serviceVerbs.writes }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, call.connection), eq(serviceVerbs.name, call.verb), isNull(serviceVerbs.removedAt))).get() });
       const read = approved(), connection = read.connection!, shape = read.verb!;
       const what = `${call.verb} on ${call.connection}`;
       if (connection.kind !== 'http' || shape.shape.kind !== 'http' || !connection.baseUrl) return refuse(`Refused ${what}: loom runs HTTP verbs only so far.`, 'not http', grant);

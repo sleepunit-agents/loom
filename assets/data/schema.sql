@@ -1934,10 +1934,12 @@ CREATE TABLE `service_verbs` (
 	`writes` integer DEFAULT false NOT NULL,
 	`approved_by` text NOT NULL,
 	`approved_at` text NOT NULL,
+	`removed_at` text,
 	PRIMARY KEY(`connection`, `name`),
 	FOREIGN KEY (`connection`) REFERENCES `service_connections`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`approved_by`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE no action,
 	CONSTRAINT "service_verbs_approved_at_utc" CHECK("service_verbs"."approved_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_verbs"."approved_at") = "service_verbs"."approved_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_verbs"."approved_at") = "service_verbs"."approved_at", 0)),
+	CONSTRAINT "service_verbs_removed_at_utc" CHECK("service_verbs"."removed_at" is null or coalesce(strftime('%Y-%m-%dT%H:%M:%SZ', "service_verbs"."removed_at") = "service_verbs"."removed_at" or strftime('%Y-%m-%dT%H:%M:%fZ', "service_verbs"."removed_at") = "service_verbs"."removed_at", 0)),
 	CONSTRAINT "service_verbs_writes_boolean" CHECK("service_verbs"."writes" in (0, 1))
 );
 

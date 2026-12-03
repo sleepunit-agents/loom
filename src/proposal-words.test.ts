@@ -53,6 +53,16 @@ const kinds: Record<string, Array<[input: unknown, title: string, facts?: string
   tokenRevoke: [[{ label: 'lee' }, 'Revoke the token lee']],
   boxRevoke: [[{ name: 'workshop' }, 'Revoke the machine workshop']],
   browserSignOut: [[{ member: 'lee', device: 'Chrome on Mac' }, 'Sign out Lee’s browser Chrome on Mac']],
+  serviceConnection: [
+    [{ id: 'pond-read', define: { baseUrl: 'https://pond.example/api', secrets: { TOKEN: 'pond-read-token' }, verbs: { status: { description: 'Status', writes: false, method: 'GET', path: '/deployments/{deployment}/status', query: { hours: { type: 'integer', description: '' } } } } } },
+      'Set up a service connection called pond-read, with 1 verb', ['Calls go to: https://pond.example/api', 'Credential loom adds: pond-read-token as TOKEN', 'Verb: status: GET /deployments/{deployment}/status, reads', 'Takes: hours (query, integer)']],
+    [{ id: 'pond-read', define: null }, 'Retire the service connection pond-read'],
+  ],
+  serviceGrant: [
+    [{ connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true },
+      'Let Art call status on pond-read for everyone on the et-livonia project', ['Agent: Art', 'Verb: status on pond-read', 'Fixed deployment: et-livonia']],
+    [{ connection: 'pond-read', verb: 'alerts', agent: 'art', to: { member: 'lee' }, fixed: {}, grant: false }, 'Stop Art calling alerts on pond-read for Lee', ['Fixed parts: None']],
+  ],
 };
 const everything = (card: NonNullable<ReturnType<typeof proposalCard>>) => [card.title, factLines(card.facts), card.ifYes ?? '', card.ifNo ?? ''].join('\n');
 
