@@ -68,7 +68,7 @@ function within(db: DataDatabase, agent: string, asker: ServiceAskerRef, grants:
 export function serviceReach(db: DataDatabase, input: { agent: string; connection: string; verb: string; askers: readonly ServiceAskerRef[]; fixed?: ServiceFixed }): ServiceReach {
   const connection = db.select({ state: serviceConnections.state }).from(serviceConnections).where(eq(serviceConnections.id, input.connection)).get();
   if (!connection || connection.state !== 'active') return { allowed: false, reason: 'connection' };
-  if (!db.select({ name: serviceVerbs.name }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, input.connection), eq(serviceVerbs.name, input.verb))).get())
+  if (!db.select({ name: serviceVerbs.name }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, input.connection), eq(serviceVerbs.name, input.verb), isNull(serviceVerbs.removedAt))).get())
     return { allowed: false, reason: 'verb' };
   if (!input.askers.length) return { allowed: false, reason: 'no-asker' };
   // The agent's own grants of this verb: one that names it, or one of every verb of the connection.

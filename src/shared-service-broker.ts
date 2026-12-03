@@ -127,7 +127,7 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
       const binding = serviceAskers(db, work.job);
       if (!binding.bound) return [];
       const held = db.select().from(serviceGrants).where(and(eq(serviceGrants.agent, work.job.agent), isNull(serviceGrants.revokedAt))).all();
-      return db.select().from(serviceVerbs).all().flatMap(verb => {
+      return db.select().from(serviceVerbs).where(isNull(serviceVerbs.removedAt)).all().flatMap(verb => {
         const fixed = held.filter(grant => grant.connection === verb.connection && (grant.verb === null || grant.verb === verb.name))
           .filter(grant => serviceReach(db, { agent: work.job.agent, connection: verb.connection, verb: verb.name, askers: binding.askers, fixed: grant.fixed }).allowed)
           .map(grant => grant.fixed);
@@ -151,7 +151,7 @@ export function registerServiceCalls(operations: Operations, db: DataDatabase, n
       if (!decided.reach) return refuse(decided.refusal, decided.reason);
       const { grant, fixed } = decided.reach;
       const approved = () => ({ connection: db.select().from(serviceConnections).where(eq(serviceConnections.id, call.connection)).get(),
-        verb: db.select({ shape: serviceVerbs.shape, writes: serviceVerbs.writes }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, call.connection), eq(serviceVerbs.name, call.verb))).get() });
+        verb: db.select({ shape: serviceVerbs.shape, writes: serviceVerbs.writes }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, call.connection), eq(serviceVerbs.name, call.verb), isNull(serviceVerbs.removedAt))).get() });
       const read = approved(), connection = read.connection!, shape = read.verb!;
       const what = `${call.verb} on ${call.connection}`;
       if (connection.kind !== 'http' || shape.shape.kind !== 'http' || !connection.baseUrl) return refuse(`Refused ${what}: loom runs HTTP verbs only so far.`, 'not http', grant);

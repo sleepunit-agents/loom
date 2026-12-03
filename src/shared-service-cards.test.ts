@@ -83,7 +83,8 @@ it('changes a verb only by a new card, and tells the owner why a card cannot be 
   expect((await f.call('household/proposal', { id: change }, 'sam')).value!.summary).toContain('Removed, with their grants: station.');
   expect((await f.allow(change)).ok).toBe(true);
   expect(path()).toBe('/v2/deployments/{deployment}/status');
-  expect(f.db.select({ name: serviceVerbs.name }).from(serviceVerbs).all()).toEqual([{ name: 'status' }]);
+  // The verb left out is marked removed and its row kept; nothing can be granted on it.
+  expect(f.db.select({ name: serviceVerbs.name, removed: serviceVerbs.removedAt }).from(serviceVerbs).orderBy(serviceVerbs.name).all()).toEqual([{ name: 'station', removed: expect.any(String) }, { name: 'status', removed: null }]);
   // The grant was for the request its owner read. The changed verb is granted again by its own card, and the old grant's record is kept.
   expect(f.reach()).toEqual({ allowed: false, reason: 'agent' });
   expect(f.db.select({ revoked: serviceGrants.revokedAt }).from(serviceGrants).all()).toEqual([{ revoked: expect.any(String) }]);
@@ -276,4 +277,41 @@ it('holds a connection to what its card can show in full', async () => {
     expect(card.facts.some(fact => fact.label === 'Verb' && fact.value.startsWith(name + ': GET')), name).toBe(true);
   }
   expect(card.exact).not.toContain('Display clipped');
+});
+
+it('withdraws a live grant when its address, its credential or its verb goes, and keeps every record', async () => {
+  const grant = { connection: 'pond-read', verb: 'station', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true };
+  const station = (f: ReturnType<typeof fixture>) => serviceReach(f.db, { agent: 'art', connection: 'pond-read', verb: 'station', askers: [{ kind: 'outside', id: guest }] });
+  const cases: [string, object][] = [
+    ['a new address', { ...pondRead.define, baseUrl: 'https://pond.example/v2' }],
+    ['a credential under another secret', { ...pondRead.define, secrets: { TOKEN: 'another-token' } }],
+    ['the verb left out', { ...pondRead.define, verbs: { status: pondRead.define.verbs.status } }],
+  ];
+  for (const [what, define] of cases) {
+    const f = fixture();
+    expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
+    expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
+    expect(station(f), what).toMatchObject({ allowed: true });
+    expect((await f.allow(await f.propose('serviceConnection', { id: 'pond-read', define }))).ok, what).toBe(true);
+    expect(station(f), what).toMatchObject({ allowed: false });
+    // The grant is withdrawn, not erased: a use that names it can still say who it was for.
+    const kept = f.db.select().from(serviceGrants).all();
+    expect(kept, what).toEqual([expect.objectContaining({ project: 'et-livonia', fixed: { deployment: 'et-livonia' }, revokedAt: expect.any(String) })]);
+  }
+});
+
+it('does not let an old withdrawal end a grant made after it was filed', async () => {
+  const f = fixture(), grant = { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true };
+  expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
+  expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
+  const withdrawal = await f.propose('serviceGrant', { ...grant, grant: false });
+  // The verb is changed, which withdraws the grant, and the changed verb is granted to the same people.
+  const moved = { ...pondRead, define: { ...pondRead.define, verbs: { ...pondRead.define.verbs, status: { ...pondRead.define.verbs.status, path: '/v2/{deployment}/status' } } } };
+  expect((await f.allow(await f.propose('serviceConnection', moved))).ok).toBe(true);
+  // While the withdrawal waits no second card for the same grant is filed.
+  expect(await f.call('household/propose', { change: 'serviceGrant', input: grant, why: 'Fixture' }, 'art')).toMatchObject({ ok: false, message: 'A card for this is already waiting for an answer' });
+  // Were another grant to stand in its place all the same, the withdrawal names the grant it was filed against, and is reviewed again.
+  f.db.insert(serviceGrants).values({ id: 'g-new', connection: 'pond-read', verb: 'status', agent: 'art', toKind: 'project', project: 'et-livonia', fixed: { deployment: 'et-livonia' }, approvedBy: 'sam', approvedAt: new Date().toISOString() }).run();
+  expect((await f.allow(withdrawal)).message).toContain('changed since');
+  expect(f.reach()).toMatchObject({ allowed: true });
 });

@@ -2522,9 +2522,12 @@ export const serviceVerbs = sqliteTable('service_verbs', {
   writes: integer('writes', { mode: 'boolean' }).notNull().default(false),
   approvedBy: text('approved_by').notNull().references((): AnySQLiteColumn => members.id),
   approvedAt: text('approved_at').notNull(),
+  /** Set when a connection's card leaves the verb out. The row is kept so its grants, and the uses that name them, keep their record. */
+  removedAt: text('removed_at'),
 }, t => [
   primaryKey({ columns: [t.connection, t.name] }),
   check('service_verbs_approved_at_utc', utc(t.approvedAt)),
+  check('service_verbs_removed_at_utc', utc(t.removedAt)),
   check('service_verbs_writes_boolean', sql`${t.writes} in (0, 1)`),
 ]);
 

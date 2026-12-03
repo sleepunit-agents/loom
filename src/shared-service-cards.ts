@@ -63,7 +63,7 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
   if (value.change === 'serviceConnection') {
     const { id: connection, define } = value.input;
     const current = db.select().from(serviceConnections).where(eq(serviceConnections.id, connection)).get();
-    const verbs = db.select().from(serviceVerbs).where(eq(serviceVerbs.connection, connection)).orderBy(asc(serviceVerbs.name)).all();
+    const verbs = db.select().from(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), isNull(serviceVerbs.removedAt))).orderBy(asc(serviceVerbs.name)).all();
     // Every live grant is sealed, not their number: who a changed verb would become callable for is part of the card.
     const held = liveGrants(db, eq(serviceGrants.connection, connection)), grants = held;
     // A grant is for the request its owner read. So a grant does not outlive a change to what it covers: a
@@ -83,22 +83,25 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
       const whole = { kind: 'http' as const, baseUrl: define.baseUrl, secrets: define.secrets, state: 'active' as const, ...approved };
       db.insert(serviceConnections).values({ id: connection, ...whole }).onConflictDoUpdate({ target: serviceConnections.id, set: whole }).run();
       for (const [name, next] of Object.entries(define.verbs)) {
-        const row = { description: next.description, writes: next.writes, shape: shapeOf(next), ...approved };
+        const row = { description: next.description, writes: next.writes, shape: shapeOf(next), removedAt: null, ...approved };
         db.insert(serviceVerbs).values({ connection, name, ...row }).onConflictDoUpdate({ target: [serviceVerbs.connection, serviceVerbs.name], set: row }).run();
       }
-      // A verb the new definition leaves out is gone, and its own grants with it (the records cascade).
-      for (const row of verbs) if (!Object.hasOwn(define.verbs, row.name)) db.delete(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, row.name))).run();
+      // A verb the new definition leaves out is marked removed, not deleted: its withdrawn grants, and the uses
+      // that name them, keep their record. Its name may be defined again by a later card, and is granted afresh.
+      for (const row of verbs) if (!Object.hasOwn(define.verbs, row.name)) db.update(serviceVerbs).set({ removedAt: approved.approvedAt }).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, row.name))).run();
     } };
   }
   const { connection, verb: name, agent, to, fixed: held, grant } = value.input, columns = toColumns(to);
   // What the grant would hand over is sealed with the card: the address, the credentials and every verb it covers,
   // so a verb changed while the card waits is reviewed again before Allow.
   const { calls: current, covers } = covered(db, connection, name);
-  const known = !!db.select({ name: serviceVerbs.name }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, name))).get();
+  const known = !!db.select({ name: serviceVerbs.name }).from(serviceVerbs).where(and(eq(serviceVerbs.connection, connection), eq(serviceVerbs.name, name), isNull(serviceVerbs.removedAt))).get();
   const same = db.select().from(serviceGrants).where(and(eq(serviceGrants.connection, connection), eq(serviceGrants.agent, agent), isNull(serviceGrants.revokedAt))).all()
     .filter(row => row.verb === name && row.toKind === columns.toKind && fixedKey(row.fixed) === fixedKey(held)
       && ('project' in to ? row.project === to.project : 'member' in to ? row.member === to.member : row.platform === to.platform && row.workspace === to.workspace && row.user === to.user));
   const state = { agentLive: live(db, agents, agent), connection: current?.state ?? null, verb: known, on: same.length > 0,
+    // The very grants a withdrawal would end: one made after the card was filed is not ended by it.
+    ...(!grant && { ends: same.map(row => row.id).sort() }),
     ...(grant && { calls: current ? { baseUrl: current.baseUrl, secrets: current.secrets } : null, covers }),
     // As a kit grant does: everyone the project would bring within reach is sealed with the card.
     ...('project' in to ? { project: projectState(db, to.project) ?? null,
@@ -120,7 +123,7 @@ export function moveProjectGrants(db: DataDatabase, from: string, into: string) 
 function covered(db: DataDatabase, connection: string, verb: string | null) {
   const current = db.select({ state: serviceConnections.state, baseUrl: serviceConnections.baseUrl, secrets: serviceConnections.secrets }).from(serviceConnections).where(eq(serviceConnections.id, connection)).get();
   const covers = db.select({ name: serviceVerbs.name, description: serviceVerbs.description, writes: serviceVerbs.writes, shape: serviceVerbs.shape }).from(serviceVerbs)
-    .where(eq(serviceVerbs.connection, connection)).orderBy(asc(serviceVerbs.name)).all().filter(row => verb === null || row.name === verb);
+    .where(and(eq(serviceVerbs.connection, connection), isNull(serviceVerbs.removedAt))).orderBy(asc(serviceVerbs.name)).all().filter(row => verb === null || row.name === verb);
   return { calls: current ? { baseUrl: current.baseUrl, secrets: current.secrets, state: current.state } : null, covers };
 }
 const liveGrants = (db: DataDatabase, where: Parameters<typeof and>[0]) => db.select({ id: serviceGrants.id, agent: serviceGrants.agent, connection: serviceGrants.connection, verb: serviceGrants.verb,

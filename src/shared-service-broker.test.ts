@@ -3,6 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { bodyFixture } from '../test/fixtures/conversation-body.js';
 import * as s from './core/data/schema.js';
 import type { Operations } from './core/operations/index.js';
+import { applyServiceChange } from './shared-service-cards.js';
 import { registerServiceCalls, serviceRequest, SERVICE_ANSWER_BYTES } from './shared-service-broker.js';
 
 const clean: (() => void | Promise<void>)[] = [];
@@ -116,6 +117,30 @@ it('sends nothing when the job, the grant or the verb changed while the credenti
   expect(linking.sent).toEqual([]);
   expect(linking.uses().map(row => [row.outcome, row.refusal])).toEqual([['refused', 'linked account']]);
   for (const f of [moved, ended, reshaped]) { expect(f.sent).toEqual([]); expect(f.uses().map(row => [row.outcome, row.refusal])).toEqual([['refused', 'changed']]); }
+});
+
+it('offers and makes a call only between a card\'s Allow and its withdrawal', async () => {
+  const f = await fixture(), owner = f.db.select({ id: s.members.id }).from(s.members).where(eq(s.members.role, 'owner')).get()!.id;
+  f.db.delete(s.serviceGrants).run();
+  const call = { connection: 'pond-read', verb: 'station', input: { station: 'S1' } };
+  const grant = { connection: 'pond-read', verb: 'station', agent: 'art', to: { member: 'alice' }, fixed: { deployment: 'et-livonia' }, grant: true };
+  // A grant card that is filed and never allowed changes nothing: the job is offered nothing and a call is refused.
+  expect(f.verbs()).toEqual([]);
+  expect((await f.call(call)).refusal).toMatch(/no owner has granted this agent that verb/);
+  // Allowed, the same card's change is what both operations read.
+  applyServiceChange(f.db, { change: 'serviceGrant', input: grant }, owner, () => at);
+  expect(f.verbs()).toEqual(['station']);
+  expect(await f.call(call)).toMatchObject({ status: 200 });
+  // Withdrawn by its card, it is offered and made no longer.
+  applyServiceChange(f.db, { change: 'serviceGrant', input: { ...grant, grant: false } }, owner, () => at);
+  expect(f.verbs()).toEqual([]);
+  expect((await f.call(call)).refusal).toMatch(/no owner has granted this agent that verb/);
+  expect(f.sent).toHaveLength(1);
+  // A verb its connection's card leaves out is neither offered nor made, whatever grant names it.
+  applyServiceChange(f.db, { change: 'serviceGrant', input: grant }, owner, () => at);
+  f.db.update(s.serviceVerbs).set({ removedAt: at }).where(eq(s.serviceVerbs.name, 'station')).run();
+  expect(f.verbs()).toEqual([]);
+  expect((await f.call(call)).refusal).toMatch(/no verb of that name/);
 });
 
 it('builds no request that leaves its connection or leaves a fixed part unused', () => {
