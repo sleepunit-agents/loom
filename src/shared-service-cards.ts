@@ -75,7 +75,8 @@ function rows(db: DataDatabase, value: Change, by: string, now: () => string) {
     const withdraws = lost.map(({ id: _id, connection: _connection, ...row }) => row);
     const state = { connection: current ? { baseUrl: current.baseUrl, secrets: current.secrets, state: current.state } : null,
       verbs: verbs.map(row => ({ name: row.name, description: row.description, writes: row.writes, shape: row.shape })),
-      grants: grants.length, withdraws, ...(define && { missingSecrets: Object.values(define.secrets).filter(name => !secretHasValue(db, name)).sort() }) };
+      // The very grants it would end are sealed: one withdrawn and granted again while the card waits is not ended unread.
+      grants: grants.length, withdraws, ends: lost.map(row => row.id).sort(), ...(define && { missingSecrets: Object.values(define.secrets).filter(name => !secretHasValue(db, name)).sort() }) };
     return { state, apply() {
       const approved = { approvedBy: by, approvedAt: now() };
       for (const row of lost) db.update(serviceGrants).set({ revokedAt: approved.approvedAt }).where(eq(serviceGrants.id, row.id)).run();
@@ -168,6 +169,10 @@ export function serviceRefusal(value: Change, state: ReturnType<typeof serviceBe
   if (!state.agentLive) return 'the agent is not in use';
   if (state.connection !== 'active') return 'there is no such connection in use';
   if (!state.verb) return 'the connection has no verb called ' + value.input.verb;
+  // A fixed part the verb uses nowhere would make a grant that every call refuses.
+  const shape = 'covers' in state ? state.covers?.[0]?.shape : undefined;
+  if (shape?.kind === 'http') for (const key of Object.keys(value.input.fixed))
+    if (!shape.path.includes('{' + key + '}') && !Object.hasOwn(shape.query ?? {}, key)) return 'the verb has no part called ' + key + ' for the grant to fix';
   const recipient = recipientRefusal(state);
   if (recipient) return recipient.cause === 'project' ? 'the project is not in use' : recipient.cause === 'member' ? 'that person is not a member of the household now'
     : recipient.cause === 'linked' ? 'this account is linked to ' + recipient.member + '. Name the member instead' : 'an owner has not placed this account with the agent';

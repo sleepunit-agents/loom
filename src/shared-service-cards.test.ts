@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, expect, it } from 'vitest';
 import { FakeClock } from './core/clock.js';
 import { createDataSchema } from './core/data/database.js';
-import { agentPeople, agents, approvals, conversations, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceVerbs, tokens } from './core/data/schema.js';
+import { agentPeople, agents, approvals, conversations, members, projectMembers, projectOutsidePeople, projects, serviceConnections, serviceGrants, serviceUses, serviceVerbs, tokens } from './core/data/schema.js';
 import { sharedRoot } from './shared-root.js';
 import { serviceReach } from './shared-service-reach.js';
 
@@ -292,11 +292,17 @@ it('withdraws a live grant when its address, its credential or its verb goes, an
     expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
     expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
     expect(station(f), what).toMatchObject({ allowed: true });
+    // A call was made under the grant: its use names the grant.
+    const made = f.db.select().from(serviceGrants).get()!.id;
+    f.db.$client.pragma('foreign_keys = OFF');
+    f.db.insert(serviceUses).values({ id: 'u1', at: new Date().toISOString(), agent: 'art', job: 'j1', connection: 'pond-read', verb: 'station', grantId: made, askers: [], outcome: 'ran' }).run();
+    f.db.$client.pragma('foreign_keys = ON');
     expect((await f.allow(await f.propose('serviceConnection', { id: 'pond-read', define }))).ok, what).toBe(true);
     expect(station(f), what).toMatchObject({ allowed: false });
+    expect(f.db.select({ grant: serviceUses.grantId }).from(serviceUses).get(), what).toEqual({ grant: made });
     // The grant is withdrawn, not erased: a use that names it can still say who it was for.
     const kept = f.db.select().from(serviceGrants).all();
-    expect(kept, what).toEqual([expect.objectContaining({ project: 'et-livonia', fixed: { deployment: 'et-livonia' }, revokedAt: expect.any(String) })]);
+    expect(kept, what).toEqual([expect.objectContaining({ id: made, project: 'et-livonia', fixed: { deployment: 'et-livonia' }, revokedAt: expect.any(String) })]);
   }
 });
 
@@ -308,10 +314,26 @@ it('does not let an old withdrawal end a grant made after it was filed', async (
   // The verb is changed, which withdraws the grant, and the changed verb is granted to the same people.
   const moved = { ...pondRead, define: { ...pondRead.define, verbs: { ...pondRead.define.verbs, status: { ...pondRead.define.verbs.status, path: '/v2/{deployment}/status' } } } };
   expect((await f.allow(await f.propose('serviceConnection', moved))).ok).toBe(true);
+  // A grant whose fixed part the verb uses nowhere is refused before Allow, in words.
+  const typo = await f.propose('serviceGrant', { ...grant, fixed: { deploymnet: 'et-livonia' } });
+  expect((await f.call('household/proposal', { id: typo }, 'sam')).value!.problem).toBe('This cannot be allowed: the verb has no part called deploymnet for the grant to fix.');
+  expect((await f.allow(typo)).ok).not.toBe(true);
   // While the withdrawal waits no second card for the same grant is filed.
   expect(await f.call('household/propose', { change: 'serviceGrant', input: grant, why: 'Fixture' }, 'art')).toMatchObject({ ok: false, message: 'A card for this is already waiting for an answer' });
   // Were another grant to stand in its place all the same, the withdrawal names the grant it was filed against, and is reviewed again.
   f.db.insert(serviceGrants).values({ id: 'g-new', connection: 'pond-read', verb: 'status', agent: 'art', toKind: 'project', project: 'et-livonia', fixed: { deployment: 'et-livonia' }, approvedBy: 'sam', approvedAt: new Date().toISOString() }).run();
   expect((await f.allow(withdrawal)).message).toContain('changed since');
+  expect(f.reach()).toMatchObject({ allowed: true });
+});
+
+it('reviews a retirement again when a grant it would end was replaced while it waited', async () => {
+  const f = fixture(), grant = { connection: 'pond-read', verb: 'status', agent: 'art', to: { project: 'et-livonia' }, fixed: { deployment: 'et-livonia' }, grant: true };
+  expect((await f.allow(await f.propose('serviceConnection', pondRead))).ok).toBe(true);
+  expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
+  const retire = await f.propose('serviceConnection', { id: 'pond-read', define: null });
+  // The same access is withdrawn and granted again: every field the card shows is as it was, and the grant is another.
+  expect((await f.allow(await f.propose('serviceGrant', { ...grant, grant: false }))).ok).toBe(true);
+  expect((await f.allow(await f.propose('serviceGrant', grant))).ok).toBe(true);
+  expect((await f.allow(retire)).message).toContain('changed since');
   expect(f.reach()).toMatchObject({ allowed: true });
 });

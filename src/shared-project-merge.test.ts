@@ -62,7 +62,7 @@ function fileEverything(db: DataDatabase, client: Database.Database, project: st
   // A service grant to the project: the connection and its verb are made once, the grant per project.
   db.insert(schema.serviceConnections).values({ id: 'pond-read', kind: 'http', baseUrl: 'https://pond.example', secrets: {}, approvedBy: 'owner', approvedAt: at }).onConflictDoNothing().run();
   db.insert(schema.serviceVerbs).values({ connection: 'pond-read', name: 'status', description: '', shape: { kind: 'http', method: 'GET', path: '/api/status' }, approvedBy: 'owner', approvedAt: at }).onConflictDoNothing().run();
-  db.insert(schema.serviceGrants).values({ id: 'grant-' + project, connection: 'pond-read', verb: 'status', agent: 'mark', toKind: 'project', project, fixed: { deployment: project }, approvedBy: 'owner', approvedAt: at }).run();
+  db.insert(schema.serviceGrants).values({ id: 'grant-' + project, connection: 'pond-read', verb: 'status', agent: 'mark', toKind: 'project', project, fixed: { deployment: project }, approvedBy: 'owner', approvedAt: at, revokedAt: at }).run();
   return { task, room, item };
 }
 const filedUnder = (db: DataDatabase, table: SQLiteTable, column: string, project: string) =>
