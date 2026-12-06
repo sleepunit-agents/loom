@@ -8,10 +8,11 @@ import {createDataSchema,type DataDatabase} from '../../src/core/data/database.j
 import {members} from '../../src/core/data/schema.js';
 import type {Clock} from '../../src/core/clock.js';
 import {startSharedHome} from '../../src/shared-startup.js';
-export async function sharedUiProgram(options:{clock:Clock;webRoot?:string;seed(db:DataDatabase,now:()=>string):void}){
+export async function sharedUiProgram(options:{clock:Clock;webRoot?:string;/** Set for this program's startup only; restored on close. */env?:Record<string,string>;seed(db:DataDatabase,now:()=>string):void}){
  const home=mkdtempSync(join(tmpdir(),'loom-shared-ui-fiction-')),database=join(home,'app.db'),now=()=>new Date(options.clock.now()).toISOString();
- const previous=new Map(['LOOM_WORKER_SOCKET','LOOM_PUBLIC_URL'].map(name=>[name,process.env[name]]));
+ const previous=new Map(['LOOM_WORKER_SOCKET','LOOM_PUBLIC_URL','LOOM_ALLOWED_HOSTS',...Object.keys(options.env??{})].map(name=>[name,process.env[name]]));
  for(const name of previous.keys())delete process.env[name];
+ Object.assign(process.env,options.env);
  let seedConnection:Database.Database|undefined;
  let app:Awaited<ReturnType<typeof startSharedHome>>|undefined,closing:Promise<void>|undefined;
  const restore=()=>{for(const [name,value]of previous)if(value===undefined)delete process.env[name];else process.env[name]=value;};
