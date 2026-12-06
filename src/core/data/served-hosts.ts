@@ -6,7 +6,7 @@
  * lists in LOOM_ALLOWED_HOSTS, such as a LAN address or a tailnet name that forwards to the listener.
  * Ports are not compared: the name is what a rebinding attack changes.
  */
-const LOOPBACK: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
+import { LOOPBACK_NAMES } from '../private-origin.js';
 
 /** LOOM_ALLOWED_HOSTS: host names or addresses separated by commas or spaces, each without scheme, port or
  * path (an IPv6 address in brackets). A value that is not such a name is an error rather than ignored, so
@@ -29,6 +29,6 @@ export function requestHostName(request: Request): string {
 
 export function hostServed(request: Request, served: { publicOrigin?: string; hosts?: readonly string[] }): boolean {
   const name = requestHostName(request);
-  return LOOPBACK.includes(name) || served.publicOrigin !== undefined && new URL(served.publicOrigin).hostname === name
+  return LOOPBACK_NAMES.includes(name) || served.publicOrigin !== undefined && new URL(served.publicOrigin).hostname === name
     || (served.hosts ?? []).includes(name);
 }
