@@ -27,6 +27,7 @@ import {ownHome} from './core/daemon-home.js';
 import {prepareOperatorHome,listenOperatorLinks,type operatorRequest} from './core/signin/operator.js';
 import {sameIncomingOrigin} from './core/data/origin.js';
 import {relyingParty} from './core/signin/webauthn.js';
+import {allowedHosts} from './core/data/served-hosts.js';
 import {sharedSigninLinks} from './core/signin/shared-links.js';
 import {LINK_MS} from './core/signin/link-lifetime.js';
 import {privateBytes} from './pieces/secrets/local-holder.js';
@@ -100,6 +101,9 @@ export async function validateSharedHome(options:{home:string;program?:string;we
 }
 export async function startSharedHome(options:{home:string;program?:string;host?:string;port?:number;webRoot?:string;clock?:Clock;stdout?(text:string):void;reportError?(error:unknown):void}){
  const home=resolve(options.home),clock=options.clock??systemClock;
+ // Read before anything is opened: a mistyped name refuses the start in words the operator can act on.
+ let servedHosts:string[];
+ try{servedHosts=allowedHosts(process.env);}catch(error){throw new StartupRefusal(error instanceof Error?error.message:'LOOM_ALLOWED_HOSTS is not readable');}
  if(!options.program)await initializeSharedHome(home,clock);
  const {program,webRoot,commons,agentFiles}=await validateSharedHome(options);
  const commsKey:WordsKey={seal:value=>wordsKey(readKey(program.commsKey)).seal(value),open:value=>wordsKey(readKey(program.commsKey)).open(value),hash:value=>wordsKey(readKey(program.commsKey)).hash(value)};
@@ -158,7 +162,7 @@ export async function startSharedHome(options:{home:string;program?:string;host?
   }
   const publicOrigin=relyingParty(process.env)?.origin;
   app=await serveShared({db,clock,memory:{noteSweepAgent:program.memory.noteSweepAgent,checkingAgent:program.memory.checkingAgent,alternateCheckingAgent:program.memory.alternateCheckingAgent,sources:householdMemorySources(db,commons,agentFiles)},commsKey,notifications:{vapid:notificationKey(home)},
-   originAllowed:request=>sameIncomingOrigin(request,publicOrigin),publicOrigin,
+   originAllowed:request=>sameIncomingOrigin(request,publicOrigin),publicOrigin,servedHosts,
    changes,
    tempo:{...adapters.tempo,...(program.repository?{repository:program.repository}:{})},
    secretWrites:adapters.secretWrites??(holder?{holder:holder.holder,fingerprintKey:holder.fingerprintKey}:undefined),secretInputs:adapters.secretInputs??(holder?{source:holder.source}:undefined),bridges,modelRoles:program.modelCatalogue ? withCatalogue(program.modelCatalogue,adapters.modelRoles) : adapters.modelRoles,workRoles:program.workRoles,wakeToolProfiles:program.wakeToolProfiles,runtimeJobEnded:adapters.runtimeJobEnded,approvedOperations:adapters.approvedOperations,memoryEmbedding:adapters.memoryEmbedding,

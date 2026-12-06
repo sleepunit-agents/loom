@@ -6,10 +6,16 @@ import {programToolDefinitions} from './runtime/body-program-tools.js';
 import {bodyCommandClient} from './runtime/body-command-client.js';
 import {randomUUID} from 'node:crypto';
 import {sameRequestOrigin} from './core/data/origin.js';
+import {hostServed,requestHostName} from './core/data/served-hosts.js';
 import type {Clock} from './core/clock.js';
 import {registerNamedTools} from './shared-mcp-named.js';
-export async function sharedMcpRequest(options:{request:Request;clock:Clock;fetch:typeof fetch;valid():boolean;agent?:string;command(name:string,input:unknown,id?:string):Promise<unknown>;publicOrigin?:string}){
+/** Tools reach the program's own doors through `options.fetch`, in this process. The address is only a base
+ * for their paths, so it is a fixed loopback one: the client refuses to hold a credential for a plain-http
+ * address that is not this machine, which is what the request's own Host is behind a proxy or on the LAN. */
+const IN_PROCESS_ORIGIN='http://127.0.0.1';
+export async function sharedMcpRequest(options:{request:Request;clock:Clock;fetch:typeof fetch;valid():boolean;agent?:string;command(name:string,input:unknown,id?:string):Promise<unknown>;publicOrigin?:string;servedHosts?:readonly string[]}){
  const {request}=options;
+ if(!hostServed(request,{publicOrigin:options.publicOrigin,hosts:options.servedHosts}))return Response.json({error:`Host not allowed: ${requestHostName(request)}. This door answers on loopback names, on the host of LOOM_PUBLIC_URL and on the names in LOOM_ALLOWED_HOSTS.`},{status:403});
  if(!sameRequestOrigin(request,options.publicOrigin))return Response.json({error:'Cross-origin request refused'},{status:403});
  const token=presentedCredential(request)?.bearer;
  if(!token||!options.valid())return Response.json({error:'Authentication required'},{status:401});
@@ -25,7 +31,7 @@ export async function sharedMcpRequest(options:{request:Request;clock:Clock;fetc
   }
   return response;
  };
- const client=bodyCommandClient({url:new URL(request.url).origin,token,clock:options.clock,fetch:guardedFetch,signal:request.signal});
+ const client=bodyCommandClient({url:IN_PROCESS_ORIGIN,token,clock:options.clock,fetch:guardedFetch,signal:request.signal});
  const server=new McpServer({name:'loom',version:'1'}),transport=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
  for(const [name,description,inputSchema] of programToolDefinitions)server.registerTool(name,{description,inputSchema},async(args:Record<string,unknown>)=>{
   if(!options.valid())return {isError:true,content:[{type:'text' as const,text:'Authentication ended'}]};
